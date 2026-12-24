@@ -97,6 +97,10 @@ image/blob 由 `kernels/vpu/gen_vpu_self.py` 从**逆向表** `vpu_tables.py`
 - **elementwise op 的小桶**：hbdk 把 8/16/32 元素也编译成 64 元素向量
   （buffer 256B），但三个小桶程序不同，故仍保留 8/16/32/64 四个桶；
   buffer 大小 8..64→256B、128→512B、256→1024B、512→2048B、1024→4096B。
+- **行归约程序**：另有 56 个 `red.{sum,mean,max}.<rows>x<cols>`（f32，
+  rows×cols 行归约）打包程序，以及在其上组合出的 `s600_vpu_reduce_f32` /
+  `s600_vpu_row_softmax_f32` / `s600_vpu_bmm_f32`，见 §2.4、§3.4 和
+  [vpu_image_layout.md §10](vpu_image_layout.md)。
 
 ## 2. 用法
 
@@ -222,6 +226,60 @@ task。生成器为每个 family 生成了独立的 patches 表，因此切换 f
 否则返回 -1。f16 `neg`/`relu` 没有独立大桶：`neg` 用 `f16.binary` 的
 `sub(0,x)`，`relu` 用 `f16.binary` 的 `max(x,0)`（与旧集成一致）。
 
+
+### 2.4 行归约 / 行 softmax / bmm（f32 组合 API）
+
+这三个 API 封装在 `src/vpu/vpu_reduce.c`，对外只做**组合**：归约用打包的
+`red.{sum,mean,max}.<rows>x<cols>` VPU 程序，softmax 用行 max/sum 归约 +
+现有 f32 sub/exp/div，bmm 用 host expand + f32 mul + 行 sum 归约；浮点
+计算全部在 VPU 上完成，host 只做输入/中间缓冲的搬运、padding、行广播。
+
+```c
+/* kind: "sum" | "mean" | "max"；x (rows,cols) row-major，y 接收 rows 个 f32 */
+int s600_vpu_reduce_f32(s600_ctx *ctx, const char *kind, int rows, int cols,
+                        const float *x, float *y);
+
+/* 行 softmax：1 <= cols <= 64，rows 任意；x/y (rows,cols) row-major。
+ * safe!=0 时为 aten._safe_softmax 语义：整行 -inf -> 该行 NaN；
+ * safe==0 为普通 softmax（整行 -inf 在 torch/numpy 中同样得到 NaN）。 */
+int s600_vpu_row_softmax_f32(s600_ctx *ctx, int rows, int cols,
+                             const float *x, float *y, int safe);
+
+/* 批量矩阵乘：a (B,M,K)、b (B,K,N)、c (B,M,N)，均为 f32 row-major 连续。 */
+int s600_vpu_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
+                     const float *a, const float *b, float *c);
+```
+
+返回值统一：`0` 成功，`-1` 形状/参数不支持，`-2` 设备/运行失败。
+
+**支持的形状（最终构建）**
+
+- `s600_vpu_reduce_f32`：
+  - `sum`/`mean`/`max` 三套共有：cols ∈ {64,128,1024} × rows ∈
+    {1,8,16,128,256}（45 个组合）；
+  - 仅 `sum`：`256x16`、`2048x16`、`2048x64`、`2048x128`、`17x128`、
+    `16x17`、`128x17`；
+  - 仅 `mean`/`max`：`256x16`、`16x17`；
+  - 未收录的 (kind, rows, cols) 返回 -1（不会静默算错）。
+  - `cols=17` 的 hbdk 输入 memspace 实际按 32 float 行对齐；API 内部按
+    捕获的 input buffer 大小自动推导行 stride 并做 padding，调用方仍按紧凑
+    `(rows, cols)` 传参。
+- `s600_vpu_row_softmax_f32`：
+  - `cols` 1..64 全部支持（内部按 64 列 pad，-inf 用 -1e30f 替代，整行
+    -inf 的行在 host 侧标记并在结果行写 NaN）；
+  - `rows` 任意正整数：按每块最多 256 行分块，块内上取到
+    `{1,8,16,128,256}` 行容量使用对应 `red.{max,sum}.<R>x64` 程序。
+- `s600_vpu_bmm_f32`：覆盖 Qwen3 四个形状
+  `(16,16,128)×(16,128,16)`（R=256,K=128）、
+  `(16,16,16)×(16,16,128)`（R=2048,K=16）、
+  `(16,1,128)×(16,128,17)`（R=17,K=128，直接归约不 pad 列）、
+  `(16,1,17)×(16,17,128)`（R=128,K=17，内部按 32 列 stride 展开）。
+  通用规则：`1 ≤ K ≤ 1024`，`M*N` 能放进某个已捕获的
+  `red.sum.<R>x<Kc>`（K 精确命中 16/17/64/128/1024，或 pad 到
+  64/128/1024；R 取自现有行桶），否则返回 -1。每个 batch 2 次 dispatch
+  （1 次 mul + 1 次 reduce_sum），合计 `2*B` 次。
+
+
 ## 3. 数值与性能（板上实测）
 
 板卡：S600（BPU 2.2.15）。`s600_bench` 的 `hb_bpu_core_process` 均值；首次
@@ -335,17 +393,55 @@ f16 binary、f32 binary max/min、f32 neg 逐位精确；f32 add/sub/mul 在
 单次端到端首包/搬运；其余桶基本被调度固定开销盖住。`s600_bench` 多次
 迭代的内核均值仍接近 160µs 级别。）
 
+
+### 3.4 reduce / softmax / bmm 板上实测（`tests/test_vpu_reduce.c`）
+
+最终表（431 程序 / 100 op 名，含 56 个 `red.*`）在板上编译、新 runtime
+（`45838d7` 多 session 修复后 + f86d681）下实测：
+
+| 测试 | 结果 |
+|---|---|
+| `test_vpu_reduce` reduce | **PASS，53 形状**（sum/mean/max 覆盖上述支持网格），`max_abs=3.25e-5`、`max_rel=4.39e-4`（`max` 对随机输入逐位/≤1ulp） |
+| `test_vpu_reduce` softmax | **PASS，60 cases**（16×17 / 256×16 / 1×64 / 8×33 / 128×64 / 300×17 + safe 全 -inf 行），`max_abs=5.58e-8` |
+| `test_vpu_reduce` bmm | **4/4 PASS**：`(16,16,128)x(16,128,16)` relL2=2.05e-7；`(16,16,16)x(16,16,128)` relL2=8.12e-8；`(16,1,128)x(16,128,17)` relL2=1.91e-7；`(16,1,17)x(16,17,128)` relL2=8.32e-8（阈值 1e-4） |
+| 旧回归 | `test_vpu_large` 217/217、`test_vpu_ops` 168/168、`test_vpu_shapes`、`test_vpu_f32`、`test_vpu_f16` 全部 PASS |
+
+代表耗时（新 runtime，20 次均值，含每次 dispatch 的 image 切换/拷贝和
+host staging；不同 kernel 切换约 0.09ms 级）：
+
+| 调用 | 耗时 |
+|---|---:|
+| reduce mean 1x1024 | 186.6 µs/call（1 dispatch） |
+| reduce mean 16x1024 | 206.5 µs/call |
+| reduce mean 256x128 | 212.2 µs/call |
+| reduce mean 16x128 | 186.2 µs/call |
+| reduce sum 2048x16 | 215.5 µs/call |
+| softmax 16x17 | 1013 µs/call（5 dispatches） |
+| softmax 256x16 | 1468 µs/call（5 dispatches） |
+| softmax 300x17 | 2908 µs/call（2 blocks × 5 dispatches） |
+| bmm (16,16,128)x(16,128,16) | 8.20 ms/call（2*B=32 dispatches） |
+| bmm (16,16,16)x(16,16,128) | 8.35 ms/call（32 dispatches） |
+| bmm (16,1,128)x(16,128,17) | 5.77 ms/call（32 dispatches） |
+| bmm (16,1,17)x(16,17,128) | 5.92 ms/call（32 dispatches） |
+
+说明：bmm 目前按 batch 循环，每 batch 2 次 kernel 调用；Qwen3
+0.6B 每 forward 约 56 次 bmm，因此该组合实现耗时约 0.3–0.45s/forward
+（纯组合路径的正确性优先，后续可用融合/批处理降低调用数）。softmax 的
+cols≤64 padding 用 `-1e30f`，整行 `-inf` 由 host 检测后写 NaN；safe=0
+行为与 torch/numpy 普通 softmax 对整行 `-inf` 的结果一致（NaN）。
+
 ## 4. 测试与 oracle
 
 ```sh
 # 板端（仓库根目录）
 make bin/tests/test_vpu_f32 bin/tests/test_vpu_f16 bin/tests/test_vpu_shapes \
-     bin/tests/test_vpu_ops bin/tests/test_vpu_large
+     bin/tests/test_vpu_ops bin/tests/test_vpu_large bin/tests/test_vpu_reduce
 ./bin/tests/test_vpu_f32
 ./bin/tests/test_vpu_f16
 ./bin/tests/test_vpu_shapes
 ./bin/tests/test_vpu_ops        # 21 op x 8 小桶 = 168, PASS
 ./bin/tests/test_vpu_large      # 大桶/f16 silu = 217 cases, PASS
+./bin/tests/test_vpu_reduce     # reduce 53 + softmax 60 + bmm 4 = 64 cases, PASS
 
 # 本地（可选）：与 research capture 逐字节比对
 python3 kernels/vpu/oracle_check.py --extra-shapes <board shapes JSON 目录>
@@ -360,8 +456,8 @@ python3 kernels/vpu/oracle_check_large.py --caps <board capture dir>
 - `kernels/vpu/oracle_check_large.py` 对 `vpu_progs.py` 的每个
   `(op, bucket)` 与 board capture 做独立逐桶字节 diff（text 除 call
   立即数外逐字节相同、call 目标 cmd 归一化 PC 后相同、模板/rodata/blob/
-  buf/patch 相同）。当前结果：**375/375 程序 byte-identical（PASS，
-  `src/vpu/vpu_data.c` 与 `vpu_progs.py` 为最终版）**。
+  buf/patch 相同）。当前结果：**431/431 程序 byte-identical（375 个旧
+  程序 + 56 个 `red.*` 程序；新表中旧 375 个程序逐字节不变）**。
 - `kernels/vpu/vpu_tables.py` 里的 `SHAPES`/`TPL_*` 是小桶的逆向指令/布局
   表（已提交为数据）；`vpu_progs.py` 是打包程序数据（21 个小桶 op + 大桶
   legacy/new/f16 + f16 silu，共 44 个 op 名、375 个程序，由
@@ -434,13 +530,30 @@ python3 kernels/vpu/build_progs.py --caps <capture dir>
      （16..49152）。大桶不支持槽位混编；新增 op/桶需补抓并重跑
      `build_progs.py`；
   6. f16 silu 由 `x/(1+exp(-x))` 图（3 个 VPU call）得到；hbdk 的
-     `hbir.swish`/`sigmoid*mul` f16 会回退 CPU（`cpu_segment`），不可用。
+     `hbir.swish`/`sigmoid*mul` f16 会回退 CPU（`cpu_segment`），不可用；
+  7. reduce/softmax/bmm 是**组合 API**（不是单算子融合）：
+     - reduce 只覆盖已捕获的 (kind,rows,cols) 网格（见 §2.4），
+       其余返回 -1；`min` 未收录进最终表（头文件注释保留“若存在”的
+       说法，但当前构建只有 sum/mean/max）；
+     - softmax 仅 f32、cols≤64；cols>64 需另行分块/捕获（当前返回 -1）；
+     - bmm 覆盖 Qwen3 四个形状和 `M*N` 可放进已捕获行桶的形状；每个
+       batch 2 次 dispatch，未做跨 batch 融合；非连续/带 stride 输入
+       由调用方先连续化；
+     - 组合使用静态 image 缓存（每个程序一块，进程内只增不减）；在新
+       runtime 的共享 image 机制下，**不要复用同一 image 指针写不同
+       kernel 的 image**（否则共享 image 会因指针/长度相同而跳过拷贝）；
+  8. argmax / max.dim 评估（采样链）：hbdk4 的 `hbir.reduce_argmax`
+     （i64 输出）能编出 hbm，但带 `cpu_segment`（CPU 回退），严格无回退
+     路径不能直接用；`max.dim` 的 **values** 部分可直接用 `red.max`
+     行归约，**indices** 需要比较/mask 组合（研究记录里 greater/less/equal
+     单独编译不可用），留待后续；当前未提供 argmax/max.dim API。
 
 ## 7. 文件清单
 
 - `include/s600vpu.h`、`include/s600vpu_kernels.inc`：对外 API 与静态
   kernel 声明。
 - `src/vpu/vpu_kernels.c`：运行期/加载期拼 image、op 打补丁、形状选择。
+- `src/vpu/vpu_reduce.c`：高阶行归约 / 行 softmax / bmm 组合 API。
 - `src/vpu/vpu_internal.h`：内部布局与 shape 描述符。
 - `src/vpu/vpu_data.c`、`src/vpu/vpu_kernels_gen.h`：`gen_vpu_self.py
   --emit-c` 生成的数据/表（text/cmd/blob/base 模板/op 表/静态 kernel）。
@@ -453,5 +566,5 @@ python3 kernels/vpu/build_progs.py --caps <capture dir>
 - `kernels/vpu/oracle_check.py`：小桶 capture oracle 逐字节核对（仅测试用）。
 - `kernels/vpu/oracle_check_large.py`：大桶/f16 打包表逐桶字节 diff（仅测试用）。
 - `tests/test_vpu_f32.c`、`tests/test_vpu_f16.c`、`tests/test_vpu_shapes.c`、
-  `tests/test_vpu_ops.c`、`tests/test_vpu_large.c`、`tests/gen_vpu_ref.py`、
-  `tests/vpu_ref_data.inc`。
+  `tests/test_vpu_ops.c`、`tests/test_vpu_large.c`、
+  `tests/test_vpu_reduce.c`、`tests/gen_vpu_ref.py`、`tests/vpu_ref_data.inc`。

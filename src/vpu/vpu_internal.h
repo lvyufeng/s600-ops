@@ -70,7 +70,7 @@ int s600__vpu_shape_index(int kind, int n);
 
 /* ---- packed elementwise programs (generated in vpu_data.c) ---------- */
 typedef struct {
-    uint16_t               n;        /* bucket element count */
+    uint32_t               n;        /* bucket element count (may exceed 65535) */
     uint32_t               img_off;  /* offset into decompressed op stream */
     uint32_t               img_len;  /* unpadded logical image length */
     const uint8_t         *blob;

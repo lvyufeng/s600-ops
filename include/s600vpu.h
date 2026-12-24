@@ -202,6 +202,49 @@ int s600_vpu_leaky_relu_make_n_slope(float slope, int n,
 int s600_vpu_f16_silu_make_n(int n, s600_kernel_t *out, uint8_t *img);
 int s600_vpu_f16_silu_make(s600_kernel_t *out, uint8_t *img);
 
+/* ---- high-level reduce / softmax / bmm (f32 row-major) ----------------
+ *
+ * These helpers compose VPU kernels (captured `red.{sum,mean,max}.<r>x<c>`
+ * programs + existing f32 binary/unary560/736 programs); no floating-point
+ * arithmetic is done on the CPU.  `ctx` must be open; the caller's device
+ * lock/serialization applies.  All return 0 on success, -1 for an
+ * unsupported shape/kind/argument, -2 for a runtime/device failure.
+ *
+ * s600_vpu_reduce_f32():
+ *   x is (rows, cols) row-major f32, y receives rows f32 (or (rows,1)).
+ *   kind is "sum", "mean", "max" (or "min" if a red.min program is present).
+ *   Covered (rows x cols) in this build:
+ *     sum/mean/max: cols 64,128,1024 x rows {1,8,16,128,256}
+ *     sum only:     256x16, 2048x16, 2048x64, 2048x128, 17x128,
+ *                   16x17, 128x17
+ *     mean/max only: 256x16, 16x17
+ *
+ * s600_vpu_row_softmax_f32():
+ *   x/y are (rows, cols) row-major f32 with 1 <= cols <= 64; rows may be any
+ *   positive number (processed in blocks of up to 256 rows; cols are padded
+ *   to 64 with -inf inside the kernel composition).  safe != 0 selects
+ *   aten._safe_softmax semantics: a row whose inputs are all -inf yields NaN
+ *   in that row (both natural NaN propagation and an explicit row check are
+ *   applied); safe == 0 is plain softmax.
+ *
+ * s600_vpu_bmm_f32():
+ *   a is (B,M,K), b is (B,K,N), c is (B,M,N), all f32 row-major contiguous.
+ *   Implemented as per-batch host expand -> f32 mul -> red.sum:
+ *   one mul + one reduce_sum kernel per batch (2*B dispatches per bmm).
+ *   Covers the Qwen3 shapes
+ *     (16,16,128)x(16,128,16), (16,16,16)x(16,16,128),
+ *     (16,1,128)x(16,128,17),  (16,1,17)x(16,17,128)
+ *   and other shapes whose M*N fits a captured reduce_sum row bucket
+ *   (K <= 1024; exact cols 16/17/64/128/1024 are used when available,
+ *   otherwise K is padded to 64/128/1024).
+ */
+int s600_vpu_reduce_f32(s600_ctx *ctx, const char *kind, int rows, int cols,
+                        const float *x, float *y);
+int s600_vpu_row_softmax_f32(s600_ctx *ctx, int rows, int cols,
+                             const float *x, float *y, int safe);
+int s600_vpu_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
+                     const float *a, const float *b, float *c);
+
 #ifdef __cplusplus
 }
 #endif

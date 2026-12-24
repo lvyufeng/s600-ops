@@ -483,3 +483,67 @@ f16 binary 的 4096/6144/12288/24576、f16 unary 的其余大桶、f16
   cases / 0 failures**、`test_vpu_ops` PASS、`test_vpu_shapes` PASS、
   `test_vpu_f32` PASS、`test_vpu_f16` PASS。详细数字见 `docs/vpu.md`
   §3.3。
+
+## 10. 行归约（reduce）程序与组合 API
+
+`red.{sum,mean,max}.<rows>x<cols>` 是 hbdk4 f32 `hbir.reduce_{sum,max,mean}`
+（`axis=[1], keepDim=True`）编译出的 VPU 程序，和 §8/§9 的 elementwise
+程序走同一套打包/发射路径（`build_progs.py` → `vpu_progs.py` →
+`gen_vpu_self.py --emit-c` → `vpu_data.c`）。
+
+### 10.1 捕获与命名
+
+- 程序名 `red.<kind>.<rows>x<cols>`，桶号 = `rows*cols`（沿用 capture
+  文件名后缀；对 `cols=17` 逻辑元素数与 hbdk 物理 buffer 不同，见下）。
+- 当前共 56 个：
+  - `sum`/`mean`/`max` × `cols∈{64,128,1024}` × `rows∈{1,8,16,128,256}`
+    = 45；
+  - `sum` 额外：`256x16`、`2048x16`、`2048x64`、`2048x128`、`17x128`、
+    `16x17`、`128x17`；`mean`/`max` 额外：`256x16`、`16x17`。
+- 所有 56 个 hbdk 编译均为 `vpu=True, cpu=False`（无 `cpu_segment`），
+  捕获用 `mk_task2 + shim2.so + derive_spec.py`，每个 capture 单独套
+  `/tmp/bpu_lock.sh`。
+- 打包后 `oracle_check_large.py --caps <caps_all>` 对 **431/431** 程序
+  逐字节一致（375 个旧的 + 56 个 red）；旧 375 个程序相对 f86d681 完全
+  不变。
+
+### 10.2 布局/打包要点
+
+- reduce 程序也是普通的多 call VPU 程序，但形状与 elementwise 不同：
+  - 单行（rows=1）是 2 个 call（如 808/920B 模板，与 §18 的研究一致）；
+  - 多行（rows≥8）hbdk 仍编译成 1~2 个 call + 内部循环，模板/命令长度
+    用 §9 的自动扫描逻辑；实测 cmd 头出现 `0x10021→0x120`、
+    `0x10022→0x120`、`0x10023→0x130`（`cmd_length()` 自动扫描给出与
+    旧映射一致的长度）。
+  - `vpu_prog_t.n` 由 `uint16_t` 改为 `uint32_t`：reduce 桶可以到
+    `2048×128=262144`，16 位会截断（这是初版 `128x1024`/`256x1024`/
+    `2048x64` 返回 -1 的根因）。`src/vpu/vpu_data.c` 的初始化器天然
+    兼容该字段宽度变化。
+- **列 padding**：hbdk 对 `cols=17` 的输入 memspace 按 32 个 float 行
+  对齐（`16x17` 的 input buffer 是 2048B=16×32×4，`128x17` 是 16384B），
+  输出仍是 `rows` 个连续 float。因此：
+  - `_s.txt` 里的 `n`/`buf 0` 反映物理大小（如 `16x17` spec n=512，
+    buf0=2048），而程序名/桶号沿用逻辑 `rows*cols`（272）；
+  - `s600_vpu_reduce_f32` 从程序 input buffer 大小推导行 stride 并做
+    host 侧 padding；
+  - `s600_vpu_bmm_f32` 对 `K=17` 的展开/mul 长度使用物理 stride
+    `R*32`，但查 `red.sum` 桶用逻辑 `R*17`。
+  - `cols=16/64/128/1024` 无列 padding（stride=cols）。
+- **组合 API**（`src/vpu/vpu_reduce.c`）不新增 image 格式，而是多次调用
+  已有 program：
+  - `s600_vpu_reduce_f32`：1 次 `red.<kind>...` dispatch；
+  - `s600_vpu_row_softmax_f32`：每个 ≤256 行块 5 次 dispatch
+    （red.max → binary sub → unary560 exp → red.sum → 736 div）；
+    cols 用 `-1e30f` padding，整行 `-inf` 在 host 标记、输出行写 NaN；
+  - `s600_vpu_bmm_f32`：每 batch 2 次 dispatch（binary mul + red.sum），
+    展开在 host 完成，`K` 支持精确 16/17/64/128/1024 或 pad 到
+    64/128/1024。
+- **image 稳定性要求**：新 runtime（`45838d7`）用进程级共享 image，并按
+  `(image 指针, image 长度)` 判断是否跳过拷贝。因此组合 API **不能**把
+  不同 kernel 的 image 反复写进同一块静态 buffer；`vpu_reduce.c` 用
+  `img_slot()` 为每个程序/op+bucket 缓存一块独立、只增不减的
+  `S600_VPU_IMAGE_LEN` buffer（image 指针稳定且内容不变），避免共享
+  image 命中错误旧 image。直接调用 builder + 自己传 `img` 的调用方也
+  应遵守同样约束（不同 kernel 用不同 buffer，或改动后 `s600_reset`）。
+- **测试**：`tests/test_vpu_reduce.c` 在板上跑 reduce 53 形状、softmax
+  60 cases、bmm 4 形状；结果见 `docs/vpu.md` §3.4。

@@ -14,6 +14,7 @@ Horizon S600 (J6P / BPU `b30p`) 的**板端原生算子库**：
 | **runtime** | `s600_open/close/run/bench/run_ext/reset`；blob 深拷贝回填（7 种 patch：core/addr/dev/host/imgdev/imghost/imgaddr）；image 分配；计时；ctx 缓存 task | ✅ |
 | **VPU f32** | 小桶 `{8..1024}` 覆盖 40 个 op（binary/unary560/unary528/736 + 新 21 op）；**Qwen3 大桶** `{2048,3072,4096,6144,8192,12288,16384,24576,32768,49152}` 覆盖旧族 binary 5 op、div、unary560 5 op、neg、以及新 op `rsqrt/pow/swish`；新 21 op：`log sigmoid rsqrt abs tanh pow mod swish/silu leaky_relu elu gelu softplus erf sinh cosh sign reciprocal ceil floor round tan` | ✅ |
 | **VPU f16** | binary `add max min mul sub`（16..2048，大桶 3072/8192/16384/32768/49152）；unary560 `exp sin cos sqrt rec exp2 sinpi cospi`（8..1024，大桶 2048/16384/49152）；**f16 silu**（Qwen3 MLP，16..49152 共 17 桶，融合 VPU 程序） | ✅ |
+| **VPU reduce / softmax / bmm** | `s600_vpu_reduce_f32`（sum/mean/max，cols 64/128/1024 × rows 1/8/16/128/256 + 16/17/2048 额外形状）、`s600_vpu_row_softmax_f32`（cols≤64、任意 rows、全 -inf 行→NaN）、`s600_vpu_bmm_f32`（Qwen3 四个 bmm 形状 + 通用小 M/K/N）；组合已有 VPU 程序，全部 f32 计算在设备上 | ✅ |
 | **TAE int8 matmul** | 64×64×64 si8（f32 IO）；模板 mm32/mm64/mm128 si8；**hi/lo 3-term f32**（relL2 2.9e-5）；**参数化生成**：M=N=64、K=128n（K=256..1152 已验） | ✅ |
 | **Python 绑定** | `python/s600ops`（ctypes；Kernel/Context/run/bench/run_ext/reset） | ✅ |
 | **Torch-FL 集成** | PR [flagos-ai/Torch-FL#1168](https://github.com/flagos-ai/Torch-FL/pull/1168)：`FLAGOS_BPU_BACKEND=s600ops` 走本库（无 hbdk） | 已开 PR |
@@ -37,6 +38,7 @@ make bin/tests/test_runtime    # 编译单个测试
 | `tests/test_vpu_f32.c` / `test_vpu_f16.c` / `test_vpu_shapes.c` | 旧 family（672/560/528/736、f16）与 8 桶 |
 | `tests/test_vpu_ops.c` | 新 21 op × 8 小桶（168 程序） |
 | `tests/test_vpu_large.c` | Qwen3 大桶 + f16 binary/unary + f16 silu（217 cases）+ 每桶耗时 |
+| `tests/test_vpu_reduce.c` | 行 reduce（53 形状）+ 行 softmax（60 cases，含 safe 全 -inf）+ bmm（4 形状）数值/耗时 |
 | `tests/test_tae_si8.c` / `test_tae_shapes.c` / `test_tae_hilo.c` | TAE si8（mm32/64/128）、hi/lo 3-term |
 
 从开发机同步到板子（避免把主机编译的 `.o` 带上）：
@@ -90,6 +92,7 @@ tests/  examples/  docs/
 - f16 unary（560）精度 ~3e-3（exp/sin/cos），对 CPU f16 可能超 1e-3 → Torch-FL 后端默认回退 reference；
 - 新 21 op 无 f16 版本、不支持 4 槽混编（那是旧 family 的 672/560/528/736 才有的）；大桶要求 4 槽位 uniform，混编返回 -1；
 - Qwen3 大桶/新 op/f16 silu 的覆盖是稀疏的：大桶只到 49152，且只扩 Qwen3 用到的 op 族；f16 silu 通过 `f16.unary560` + `silu`/`swish` 或 `f16.silu` 程序命中；
+- reduce/softmax/bmm 是组合 API：reduce 只支持已捕获的 (kind,rows,cols) 网格（见 `docs/vpu.md` §2.4）；softmax 仅 f32、cols≤64；bmm 覆盖 Qwen3 四个形状和 `M*N` 可放进已捕获行桶的形状，每 batch 2 次 dispatch（未融合）；
 - N 上限：f32 1024、f16 binary 2048、f16 unary 1024（缺更多 ACU shape 类）；
 - TAE 参数化目前只覆盖 M=N=64、K=128n 家族；其它形状仍需一份 IR/模板；
 - conv2d / softmax / reduce 尚未实现。

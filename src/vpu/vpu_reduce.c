@@ -1,0 +1,523 @@
+/* High-level row reduce / row softmax / batched matmul composed from VPU
+ * kernels.  No CPU arithmetic fallback: every floating-point computation is
+ * performed by VPU programs; the host only stages/pads/expands buffers and
+ * broadcasts per-row scalars between kernel calls.
+ *
+ * Reduce programs are captured from hbdk4 f32 hbir.reduce_{sum,max,mean}
+ * (axis=1, keepDim) and packed into vpu_progs.py with names
+ *   red.sum.<rows>x<cols>   (bucket rows*cols)
+ *   red.mean.<rows>x<cols>
+ *   red.max.<rows>x<cols>
+ * Each program is a single VPU kernel: input rows*cols f32 (buf0), output
+ * rows f32 (buf1, rounded up to 256B by hbdk).
+ */
+#include "s600ops.h"
+#include "s600vpu.h"
+
+#include <float.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Image scratch cache.  The runtime keys its process-shared image copy and
+ * its session cache on the kernel image pointer/length, so every distinct
+ * program (and op+bucket combination) must keep its own immutable image
+ * buffer; never reuse one buffer for different kernels.  The cache only
+ * grows and entries are never freed, so image pointers stay stable for the
+ * lifetime of the process. */
+typedef struct {
+    char key[64];
+    uint8_t *img;
+} red_img_slot;
+static red_img_slot g_img_slots[128];
+
+static uint8_t *img_slot(const char *key)
+{
+    int i;
+    uint8_t *p;
+    for (i = 0; i < (int)(sizeof(g_img_slots) / sizeof(g_img_slots[0])); ++i) {
+        if (g_img_slots[i].img && strcmp(g_img_slots[i].key, key) == 0)
+            return g_img_slots[i].img;
+        if (!g_img_slots[i].img) {
+            p = (uint8_t *)malloc(S600_VPU_IMAGE_LEN);
+            if (!p)
+                return NULL;
+            memset(p, 0, S600_VPU_IMAGE_LEN);
+            snprintf(g_img_slots[i].key, sizeof(g_img_slots[i].key), "%s", key);
+            g_img_slots[i].img = p;
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static uint8_t *img_slot_n(const char *fmt, int n)
+{
+    char key[64];
+    snprintf(key, sizeof(key), fmt, n);
+    return img_slot(key);
+}
+
+static int kinfo_get(const s600_kernel_t *k, int *in_idx, int *out_idx,
+                     size_t *in_sz, size_t *out_sz)
+{
+    size_t i;
+    int ii = -1, oi = -1;
+    for (i = 0; i < k->nbufs; ++i) {
+        if (k->bufs[i].usage == S600_USAGE_IN && ii < 0)
+            ii = (int)i;
+        if (k->bufs[i].usage == S600_USAGE_OUT && oi < 0)
+            oi = (int)i;
+    }
+    if (ii < 0 || oi < 0)
+        return -1;
+    if (in_idx) *in_idx = ii;
+    if (out_idx) *out_idx = oi;
+    if (in_sz) *in_sz = (size_t)k->bufs[ii].size;
+    if (out_sz) *out_sz = (size_t)k->bufs[oi].size;
+    return 0;
+}
+
+/* Run a self-contained 2-buffer program op (reduce) with staged input.
+ * `in` must be at least in_sz bytes.  The caller's output buffer must be at
+ * least out_sz bytes. */
+static int run_prog1(s600_ctx *ctx, const char *name, int n,
+                     const void *in, void *out, size_t *out_sz_io)
+{
+    s600_kernel_t k;
+    int rc;
+    const void *ins[1];
+    if (s600_vpu_bucket_n(name, n) < 0)
+        return -1;
+    {
+        uint8_t *img = img_slot(name);
+        if (!img)
+            return -1;
+        rc = s600_vpu_op_make_n(name, n, &k, img);
+    }
+    if (rc != 0)
+        return -1;
+    if (out_sz_io)
+        *out_sz_io = 0;
+    {
+        int ii, oi;
+        size_t in_sz, out_sz;
+        if (kinfo_get(&k, &ii, &oi, &in_sz, &out_sz) != 0)
+            return -1;
+        (void)in_sz;
+        if (out_sz_io)
+            *out_sz_io = out_sz;
+        ins[0] = in;
+        rc = s600_run(ctx, &k, ins, 1, out, out_sz, NULL);
+    }
+    return rc == 0 ? 0 : -2;
+}
+
+static const char *reduce_prog_name(char *buf, size_t n, const char *kind,
+                                    int rows, int cols)
+{
+    snprintf(buf, n, "red.%s.%dx%d", kind, rows, cols);
+    return buf;
+}
+
+/* ---- public reduce API ------------------------------------------------ */
+
+int s600_vpu_reduce_f32(s600_ctx *ctx, const char *kind, int rows, int cols,
+                        const float *x, float *y)
+{
+    char name[64];
+    s600_kernel_t k;
+    int rc, ii, oi;
+    size_t in_sz, out_sz;
+    void *in_buf, *out_buf;
+    const void *ins[1];
+    size_t need;
+
+    if (!ctx || !kind || !x || !y || rows <= 0 || cols <= 0)
+        return -1;
+    if (strcmp(kind, "sum") && strcmp(kind, "mean") && strcmp(kind, "max") &&
+        strcmp(kind, "min"))
+        return -1;
+    reduce_prog_name(name, sizeof(name), kind, rows, cols);
+    need = (size_t)rows * (size_t)cols;
+    if (need > 0x7fffffff / 4)
+        return -1;
+    if (s600_vpu_bucket_n(name, (int)need) < 0)
+        return -1;
+    {
+        uint8_t *img = img_slot(name);
+        if (!img)
+            return -1;
+        rc = s600_vpu_op_make_n(name, (int)need, &k, img);
+    }
+    if (rc != 0)
+        return -1;
+    if (kinfo_get(&k, &ii, &oi, &in_sz, &out_sz) != 0)
+        return -1;
+    if (in_sz < need * sizeof(float))
+        return -1;
+    in_buf = malloc(in_sz);
+    out_buf = malloc(out_sz);
+    if (!in_buf || !out_buf) {
+        free(in_buf);
+        free(out_buf);
+        return -2;
+    }
+    {
+        /* hbdk pads some non-power-of-two column counts in the input
+         * memspace (e.g. cols=17 -> stride 32); derive the row stride from
+         * the captured input buffer size. */
+        size_t stride = (in_sz / sizeof(float)) / (size_t)rows;
+        int r;
+        if (stride < (size_t)cols || stride * (size_t)rows > in_sz / sizeof(float)) {
+            free(in_buf);
+            free(out_buf);
+            return -1;
+        }
+        memset(in_buf, 0, in_sz);
+        for (r = 0; r < rows; ++r)
+            memcpy((float *)in_buf + (size_t)r * stride,
+                   x + (size_t)r * (size_t)cols,
+                   (size_t)cols * sizeof(float));
+    }
+    ins[0] = in_buf;
+    rc = s600_run(ctx, &k, ins, 1, out_buf, out_sz, NULL);
+    if (rc == 0)
+        memcpy(y, out_buf, (size_t)rows * sizeof(float));
+    free(in_buf);
+    free(out_buf);
+    return rc == 0 ? 0 : -2;
+}
+
+/* ---- public row softmax API ------------------------------------------- */
+
+static int row_cap_for(int n)
+{
+    if (n <= 1) return 1;
+    if (n <= 8) return 8;
+    if (n <= 16) return 16;
+    if (n <= 128) return 128;
+    return 256;
+}
+
+/* Stage one block of `blk` rows x `cols` (padded to 64 columns) into `dst`
+ * (R*64 floats).  Finite padding of -1e30 is used instead of -inf so the VPU
+ * exp produces exact 0 without relying on special-value handling; -inf entries
+ * are mapped to -1e30 too.  Rows whose inputs are all -inf are staged as zeros
+ * and flagged in allinf[] (their output row is overwritten with NaN after the
+ * VPU chain, matching torch.softmax / aten._safe_softmax).  Padded rows
+ * (r >= blk) are filled with 0. */
+static void stage_softmax_in(float *dst, int R, int blk, int cols,
+                             const float *src, int *allinf)
+{
+    int r, c;
+    for (r = 0; r < R; ++r) {
+        float *d = dst + (size_t)r * 64;
+        if (r < blk) {
+            const float *s = src + (size_t)r * (size_t)cols;
+            int all = 1;
+            for (c = 0; c < cols; ++c)
+                if (s[c] != -INFINITY) { all = 0; break; }
+            allinf[r] = all;
+            if (all) {
+                for (c = 0; c < 64; ++c)
+                    d[c] = (c < cols) ? 0.0f : -1e30f;
+            } else {
+                for (c = 0; c < cols; ++c)
+                    d[c] = (s[c] == -INFINITY) ? -1e30f : s[c];
+                for (; c < 64; ++c)
+                    d[c] = -1e30f;
+            }
+        } else {
+            allinf[r] = 0;
+            for (c = 0; c < 64; ++c)
+                d[c] = 0.0f;
+        }
+    }
+}
+
+static void bcast_rows(float *dst, int R, int nrow, const float *row)
+{
+    int r;
+    for (r = 0; r < R; ++r) {
+        const float v = r < nrow ? row[r] : 0.0f;
+        int c;
+        for (c = 0; c < 64; ++c)
+            dst[(size_t)r * 64 + c] = v;
+    }
+}
+
+int s600_vpu_row_softmax_f32(s600_ctx *ctx, int rows, int cols,
+                             const float *x, float *y, int safe)
+{
+    const char *sub_ops[4] = { "sub", "sub", "sub", "sub" };
+    const char *exp_ops[4] = { "exp", "exp", "exp", "exp" };
+    const char *div_bins[4] = { "mul", "mul", "mul", "mul" };
+    const char *div_unys[4] = { "rec", "rec", "rec", "rec" };
+    int off;
+
+    if (!ctx || !x || !y || rows <= 0 || cols <= 0 || cols > 64)
+        return -1;
+
+    for (off = 0; off < rows; off += 256) {
+        int blk = rows - off > 256 ? 256 : rows - off;
+        int R = row_cap_for(blk);
+        int n = R * 64;
+        size_t elems = (size_t)n;
+        char name[64];
+        float *xin, *bcast, *e, *prod, *rowv, *outv, *maxv;
+        int allinf[256];
+        s600_kernel_t k;
+        uint8_t *img;
+        const void *ins[2];
+        size_t bs_bin, bs_un, bs_div, r_out_sz;
+        void *r_out;
+        int rc, r, c;
+
+        bs_bin = s600_vpu_buffer_size("binary", n);
+        bs_un = s600_vpu_buffer_size("unary560", n);
+        bs_div = s600_vpu_buffer_size("736", n);
+        if (!bs_bin || !bs_un || !bs_div)
+            return -1;
+        xin = (float *)calloc(1, bs_bin);
+        bcast = (float *)calloc(1, bs_bin);
+        e = (float *)calloc(1, bs_bin);
+        prod = (float *)calloc(1, bs_div);
+        rowv = (float *)calloc(256, sizeof(float));
+        maxv = (float *)calloc(256, sizeof(float));
+        outv = (float *)calloc(1, bs_div);
+        r_out = calloc(1, 4096);
+        if (!xin || !bcast || !e || !prod || !rowv || !maxv || !outv || !r_out) {
+            rc = -2;
+            goto done;
+        }
+        /* 1) row max */
+        stage_softmax_in(xin, R, blk, cols, x + (size_t)off * (size_t)cols,
+                         allinf);
+        reduce_prog_name(name, sizeof(name), "max", R, 64);
+        rc = run_prog1(ctx, name, n, xin, r_out, &r_out_sz);
+        if (rc != 0) goto done;
+        memcpy(maxv, r_out, (size_t)R * sizeof(float));
+        (void)safe;
+        /* 2) broadcast max, sub */
+        bcast_rows(bcast, R, blk, maxv);
+        img = img_slot_n("binary.sub.%d", n);
+        if (!img) { rc = -1; goto done; }
+        rc = s600_vpu_binary_make_n(sub_ops, n, &k, img);
+        if (rc != 0) { rc = -1; goto done; }
+        ins[0] = xin; ins[1] = bcast;
+        rc = s600_run(ctx, &k, ins, 2, e, bs_bin, NULL);
+        if (rc != 0) { rc = -2; goto done; }
+        /* 3) exp */
+        img = img_slot_n("unary560.exp.%d", n);
+        if (!img) { rc = -1; goto done; }
+        rc = s600_vpu_unary560_make_n(exp_ops, n, &k, img);
+        if (rc != 0) { rc = -1; goto done; }
+        ins[0] = e;
+        rc = s600_run(ctx, &k, ins, 1, prod, bs_un, NULL);
+        if (rc != 0) { rc = -2; goto done; }
+        /* 4) row sum */
+        reduce_prog_name(name, sizeof(name), "sum", R, 64);
+        rc = run_prog1(ctx, name, n, prod, r_out, &r_out_sz);
+        if (rc != 0) goto done;
+        memcpy(rowv, r_out, (size_t)R * sizeof(float));
+        /* 5) broadcast sum, div */
+        bcast_rows(bcast, R, blk, rowv);
+        img = img_slot_n("736.div.%d", n);
+        if (!img) { rc = -1; goto done; }
+        rc = s600_vpu_736_make_n(div_bins, div_unys, n, &k, img);
+        if (rc != 0) { rc = -1; goto done; }
+        ins[0] = prod; ins[1] = bcast;
+        rc = s600_run(ctx, &k, ins, 2, outv, bs_div, NULL);
+        if (rc != 0) { rc = -2; goto done; }
+        /* copy valid rows/cols; patched all -inf rows become NaN when safe */
+        for (r = 0; r < blk; ++r) {
+            float *d = y + (size_t)(off + r) * (size_t)cols;
+            const float *s = outv + (size_t)r * 64;
+            if (allinf[r]) {
+                for (c = 0; c < cols; ++c)
+                    d[c] = NAN;
+            } else {
+                for (c = 0; c < cols; ++c)
+                    d[c] = s[c];
+            }
+        }
+        rc = 0;
+done:
+        free(xin); free(bcast); free(e); free(prod);
+        free(rowv); free(maxv); free(outv); free(r_out);
+        if (rc != 0)
+            return rc;
+        (void)elems;
+    }
+    return 0;
+}
+
+/* ---- public bmm API --------------------------------------------------- */
+
+typedef struct {
+    int rows;
+    int kcols;      /* logical reduction width */
+    int phys;       /* physical row stride in the captured input memspace */
+} red_shape_t;
+
+/* Candidate reduce_sum shapes available in vpu_progs.py (must be kept in
+ * sync with the captured `red.sum.*` programs).  hbdk pads cols=17 to a
+ * 32-float physical stride in the input memspace (buf0 = rows*32*4). */
+static const red_shape_t RED_SUM_SHAPES[] = {
+    { 256, 16, 16 }, { 2048, 16, 16 },
+    { 16, 17, 32 }, { 128, 17, 32 },
+    { 1, 64, 64 }, { 8, 64, 64 }, { 16, 64, 64 }, { 128, 64, 64 },
+    { 256, 64, 64 }, { 2048, 64, 64 },
+    { 17, 128, 128 }, { 1, 128, 128 }, { 8, 128, 128 }, { 16, 128, 128 },
+    { 128, 128, 128 }, { 256, 128, 128 }, { 2048, 128, 128 },
+    { 1, 1024, 1024 }, { 8, 1024, 1024 }, { 16, 1024, 1024 },
+    { 128, 1024, 1024 }, { 256, 1024, 1024 },
+};
+#define NRED_SHAPES ((int)(sizeof(RED_SUM_SHAPES) / sizeof(RED_SUM_SHAPES[0])))
+
+static int pick_sum_shape(int rows, int k, int *out_R, int *out_Kc,
+                          int *out_phys)
+{
+    int best_score = 0, bestR = 0, bestK = 0, bestP = 0, i;
+    int candidates[4];
+    int nc = 0;
+    if (k <= 0 || k > 1024)
+        return -1;
+    candidates[nc++] = k;
+    if (k <= 64) { candidates[nc++] = 64; }
+    else if (k <= 128) { candidates[nc++] = 128; }
+    else { candidates[nc++] = 1024; }
+    for (i = 0; i < nc; ++i) {
+        int kc = candidates[i];
+        int j;
+        for (j = 0; j < NRED_SHAPES; ++j) {
+            const red_shape_t *s = &RED_SUM_SHAPES[j];
+            if (s->kcols != kc || s->rows < rows)
+                continue;
+            {
+                int score = s->rows * s->phys;
+                /* prefer smaller expansion, then exact k */
+                if (best_score == 0 || score < best_score ||
+                    (score == best_score && kc < bestK)) {
+                    best_score = score;
+                    bestR = s->rows;
+                    bestK = kc;
+                    bestP = s->phys;
+                }
+            }
+        }
+    }
+    if (best_score == 0)
+        return -1;
+    if (out_R) *out_R = bestR;
+    if (out_Kc) *out_Kc = bestK;
+    if (out_phys) *out_phys = bestP;
+    return 0;
+}
+
+int s600_vpu_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
+                     const float *a, const float *b, float *c)
+{
+    const char *mul_ops[4] = { "mul", "mul", "mul", "mul" };
+    int R = 0, Kc = 0, Kp = 0, batch;
+    size_t mn, n_exp, bs_mul, r_out_sz;
+    size_t exp_elems, reduce_in_sz;
+    float *aexp, *bexp, *prod, *rout;
+    s600_kernel_t kmul, kred;
+    char rname[64];
+    int rc;
+
+    if (!ctx || !a || !b || !c || B <= 0 || M <= 0 || K <= 0 || N <= 0)
+        return -1;
+    if (M > 0x7fffffff / N)
+        return -1;
+    mn = (size_t)M * (size_t)N;
+    if (mn > 0x7fffffff)
+        return -1;
+    if (pick_sum_shape((int)mn, K, &R, &Kc, &Kp) != 0)
+        return -1;
+    n_exp = (size_t)R * (size_t)Kp;
+    if (n_exp > 0x7fffffff / 4)
+        return -1;
+    bs_mul = s600_vpu_buffer_size("binary", (int)n_exp);
+    if (!bs_mul)
+        return -1;
+    reduce_prog_name(rname, sizeof(rname), "sum", R, Kc);
+    {
+        /* Program bucket keys are the logical rows*cols element count from
+         * the capture filename; for padded strides (cols=17 -> 32) the
+         * physical input buffer/mul length is larger (n_exp). */
+        int logical = R * Kc;
+        uint8_t *ired = img_slot(rname);
+        if (!ired || s600_vpu_bucket_n(rname, logical) < 0)
+            return -1;
+        rc = s600_vpu_op_make_n(rname, logical, &kred, ired);
+        if (rc != 0)
+            return -1;
+    }
+    {
+        uint8_t *imul = img_slot_n("binary.mul.%d", (int)n_exp);
+        if (!imul)
+            return -1;
+        rc = s600_vpu_binary_make_n(mul_ops, (int)n_exp, &kmul, imul);
+        if (rc != 0)
+            return -1;
+    }
+    {
+        int ii, oi;
+        size_t in_sz, out_sz;
+        if (kinfo_get(&kred, &ii, &oi, &in_sz, &out_sz) != 0)
+            return -1;
+        reduce_in_sz = in_sz;
+        r_out_sz = out_sz;
+    }
+    exp_elems = n_exp;
+    if (exp_elems > reduce_in_sz / sizeof(float))
+        exp_elems = reduce_in_sz / sizeof(float);
+    if (mn > exp_elems) {
+        /* should not happen: reduce shape rows >= mn and Kc >= k */
+    }
+    aexp = (float *)calloc(1, bs_mul);
+    bexp = (float *)calloc(1, bs_mul);
+    prod = (float *)calloc(1, bs_mul);
+    rout = (float *)calloc(1, r_out_sz);
+    if (!aexp || !bexp || !prod || !rout) {
+        free(aexp); free(bexp); free(prod); free(rout);
+        return -2;
+    }
+    for (batch = 0; batch < B; ++batch) {
+        const float *ab = a + (size_t)batch * (size_t)M * (size_t)K;
+        const float *bb = b + (size_t)batch * (size_t)K * (size_t)N;
+        float *cb = c + (size_t)batch * (size_t)M * (size_t)N;
+        size_t r;
+        const void *ins[2];
+        memset(aexp, 0, bs_mul);
+        memset(bexp, 0, bs_mul);
+        for (r = 0; r < mn; ++r) {
+            int i = (int)(r / (size_t)N);
+            int j = (int)(r % (size_t)N);
+            int k;
+            float *da = aexp + r * (size_t)Kp;
+            float *db = bexp + r * (size_t)Kp;
+            for (k = 0; k < K; ++k) {
+                da[k] = ab[(size_t)i * (size_t)K + k];
+                db[k] = bb[(size_t)k * (size_t)N + j];
+            }
+        }
+        /* mul */
+        ins[0] = aexp; ins[1] = bexp;
+        rc = s600_run(ctx, &kmul, ins, 2, prod, bs_mul, NULL);
+        if (rc != 0) { rc = -2; goto done; }
+        /* reduce_sum */
+        ins[0] = prod;
+        rc = s600_run(ctx, &kred, ins, 1, rout, r_out_sz, NULL);
+        if (rc != 0) { rc = -2; goto done; }
+        memcpy(cb, rout, mn * sizeof(float));
+    }
+    rc = 0;
+done:
+    free(aexp); free(bexp); free(prod); free(rout);
+    return rc;
+}
