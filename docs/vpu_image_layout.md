@@ -495,17 +495,19 @@ f16 binary 的 4096/6144/12288/24576、f16 unary 的其余大桶、f16
 
 - 程序名 `red.<kind>.<rows>x<cols>`，桶号 = `rows*cols`（沿用 capture
   文件名后缀；对 `cols=17` 逻辑元素数与 hbdk 物理 buffer 不同，见下）。
-- 当前共 56 个：
+- 当前共 59 个：
   - `sum`/`mean`/`max` × `cols∈{64,128,1024}` × `rows∈{1,8,16,128,256}`
     = 45；
   - `sum` 额外：`256x16`、`2048x16`、`2048x64`、`2048x128`、`17x128`、
-    `16x17`、`128x17`；`mean`/`max` 额外：`256x16`、`16x17`。
-- 所有 56 个 hbdk 编译均为 `vpu=True, cpu=False`（无 `cpu_segment`），
+    `16x17`、`128x17`，以及 bmm 合并路径新增的 `4096x128`、`2048x17`、
+    `32768x16`；`mean`/`max` 额外：`256x16`、`16x17`。
+- 所有 59 个 hbdk 编译均为 `vpu=True, cpu=False`（无 `cpu_segment`），
   捕获用 `mk_task2 + shim2.so + derive_spec.py`，每个 capture 单独套
   `/tmp/bpu_lock.sh`。
 - 打包后 `oracle_check_large.py --caps <caps_all>` 对 **431/431** 程序
   逐字节一致（375 个旧的 + 56 个 red）；旧 375 个程序相对 f86d681 完全
-  不变。
+  不变。bmm 合并路径新增的 3 个 `red.sum` 用同一流程生成，尚未重跑
+  逐字节 diff。
 
 ### 10.2 布局/打包要点
 

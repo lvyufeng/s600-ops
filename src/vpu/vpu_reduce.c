@@ -30,7 +30,7 @@ typedef struct {
     char key[64];
     uint8_t *img;
 } red_img_slot;
-static red_img_slot g_img_slots[128];
+static red_img_slot g_img_slots[256];
 
 static uint8_t *img_slot(const char *key)
 {
@@ -366,12 +366,13 @@ typedef struct {
  * sync with the captured `red.sum.*` programs).  hbdk pads cols=17 to a
  * 32-float physical stride in the input memspace (buf0 = rows*32*4). */
 static const red_shape_t RED_SUM_SHAPES[] = {
-    { 256, 16, 16 }, { 2048, 16, 16 },
-    { 16, 17, 32 }, { 128, 17, 32 },
+    { 256, 16, 16 }, { 2048, 16, 16 }, { 32768, 16, 16 },
+    { 16, 17, 32 }, { 128, 17, 32 }, { 2048, 17, 32 },
     { 1, 64, 64 }, { 8, 64, 64 }, { 16, 64, 64 }, { 128, 64, 64 },
     { 256, 64, 64 }, { 2048, 64, 64 },
     { 17, 128, 128 }, { 1, 128, 128 }, { 8, 128, 128 }, { 16, 128, 128 },
     { 128, 128, 128 }, { 256, 128, 128 }, { 2048, 128, 128 },
+    { 4096, 128, 128 },
     { 1, 1024, 1024 }, { 8, 1024, 1024 }, { 16, 1024, 1024 },
     { 128, 1024, 1024 }, { 256, 1024, 1024 },
 };
@@ -417,6 +418,171 @@ static int pick_sum_shape(int rows, int k, int *out_R, int *out_Kc,
     return 0;
 }
 
+/* Merged bmm: expand all B batches into rows of (Kp-wide) products and do a
+ * single red.sum.<R>x<Kc> after chunked binary mul.  Returns 0 on success,
+ * -1 if this shape is not suitable for the merged path (caller falls back to
+ * per-batch), -2 on device/allocation failure. */
+static int bmm_merged(s600_ctx *ctx, int B, int M, int K, int N,
+                      const float *a, const float *b, float *c)
+{
+    const char *mul_ops[4] = { "mul", "mul", "mul", "mul" };
+    int R = 0, Kc = 0, Kp = 0;
+    size_t total_rows, total_elems, prod_cap, bt_n;
+    char rname[64];
+    uint8_t *ired, *imul;
+    s600_kernel_t kred, kmul, kfull, klast;
+    int have_full = 0, have_last = 0;
+    size_t bs_full = 0, bs_last = 0;
+    float *aexp = NULL, *bexp = NULL, *prod = NULL, *rout = NULL, *bt = NULL;
+    float *ah = NULL, *bh = NULL;
+    size_t r_out_sz = 0, out_sz = 0;
+    int rc, bi, i, j, k;
+    int logical;
+
+    if (!B || !M || !K || !N)
+        return -1;
+    if (B > 0x7fffffff / M || M > 0x7fffffff / N)
+        return -1;
+    total_rows = (size_t)B * (size_t)M * (size_t)N;
+    if (total_rows > 0x3fffffff / 4)
+        return -1;
+    if (pick_sum_shape((int)total_rows, K, &R, &Kc, &Kp) != 0)
+        return -1;
+    if (R <= 0 || Kp <= 0 || (size_t)R > 0x3fffffff / (size_t)Kp)
+        return -1;
+    prod_cap = (size_t)R * (size_t)Kp;
+    total_elems = total_rows * (size_t)Kp;
+    if (total_elems > 0x3fffffff / 4 || prod_cap > 0x3fffffff / 4)
+        return -1;
+    /* Keep host staging bounded (Qwen3 max is 524288 floats = 2MB/array). */
+    if (prod_cap > 16u * 1024u * 1024u)
+        return -1;
+
+    reduce_prog_name(rname, sizeof(rname), "sum", R, Kc);
+    ired = img_slot(rname);
+    if (!ired)
+        return -2;
+    logical = R * Kc;
+    if (s600_vpu_bucket_n(rname, logical) < 0)
+        return -1;
+    rc = s600_vpu_op_make_n(rname, logical, &kred, ired);
+    if (rc != 0)
+        return -1;
+    {
+        int ii, oi;
+        size_t in_sz;
+        if (kinfo_get(&kred, &ii, &oi, &in_sz, &out_sz) != 0)
+            return -1;
+        if (in_sz < (size_t)R * (size_t)Kp * sizeof(float))
+            return -1;
+        r_out_sz = out_sz;
+    }
+    if (total_rows > r_out_sz / sizeof(float))
+        return -1;
+
+    bt_n = (size_t)B * (size_t)N * (size_t)K;
+    if (bt_n > 0x3fffffff / 4)
+        return -1;
+    aexp = (float *)calloc(prod_cap + 49152u, sizeof(float));
+    bexp = (float *)calloc(prod_cap + 49152u, sizeof(float));
+    prod = (float *)calloc(prod_cap + 49152u, sizeof(float));
+    rout = (float *)calloc(1, r_out_sz);
+    bt = (float *)malloc(bt_n * sizeof(float));
+    /* The caller's a/b/c usually live in non-cacheable BPU device memory
+     * (torch_fl flag-0 allocations), where element-wise scalar accesses cost
+     * ~160 ns each.  Pull both operands into cacheable host buffers with one
+     * sequential memcpy each (~1.5 GB/s) before any host-side staging. */
+    {
+        size_t a_n = (size_t)B * (size_t)M * (size_t)K;
+        size_t b_n = bt_n;
+        ah = (float *)malloc(a_n * sizeof(float));
+        bh = (float *)malloc(b_n * sizeof(float));
+        if (!aexp || !bexp || !prod || !rout || !bt || !ah || !bh) {
+            rc = -2;
+            goto done;
+        }
+        memcpy(ah, a, a_n * sizeof(float));
+        memcpy(bh, b, b_n * sizeof(float));
+    }
+    /* transpose each B[b] (K x N) to bt[b] (N x K) so every expanded row is
+     * two contiguous memcpy's. */
+    for (bi = 0; bi < B; ++bi) {
+        const float *bb = bh + (size_t)bi * (size_t)K * (size_t)N;
+        float *dst = bt + (size_t)bi * (size_t)N * (size_t)K;
+        for (k = 0; k < K; ++k)
+            for (j = 0; j < N; ++j)
+                dst[(size_t)j * (size_t)K + k] =
+                    bb[(size_t)k * (size_t)N + j];
+    }
+    for (bi = 0; bi < B; ++bi) {
+        const float *ab = ah + (size_t)bi * (size_t)M * (size_t)K;
+        const float *btb = bt + (size_t)bi * (size_t)N * (size_t)K;
+        for (i = 0; i < M; ++i) {
+            for (j = 0; j < N; ++j) {
+                size_t row = ((size_t)bi * (size_t)M * (size_t)N +
+                              (size_t)i * (size_t)N + (size_t)j);
+                size_t off = row * (size_t)Kp;
+                memcpy(aexp + off, ab + (size_t)i * (size_t)K,
+                       (size_t)K * sizeof(float));
+                memcpy(bexp + off, btb + (size_t)j * (size_t)K,
+                       (size_t)K * sizeof(float));
+            }
+        }
+    }
+    {
+        size_t off = 0, rem = total_elems, bs;
+        while (rem > 0) {
+            size_t n = rem > 49152u ? 49152u : rem;
+            const void *ins[2];
+            const s600_kernel_t *kp;
+            if (n == 49152u) {
+                if (!have_full) {
+                    imul = img_slot_n("binary.mul.%d", (int)n);
+                    if (!imul) { rc = -2; goto done; }
+                    rc = s600_vpu_binary_make_n(mul_ops, (int)n, &kfull, imul);
+                    if (rc != 0) { rc = -1; goto done; }
+                    bs_full = s600_vpu_buffer_size("binary", (int)n);
+                    have_full = 1;
+                }
+                kp = &kfull;
+                bs = bs_full;
+            } else {
+                if (!have_last) {
+                    imul = img_slot_n("binary.mul.%d", (int)n);
+                    if (!imul) { rc = -2; goto done; }
+                    rc = s600_vpu_binary_make_n(mul_ops, (int)n, &klast, imul);
+                    if (rc != 0) { rc = -1; goto done; }
+                    bs_last = s600_vpu_buffer_size("binary", (int)n);
+                    have_last = 1;
+                }
+                kp = &klast;
+                bs = bs_last;
+            }
+            if (!bs || off + bs / sizeof(float) > prod_cap + 49152u) {
+                rc = -1; goto done;
+            }
+            ins[0] = aexp + off;
+            ins[1] = bexp + off;
+            rc = s600_run(ctx, kp, ins, 2, prod + off, bs, NULL);
+            if (rc != 0) { rc = -2; goto done; }
+            off += n;
+            rem -= n;
+        }
+    }
+    {
+        const void *ins[1];
+        ins[0] = prod;
+        rc = s600_run(ctx, &kred, ins, 1, rout, r_out_sz, NULL);
+        if (rc != 0) { rc = -2; goto done; }
+    }
+    memcpy(c, rout, total_rows * sizeof(float));
+    rc = 0;
+done:
+    free(aexp); free(bexp); free(prod); free(rout); free(bt);
+    free(ah); free(bh);
+    return rc;
+}
+
 int s600_vpu_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
                      const float *a, const float *b, float *c)
 {
@@ -433,6 +599,11 @@ int s600_vpu_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
         return -1;
     if (M > 0x7fffffff / N)
         return -1;
+    rc = bmm_merged(ctx, B, M, K, N, a, b, c);
+    if (rc == 0)
+        return 0;
+    if (rc == -2)
+        return -2;
     mn = (size_t)M * (size_t)N;
     if (mn > 0x7fffffff)
         return -1;

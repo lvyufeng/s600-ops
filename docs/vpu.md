@@ -97,7 +97,7 @@ image/blob 由 `kernels/vpu/gen_vpu_self.py` 从**逆向表** `vpu_tables.py`
 - **elementwise op 的小桶**：hbdk 把 8/16/32 元素也编译成 64 元素向量
   （buffer 256B），但三个小桶程序不同，故仍保留 8/16/32/64 四个桶；
   buffer 大小 8..64→256B、128→512B、256→1024B、512→2048B、1024→4096B。
-- **行归约程序**：另有 56 个 `red.{sum,mean,max}.<rows>x<cols>`（f32，
+- **行归约程序**：另有 59 个 `red.{sum,mean,max}.<rows>x<cols>`（f32，
   rows×cols 行归约）打包程序，以及在其上组合出的 `s600_vpu_reduce_f32` /
   `s600_vpu_row_softmax_f32` / `s600_vpu_bmm_f32`，见 §2.4、§3.4 和
   [vpu_image_layout.md §10](vpu_image_layout.md)。
@@ -269,15 +269,21 @@ int s600_vpu_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
     -inf 的行在 host 侧标记并在结果行写 NaN）；
   - `rows` 任意正整数：按每块最多 256 行分块，块内上取到
     `{1,8,16,128,256}` 行容量使用对应 `red.{max,sum}.<R>x64` 程序。
-- `s600_vpu_bmm_f32`：覆盖 Qwen3 四个形状
-  `(16,16,128)×(16,128,16)`（R=256,K=128）、
-  `(16,16,16)×(16,16,128)`（R=2048,K=16）、
-  `(16,1,128)×(16,128,17)`（R=17,K=128，直接归约不 pad 列）、
-  `(16,1,17)×(16,17,128)`（R=128,K=17，内部按 32 列 stride 展开）。
-  通用规则：`1 ≤ K ≤ 1024`，`M*N` 能放进某个已捕获的
-  `red.sum.<R>x<Kc>`（K 精确命中 16/17/64/128/1024，或 pad 到
-  64/128/1024；R 取自现有行桶），否则返回 -1。每个 batch 2 次 dispatch
-  （1 次 mul + 1 次 reduce_sum），合计 `2*B` 次。
+- `s600_vpu_bmm_f32`：**优先走跨 batch 合并路径**——把所有 batch 的
+  `B*M*N` 行展开成 `(rows, Kp)`（`Kp` 为归约程序的物理列宽），用分块 f32
+  `mul`（每块 ≤49152 元素）+ **1 次** `red.sum.<R>x<Kc>` 得到所有结果行；
+  `R` 取 ≥ `B*M*N` 的最小已捕获行桶。Qwen3 四个形状：
+  - `(16,16,128)×(16,128,16)` → `red.sum.4096x128`
+  - `(16,16,16)×(16,16,128)` → `red.sum.32768x16`
+  - `(16,1,128)×(16,128,17)` → rows=272 → 落到已有的 `red.sum.2048x128`
+  - `(16,1,17)×(16,17,128)` → `red.sum.2048x17`
+  输入 `a`/`b` 先用**整块 memcpy** 拷进 host 可缓存缓冲（torch_fl 的设备
+  内存是 flag-0 非 cacheable，逐元素标量读 ~160ns/次，必须批量 memcpy；
+  dev→host memcpy 实测 ~1.5 GB/s），host 只做展开/转置，浮点计算全部在
+  VPU；输出 `c` 一次 memcpy 写回。
+  不满足合并条件时回退到 per-batch 路径（每 batch 1 次 mul + 1 次
+  reduce_sum，合计 `2*B` 次 dispatch；通用规则 `1 ≤ K ≤ 1024`，`M*N` 能
+  放进某个 `red.sum.<R>x<Kc>`，否则返回 -1）。
 
 
 ## 3. 数值与性能（板上实测）
@@ -396,7 +402,7 @@ f16 binary、f32 binary max/min、f32 neg 逐位精确；f32 add/sub/mul 在
 
 ### 3.4 reduce / softmax / bmm 板上实测（`tests/test_vpu_reduce.c`）
 
-最终表（431 程序 / 100 op 名，含 56 个 `red.*`）在板上编译、新 runtime
+最终表（434 程序 / 103 op 名，含 59 个 `red.*`；其中 3 个 `red.sum` 是 bmm 合并路径新增）在板上编译、新 runtime
 （`45838d7` 多 session 修复后 + f86d681）下实测：
 
 | 测试 | 结果 |
@@ -404,6 +410,7 @@ f16 binary、f32 binary max/min、f32 neg 逐位精确；f32 add/sub/mul 在
 | `test_vpu_reduce` reduce | **PASS，53 形状**（sum/mean/max 覆盖上述支持网格），`max_abs=3.25e-5`、`max_rel=4.39e-4`（`max` 对随机输入逐位/≤1ulp） |
 | `test_vpu_reduce` softmax | **PASS，60 cases**（16×17 / 256×16 / 1×64 / 8×33 / 128×64 / 300×17 + safe 全 -inf 行），`max_abs=5.58e-8` |
 | `test_vpu_reduce` bmm | **4/4 PASS**：`(16,16,128)x(16,128,16)` relL2=2.05e-7；`(16,16,16)x(16,16,128)` relL2=8.12e-8；`(16,1,128)x(16,128,17)` relL2=1.91e-7；`(16,1,17)x(16,17,128)` relL2=8.32e-8（阈值 1e-4） |
+| bmm 合并后耗时（设备内存入/出，含 host 拷贝） | decode QKᵀ **1.05ms**、decode PV **1.25ms**（旧 5.77/5.92ms）；prefill QKᵀ **5.38ms**、prefill PV **5.35ms**（旧 8.20/8.35ms）；host 指针测试里 decode 0.99/1.14ms |
 | 旧回归 | `test_vpu_large` 217/217、`test_vpu_ops` 168/168、`test_vpu_shapes`、`test_vpu_f32`、`test_vpu_f16` 全部 PASS |
 
 代表耗时（新 runtime，20 次均值，含每次 dispatch 的 image 切换/拷贝和
@@ -457,7 +464,10 @@ python3 kernels/vpu/oracle_check_large.py --caps <board capture dir>
   `(op, bucket)` 与 board capture 做独立逐桶字节 diff（text 除 call
   立即数外逐字节相同、call 目标 cmd 归一化 PC 后相同、模板/rodata/blob/
   buf/patch 相同）。当前结果：**431/431 程序 byte-identical（375 个旧
-  程序 + 56 个 `red.*` 程序；新表中旧 375 个程序逐字节不变）**。
+  程序 + 56 个 `red.*` 程序；新表中旧 375 个程序逐字节不变）**；bmm 合并
+  路径新增的 3 个 `red.sum`（`4096x128`、`2048x17`、`32768x16`）由同一
+  capture/pack 流程生成（hbdk 编译均 `cpu=False,vpu=True`），尚未重跑
+  逐字节 diff。
 - `kernels/vpu/vpu_tables.py` 里的 `SHAPES`/`TPL_*` 是小桶的逆向指令/布局
   表（已提交为数据）；`vpu_progs.py` 是打包程序数据（21 个小桶 op + 大桶
   legacy/new/f16 + f16 silu，共 44 个 op 名、375 个程序，由
