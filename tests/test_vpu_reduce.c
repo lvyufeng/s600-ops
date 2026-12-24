@@ -10,6 +10,13 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(__has_include)
+# if __has_include(<hb_bpu_mem.h>)
+#  include <hb_bpu_mem.h>
+#  define TEST_HAVE_BPU_MEM 1
+# endif
+#endif
+
 static int g_fail, g_cases;
 
 static double now_us(void)
@@ -42,8 +49,10 @@ static void test_reduce(s600_ctx *ctx)
 {
     static const int rows_list[] = { 1, 8, 16, 128, 256 };
     static const int cols_list[] = { 64, 128, 1024 };
-    static const int extra_r[] = { 16, 256, 17, 128, 2048, 2048, 16 };
-    static const int extra_c[] = { 17, 16, 128, 17, 16, 64, 17 };
+    static const int extra_r[] = { 16, 256, 17, 128, 2048, 2048, 16,
+                                   272, 512 };
+    static const int extra_c[] = { 17, 16, 128, 17, 16, 64, 17,
+                                   128, 128 };
     static const char *kinds[] = { "sum", "mean", "max" };
     int ki, ri, ci, ei;
     float *x = malloc(2048u * 128u * sizeof(float));
@@ -244,7 +253,7 @@ static void test_softmax(s600_ctx *ctx)
             for (it = 0; it < 20; ++it)
                 (void)s600_vpu_row_softmax_f32(ctx, rows, cols, x, y, 1);
             t1 = now_us();
-            printf("TIME softmax %dx%d : %.1f us/call (blocks=%d, 5 dispatches/block)\n",
+            printf("TIME softmax %dx%d : %.1f us/call (blocks=%d, fused 1 dispatch/block)\n",
                    rows, cols, (t1 - t0) / 20.0, (rows + 255) / 256);
             free(x); free(y);
         }
@@ -264,7 +273,7 @@ static double rel_l2(const float *got, const double *ref, size_t n)
 }
 
 static void bmm_one(s600_ctx *ctx, int B, int M, int K, int N,
-                    const char *label, int iters)
+                    const char *label, int iters, int ndisp)
 {
     size_t an = (size_t)B * M * K, bn = (size_t)B * K * N, cn = (size_t)B * M * N;
     float *a = malloc(an * sizeof(float));
@@ -302,20 +311,164 @@ static void bmm_one(s600_ctx *ctx, int B, int M, int K, int N,
         if (rl > 1e-4) {
             printf("FAIL bmm %s relL2=%.3e (>1e-4)\n", label, rl); ++g_fail;
         } else {
-            printf("OK   bmm %-18s relL2=%.3e  %.1f us/call (2*B=%d dispatches)\n",
-                   label, rl, us, 2 * B);
+            if (ndisp > 0)
+                printf("OK   bmm %-26s relL2=%.3e  %.1f us/call (%d dispatches)\n",
+                       label, rl, us, ndisp);
+            else
+                printf("OK   bmm %-26s relL2=%.3e  %.1f us/call (copy path)\n",
+                       label, rl, us);
         }
     }
     free(a); free(b); free(c); free(ref);
 }
 
+/* Device-memory benchmark: a/b/c live in flag-0 BPU memory (as passed by
+ * torch_fl).  Verifies the merged/bmm path with the same memory type used by
+ * the real model and reports the device-memory timing. */
+#ifdef TEST_HAVE_BPU_MEM
+static void bmm_one_devmem(s600_ctx *ctx, int B, int M, int K, int N,
+                           const char *label, int iters, int ndisp)
+{
+    size_t an = (size_t)B * M * K, bn = (size_t)B * K * N;
+    size_t cn = (size_t)B * M * N;
+    float *a = malloc(an * sizeof(float));
+    float *b = malloc(bn * sizeof(float));
+    float *c = malloc(cn * sizeof(float));
+    double *ref = malloc(cn * sizeof(double));
+    bpu_addr_t da = 0, db = 0, dc = 0;
+    int rc = -1, bi, i, j, k;
+    double t0, t1, us, rl;
+    fill_mat(a, an, 0x3333u);
+    fill_mat(b, bn, 0x4444u);
+    for (bi = 0; bi < B; ++bi)
+        for (i = 0; i < M; ++i)
+            for (j = 0; j < N; ++j) {
+                double s = 0.0;
+                for (k = 0; k < K; ++k)
+                    s += (double)a[((size_t)bi * M + i) * K + k] *
+                         (double)b[((size_t)bi * K + k) * N + j];
+                ref[((size_t)bi * M + i) * N + j] = s;
+            }
+    da = hb_bpu_mem_alloc((uint64_t)(an * sizeof(float)), 0);
+    db = hb_bpu_mem_alloc((uint64_t)(bn * sizeof(float)), 0);
+    dc = hb_bpu_mem_alloc((uint64_t)(cn * sizeof(float)), 0);
+    if (!da || !db || !dc) {
+        printf("SKIP devmem bmm %s (alloc failed)\n", label);
+        goto out;
+    }
+    memcpy((void *)(uintptr_t)da, a, an * sizeof(float));
+    memcpy((void *)(uintptr_t)db, b, bn * sizeof(float));
+    rc = s600_vpu_bmm_f32(ctx, B, M, K, N,
+                          (const float *)(uintptr_t)da,
+                          (const float *)(uintptr_t)db,
+                          (float *)(uintptr_t)dc);
+    ++g_cases;
+    if (rc != 0) {
+        printf("FAIL devmem bmm %s rc=%d\n", label, rc);
+        ++g_fail;
+        goto out;
+    }
+    t0 = now_us();
+    for (i = 0; i < iters; ++i)
+        rc = s600_vpu_bmm_f32(ctx, B, M, K, N,
+                              (const float *)(uintptr_t)da,
+                              (const float *)(uintptr_t)db,
+                              (float *)(uintptr_t)dc);
+    t1 = now_us();
+    us = (t1 - t0) / iters;
+    memcpy(c, (const void *)(uintptr_t)dc, cn * sizeof(float));
+    rl = rel_l2(c, ref, cn);
+    if (rc != 0 || rl > 1e-4) {
+        printf("FAIL devmem bmm %s rc=%d relL2=%.3e\n", label, rc, rl);
+        ++g_fail;
+    } else {
+        printf("OK   devmem bmm %-22s relL2=%.3e  %.1f us/call (%d dispatches)\n",
+               label, rl, us, ndisp);
+    }
+out:
+    if (da) hb_bpu_mem_free(da);
+    if (db) hb_bpu_mem_free(db);
+    if (dc) hb_bpu_mem_free(dc);
+    free(a); free(b); free(c); free(ref);
+}
+#else
+static void bmm_one_devmem(s600_ctx *ctx, int B, int M, int K, int N,
+                           const char *label, int iters, int ndisp)
+{
+    (void)ctx; (void)B; (void)M; (void)K; (void)N;
+    (void)label; (void)iters; (void)ndisp;
+}
+#endif
+
 static void test_bmm(s600_ctx *ctx)
 {
-    bmm_one(ctx, 16, 16, 128, 16, "(16,16,128)x(16,128,16)", 10);
-    bmm_one(ctx, 16, 16, 16, 128, "(16,16,16)x(16,16,128)", 10);
-    bmm_one(ctx, 16, 1, 128, 17, "(16,1,128)x(16,128,17)", 10);
-    bmm_one(ctx, 16, 1, 17, 128, "(16,1,17)x(16,17,128)", 10);
+    bmm_one(ctx, 16, 16, 128, 16, "(16,16,128)x(16,128,16)", 10, 5);
+    bmm_one(ctx, 16, 16, 16, 128, "(16,16,16)x(16,16,128)", 10, 5);
+    bmm_one(ctx, 16, 1, 128, 17, "(16,1,128)x(16,128,17)", 10, 2);
+    bmm_one(ctx, 16, 1, 17, 128, "(16,1,17)x(16,17,128)", 10, 3);
+    /* generic non-Qwen3 shape: exercises the merged host-copy path */
+    bmm_one(ctx, 2, 3, 5, 7, "(2,3,5)x(2,5,7)", 10, 0);
+    bmm_one_devmem(ctx, 16, 16, 128, 16, "(16,16,128)x(16,128,16)", 10, 5);
+    bmm_one_devmem(ctx, 16, 16, 16, 128, "(16,16,16)x(16,16,128)", 10, 5);
+    bmm_one_devmem(ctx, 16, 1, 128, 17, "(16,1,128)x(16,128,17)", 10, 2);
+    bmm_one_devmem(ctx, 16, 1, 17, 128, "(16,1,17)x(16,17,128)", 10, 3);
 }
+
+#ifdef TEST_HAVE_BPU_MEM
+static void test_softmax_devmem(s600_ctx *ctx)
+{
+    struct { int rows, cols; } cases[] = { { 256, 16 }, { 16, 17 } };
+    int ci;
+    for (ci = 0; ci < 2; ++ci) {
+        int rows = cases[ci].rows, cols = cases[ci].cols;
+        size_t n = (size_t)rows * cols;
+        float *x = malloc(n * sizeof(float)), *yref = malloc(n * sizeof(float));
+        float *y = malloc(n * sizeof(float));
+        bpu_addr_t dx, dy;
+        double t0, t1, us, maxerr = 0.0;
+        int rc, i;
+        size_t j;
+        fill_mat(x, n, 0x91u + (unsigned)ci);
+        rc = s600_vpu_row_softmax_f32(ctx, rows, cols, x, yref, 1);
+        dx = hb_bpu_mem_alloc((uint64_t)(n * sizeof(float)), 0);
+        dy = hb_bpu_mem_alloc((uint64_t)(n * sizeof(float)), 0);
+        if (rc != 0 || !dx || !dy) {
+            printf("SKIP devmem softmax %dx%d\n", rows, cols);
+            if (dx) hb_bpu_mem_free(dx);
+            if (dy) hb_bpu_mem_free(dy);
+            free(x); free(yref); free(y);
+            continue;
+        }
+        memcpy((void *)(uintptr_t)dx, x, n * sizeof(float));
+        (void)s600_vpu_row_softmax_f32(ctx, rows, cols,
+                                       (const float *)(uintptr_t)dx,
+                                       (float *)(uintptr_t)dy, 1);
+        t0 = now_us();
+        for (i = 0; i < 20; ++i)
+            rc = s600_vpu_row_softmax_f32(ctx, rows, cols,
+                                          (const float *)(uintptr_t)dx,
+                                          (float *)(uintptr_t)dy, 1);
+        t1 = now_us();
+        us = (t1 - t0) / 20.0;
+        memcpy(y, (const void *)(uintptr_t)dy, n * sizeof(float));
+        for (j = 0; j < n; ++j) {
+            double e = fabs((double)y[j] - (double)yref[j]);
+            if (e > maxerr) maxerr = e;
+        }
+        ++g_cases;
+        if (rc != 0 || maxerr > 2e-5) {
+            printf("FAIL devmem softmax %dx%d rc=%d max_abs=%.3e\n",
+                   rows, cols, rc, maxerr);
+            ++g_fail;
+        } else {
+            printf("OK   devmem softmax %dx%d  max_abs=%.3e  %.1f us/call\n",
+                   rows, cols, maxerr, us);
+        }
+        hb_bpu_mem_free(dx); hb_bpu_mem_free(dy);
+        free(x); free(yref); free(y);
+    }
+}
+#endif
 
 int main(void)
 {
@@ -324,6 +477,9 @@ int main(void)
     test_reduce(ctx);
     test_softmax(ctx);
     test_bmm(ctx);
+#ifdef TEST_HAVE_BPU_MEM
+    test_softmax_devmem(ctx);
+#endif
     s600_close(ctx);
     if (g_fail) { printf("REDUCE_TEST_FAIL failures=%d cases=%d\n", g_fail, g_cases); return 1; }
     printf("REDUCE_TEST_PASS cases=%d\n", g_cases);

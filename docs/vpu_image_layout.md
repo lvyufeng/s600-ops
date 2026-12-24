@@ -495,19 +495,18 @@ f16 binary 的 4096/6144/12288/24576、f16 unary 的其余大桶、f16
 
 - 程序名 `red.<kind>.<rows>x<cols>`，桶号 = `rows*cols`（沿用 capture
   文件名后缀；对 `cols=17` 逻辑元素数与 hbdk 物理 buffer 不同，见下）。
-- 当前共 59 个：
+- 当前共 **61 个**：
   - `sum`/`mean`/`max` × `cols∈{64,128,1024}` × `rows∈{1,8,16,128,256}`
     = 45；
   - `sum` 额外：`256x16`、`2048x16`、`2048x64`、`2048x128`、`17x128`、
-    `16x17`、`128x17`，以及 bmm 合并路径新增的 `4096x128`、`2048x17`、
-    `32768x16`；`mean`/`max` 额外：`256x16`、`16x17`。
-- 所有 59 个 hbdk 编译均为 `vpu=True, cpu=False`（无 `cpu_segment`），
+    `16x17`、`128x17`、`4096x128`、`2048x17`、`32768x16`、
+    `272x128`、`512x128`；`mean`/`max` 额外：`256x16`、`16x17`。
+- 所有 61 个 hbdk 编译均为 `vpu=True, cpu=False`（无 `cpu_segment`），
   捕获用 `mk_task2 + shim2.so + derive_spec.py`，每个 capture 单独套
   `/tmp/bpu_lock.sh`。
-- 打包后 `oracle_check_large.py --caps <caps_all>` 对 **431/431** 程序
-  逐字节一致（375 个旧的 + 56 个 red）；旧 375 个程序相对 f86d681 完全
-  不变。bmm 合并路径新增的 3 个 `red.sum` 用同一流程生成，尚未重跑
-  逐字节 diff。
+- 打包后 `oracle_check_large.py --caps <caps_all>` 对 **443/443** 程序
+  逐字节一致；与 3fe1f56 的 434 个程序逐一比较 434/434 逐字节不变，
+  新增 9 个（2 个 `red.sum`、5 个 `sm.<R>x64`、2 个 `binary.mul` 桶）。
 
 ### 10.2 布局/打包要点
 
@@ -531,21 +530,74 @@ f16 binary 的 4096/6144/12288/24576、f16 unary 的其余大桶、f16
   - `s600_vpu_bmm_f32` 对 `K=17` 的展开/mul 长度使用物理 stride
     `R*32`，但查 `red.sum` 桶用逻辑 `R*17`。
   - `cols=16/64/128/1024` 无列 padding（stride=cols）。
-- **组合 API**（`src/vpu/vpu_reduce.c`）不新增 image 格式，而是多次调用
-  已有 program：
-  - `s600_vpu_reduce_f32`：1 次 `red.<kind>...` dispatch；
-  - `s600_vpu_row_softmax_f32`：每个 ≤256 行块 5 次 dispatch
-    （red.max → binary sub → unary560 exp → red.sum → 736 div）；
-    cols 用 `-1e30f` padding，整行 `-inf` 在 host 标记、输出行写 NaN；
-  - `s600_vpu_bmm_f32`：每 batch 2 次 dispatch（binary mul + red.sum），
-    展开在 host 完成，`K` 支持精确 16/17/64/128/1024 或 pad 到
-    64/128/1024。
-- **image 稳定性要求**：新 runtime（`45838d7`）用进程级共享 image，并按
-  `(image 指针, image 长度)` 判断是否跳过拷贝。因此组合 API **不能**把
-  不同 kernel 的 image 反复写进同一块静态 buffer；`vpu_reduce.c` 用
-  `img_slot()` 为每个程序/op+bucket 缓存一块独立、只增不减的
-  `S600_VPU_IMAGE_LEN` buffer（image 指针稳定且内容不变），避免共享
-  image 命中错误旧 image。直接调用 builder + 自己传 `img` 的调用方也
-  应遵守同样约束（不同 kernel 用不同 buffer，或改动后 `s600_reset`）。
-- **测试**：`tests/test_vpu_reduce.c` 在板上跑 reduce 53 形状、softmax
-  60 cases、bmm 4 形状；结果见 `docs/vpu.md` §3.4。
+- **组合 API**（`src/vpu/vpu_reduce.c`）的调用方式：
+  - `s600_vpu_reduce_f32`：1 次 `red.<kind>...` dispatch；按程序名缓存
+    image + `s600_kernel_t`（避免重复 LZ4 解包/拼图），in/out scratch
+    复用；`stride==cols` 时整块 memcpy，输出缓冲可放入 `y` 时直接写 `y`；
+  - `s600_vpu_row_softmax_f32`：优先 1 次融合 `sm.<R>x64` dispatch；
+    缺失时回退 5 次（red.max → binary sub → unary560 exp → red.sum →
+    736 div）；块输入/输出先用整块 memcpy 进/出 host 暂存；cols 用
+    `-1e30f` padding，整行 `-inf` 在 host 标记、输出行写 NaN；
+  - `s600_vpu_bmm_f32`：所有 batch 合成一个行块；分块 `binary.mul`
+    （最大 131072 元素，新桶 65536/131072）+ 1 次 `red.sum`；Qwen3
+    prefill 4 mul + 1 red、decode QKᵀ 1 mul + 1 red、decode PV
+    2 mul + 1 red。
+- **image/kernel 稳定性要求**：新 runtime（`45838d7`）用进程级共享 image，
+  并按 `(image 指针, image 长度)` 判断是否跳过拷贝。因此组合 API **不能**
+  把不同 kernel 的 image 反复写进同一块静态 buffer；`vpu_reduce.c` 用
+  `slot_get()` 为每个程序/op+bucket 缓存一块独立、只增不减的
+  `S600_VPU_IMAGE_LEN` image 和构建好的 `s600_kernel_t`（image 指针稳定
+  且内容不变），避免共享 image 命中错误旧 image。直接调用 builder + 自己
+  传 `img` 的调用方也应遵守同样约束（不同 kernel 用不同 buffer，或改动后
+  `s600_reset`）。
+- **测试**：`tests/test_vpu_reduce.c` 在板上跑 73 cases（reduce 55 形状、
+  softmax 7+2、bmm 4 host + 4 设备内存 + 1 通用）；结果见
+  `docs/vpu.md` §3.4。
+
+### 10.3 融合行 softmax 程序 `sm.<R>x64`
+
+- hbdk4 整图：`m = reduce_max(x,[1],True); d = sub(x,m); e = exp(d);
+  s = reduce_sum(e,[1],True); y = div(e,s)`，输入/输出均为 `(R,64)` f32，
+  R ∈ {1,8,16,128,256}。
+- 5 个形状 hbdk 均编译为**单个无 `cpu_segment` 的 VPU 程序**
+  （`cpu=False, vpu=True`）：
+  - `sm.1x64` hbm 74,440B、打包 `img_len=69,632`；`sm.8x64` hbm 73,936B、
+    `img_len=69,632`；`sm.16x64` hbm 69,856B、`img_len=65,536`；
+    `sm.128x64` hbm 30,360B、`img_len=24,576`；`sm.256x64` hbm 32,056B、
+    `img_len=24,576`（均在 `S600_VPU_IMAGE_LEN=0x28000` 内）；单 call，
+    buf0/buf1 均为 `R*64*4` 字节，packed blob 1048/1176B。
+- 命名 `sm.<R>x64`，桶号 `R*64`；由同一 `build_progs`/oracle 流程打包。
+- `s600_vpu_row_softmax_f32` 用 `s600_vpu_bucket_n("sm.<R>x64", R*64)==n`
+  判断可用性；整行 `-inf` 的 safe 语义由 host staging/覆盖实现（见 §10.2）。
+
+### 10.4 `binary.mul` 的 65536/131072 大桶
+
+- 为合并 bmm 的 chunked mul 新增 `binary.mul` 两个桶：65536、131072
+  （hbm 38,496 / 38,536B；`cpu=False, vpu=True`）。hbdk 内部用多 call
+  循环实现，打包后 `img_len=24,576`、blob 1176B；capture 命名沿用
+  `binary.mul_<n>_*`。
+- `vpu_prog_t.n` 为 `uint32_t`，支持 >65535 桶；`s600_vpu_binary_make_n`
+  选最小 ≥n 的桶，`BMM_MUL_CHUNK=131072`。Qwen3 prefill 的 524288 元素
+  只需 4 个 mul chunk（原 49152 桶需要 11 个），decode PV 的 65536 元素
+  只需 1 个 mul chunk。
+
+### 10.5 bmm 零拷贝 ext 路径
+
+- 当 `R == B*M*N`（Qwen3 四种形状：R=272/2048/4096/32768）且运行时提供
+  `<hb_bpu_mem.h>` 时，`bmm_merged_ext()` 用 4 块静态 cacheable BPU 缓冲
+  （`g_bmm_dev[0..3]`：a、b、prod、out，`hb_bpu_mem_alloc(..., BPU_CACHEABLE)`，
+  仅增长不释放）：
+  1. host 把 `a`/`b` 整块 memcpy 到可缓存 host 缓冲并转置/展开，直接写入
+     `a_dev`/`b_dev`（含 cols=17 的 stride=32 padding 和尾桶 zero padding）；
+  2. 对 `a_dev`/`b_dev` 各做一次 `hb_bpu_mem_cache_flush(..., BPU_MEM_CLEAN)`；
+  3. 每个 mul chunk 用 `s600_run_ext_ex(ctx,&kmul,bufs_mul,3, clean=0,
+     invalidate=0)`，`bufs_mul = {a_dev+off, b_dev+off, prod_dev+off}`，
+     chunk 结果直接留在设备 `prod_dev`；
+  4. 最后 `s600_run_ext_ex(ctx,&kred,{prod_dev,out_dev},2, clean=0,
+     invalidate=1<<1)`，只 invalidate 最终输出，再 memcpy 到 `c`。
+- 与 `s600_run` copy 路径相比，省掉了每个 chunk 的 196KB/512KB host↔device
+  往返和最终 reduce 的 2MB 输入上传；host bench 与 flag-0 设备内存 bench
+  都达到目标（耗时见 `docs/vpu.md` §3.4）。
+- 非 `R==B*M*N` 形状自动走 `bmm_merged()` 的 host-staged copy 路径；
+  合并条件不满足时保留原 per-batch 路径；`K` 仍要求 1..1024 且能匹配已
+  捕获的 `red.sum` 行桶。

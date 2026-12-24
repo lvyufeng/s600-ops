@@ -216,21 +216,31 @@ int s600_vpu_f16_silu_make(s600_kernel_t *out, uint8_t *img);
  *   Covered (rows x cols) in this build:
  *     sum/mean/max: cols 64,128,1024 x rows {1,8,16,128,256}
  *     sum only:     256x16, 2048x16, 2048x64, 2048x128, 17x128,
- *                   16x17, 128x17
+ *                   16x17, 128x17, 272x128, 512x128, 2048x17,
+ *                   4096x128, 32768x16
  *     mean/max only: 256x16, 16x17
  *
  * s600_vpu_row_softmax_f32():
  *   x/y are (rows, cols) row-major f32 with 1 <= cols <= 64; rows may be any
  *   positive number (processed in blocks of up to 256 rows; cols are padded
- *   to 64 with -inf inside the kernel composition).  safe != 0 selects
+ *   to 64 with -inf inside the kernel composition).  For row capacities
+ *   R in {1,8,16,128,256} the single fused VPU program `sm.<R>x64` is used
+ *   (1 dispatch per block); otherwise the 5-dispatch composition (red.max /
+ *   sub / exp / red.sum / div) is used.  safe != 0 selects
  *   aten._safe_softmax semantics: a row whose inputs are all -inf yields NaN
  *   in that row (both natural NaN propagation and an explicit row check are
  *   applied); safe == 0 is plain softmax.
  *
  * s600_vpu_bmm_f32():
  *   a is (B,M,K), b is (B,K,N), c is (B,M,N), all f32 row-major contiguous.
- *   Implemented as per-batch host expand -> f32 mul -> red.sum:
- *   one mul + one reduce_sum kernel per batch (2*B dispatches per bmm).
+ *   All batches are merged into one expanded row block: chunked f32 mul
+ *   (buckets up to 131072) + one red.sum.  When the reduce row capacity
+ *   equals B*M*N (all four Qwen3 shapes) the fast path stages expanded
+ *   operands in cacheable BPU device memory and chains mul -> reduce with
+ *   s600_run_ext_ex (no per-chunk host upload/copyout); other shapes use the
+ *   host-staged merged path or fall back to the legacy per-batch path.
+ *   Qwen3 dispatch counts: prefill 5 (4 mul + 1 reduce), decode QK^T 2
+ *   (1 mul + 1 reduce), decode PV 3 (2 mul + 1 reduce).
  *   Covers the Qwen3 shapes
  *     (16,16,128)x(16,128,16), (16,16,16)x(16,16,128),
  *     (16,1,128)x(16,128,17),  (16,1,17)x(16,17,128)
