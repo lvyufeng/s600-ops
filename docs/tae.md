@@ -154,17 +154,26 @@ outer hbm ELF 头、ACU/VPU 的 ELF 元数据（符号表/重定位/字符串）
   MAC 组数由 (M,N) 的输出分块决定（已建表）。
 - **VPU**：4 种固定模板（528/656/624/1856B）；模板内参数固定，shape 只影响
   模板选择/命令块序列和 buffer 地址。
+- **M=N=64、K=256 与 K=128*n（n≥3）家族**：`kernels/tae/mm64k.py` +
+  `mm64k_model.json` 已可直接由 K 生成完整功能 image/blob/spec
+  （`gen_tae.py --mm64k K`；K=256 为模板 B 的固定特例）。
+  normal 分支对任意非 2 的幂 n 用仿射 op/imm 公式（K=896/1152 hold-out 验证）；
+  pow2 分支已覆盖 n=4/8；细节和板上数值见
+  [tae_acu_ir.md](tae_acu_ir.md) §10.9。
 
-仍不能由 (M,N,K) 直接合成完整 image，原因：
+除上述受限家族外，仍不能由 (M,N,K) 直接合成完整 image，原因：
 
 - hbdk 的 **schedule/tiling 选择**（LOAD 组数量/顺序、中段组合、是否出现
   partial MAC）不是简单公式；K=192（非 128 倍数）已有不同 schedule。
 - **本地 SRAM/DDR 内存规划**：ACU 的 f1/f4/f6、VPU 67f8/67fc 和命令块地址是
   allocator 输出，目前只能按 shape 记录。
-- **低区不是全局共享**：29 个 shape 至少分 5 个 class（L0..L4），当前仓里的
-  `shared_low.lz4` 只是 L0；新 class 需另存 low 模板。
-- blob 的 `0x3c8/0x3bc` 是图名/构建相关（同一 shape 改名重编就变），不是
-  shape 字段；完整 image byte-diff 需固定图名或逆向哈希。
+- **低区不是全局共享**：shape 之间可分多个 class；当前仓里的 `shared_low.lz4`
+  是 L0。M=N=64、K≥384 家族实测用 L0 low 即可（K=896/1024/1152 板上通过，
+  K=896 与 oracle low 输出逐位相同），但其它家族/形状是否也能复用 L0 尚未逐一
+  验证，必要时仍需另存 low 模板。
+- blob 的 `0x3c8/0x3bc`（以及 `0xa8`）是图名/构建/元数据相关，不是 shape
+  字段；完整 image byte-diff 需固定图名或逆向哈希。Round 3 已实测这些字段置 0
+  不影响数值，可在差分时排除。
 
 因此当前库仍只发布 **32/64/128³ 三份 IR**（均通过板上数值验证）；新增 shape
 的开发 oracle 流程仍是：
@@ -176,16 +185,20 @@ outer hbm ELF 头、ACU/VPU 的 ELF 元数据（符号表/重定位/字符串）
 4. `python3 kernels/tae/gen_tae.py` 重新生成（自动发现 `ir/*.ir`）；
 5. 板上跑数值测试（参考 `tests/test_tae_shapes.c`）。
 
-下一步建议在受限家族（如 M=N=64、K 为 128 倍数且 ≥256）补齐 ACU 控制骨架、
-f1/f4/f6 与 VPU 地址的 allocator 模型、L1/L4 low 模板，先实现新 K 的
-byte-diff + 板上数值，再扩展到 M/N。
+受限家族 M=N=64、K=256 与 K=128*n（n≥3）的 ACU 控制骨架、VPU 命令/blob 已完成参数化
+并通过 K=896/1024/1152 的 byte-diff 与板上数值验证（见 §10.9）。下一步可扩展到
+M/N 单变量以及 n≥16 的 2 的幂。
 
 ## 5. 已知限制
 
 - 已发布 32³/64³/128³ 三个 shape（各一份 IR，均验证）；29-shape 扫描和字段模型
   已做，但尚不能由 M/N/K 直接合成完整 image。只支持 f32 I/O（设备内 VPU 量化）。
-- 低区按 codegen class 分 L0..L4；当前库内嵌的 `shared_low.lz4` 是 L0，新
-  class 需要额外 low 模板。
+- 低区按 codegen class 变化；当前库内嵌的 `shared_low.lz4` 是 L0。M=N=64、
+  K≥384 家族实测可复用 L0（K=896/1024/1152 通过板测），其它 class 可能需要
+  额外 low 模板。
+- M=N=64、K 家族的 `mm64k` 生成器覆盖 K=256 及 K≥384：normal n 全支持
+  （K=896/1152 已验证）；pow2 n 只验证到 n=8（K=1024）。K=128 仍走既有路径，
+  n≥16 的 2 的幂尚未 capture 验证。
 - 需要共享低区 `[0x7000,0xa0000)`（f32 图带 VPU 部分）；纯 int8 kernel 可去掉。
 - 多核并行/批量提交未做：每个 kernel 由 runtime 每次提交分配资源，单次约
   190–490µs（含平台固定开销）。

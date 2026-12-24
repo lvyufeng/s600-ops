@@ -293,7 +293,51 @@ def main():
     ap.add_argument('--low', default=os.path.join(HERE, 'shared_low.lz4'))
     ap.add_argument('--out', default=os.path.join(REPO, 'src', 'tae', 'tae_data.c'))
     ap.add_argument('--check-image', help='optional oracle image for byte diff')
+    ap.add_argument('--mm64k', type=int, metavar='K',
+                    help='generate a full image/blob for the M=N=64, '
+                         'K=128*n (n>=3, and the K=256 special case) family '
+                         'from the parameterised model instead of reading IR '
+                         'files')
+    ap.add_argument('--out-image', help='with --mm64k: write generated image')
+    ap.add_argument('--out-blob', help='with --mm64k: write generated blob')
+    ap.add_argument('--out-spec', help='with --mm64k: write mk_run3 spec')
+    ap.add_argument('--mm64k-oracle-image',
+                    help='with --mm64k: oracle image for functional byte diff')
     args = ap.parse_args()
+
+    if args.mm64k is not None:
+        import sys
+        sys.path.insert(0, HERE)
+        import mm64k
+        model = mm64k.load_model()
+        low = lz4_decompress(open(args.low, 'rb').read(), IMG_LOW_LEN)
+        img = mm64k.build_image(args.mm64k, model, low)
+        blob = mm64k.build_blob(args.mm64k, model)
+        if args.out_image:
+            open(args.out_image, 'wb').write(img)
+        if args.out_blob:
+            open(args.out_blob, 'wb').write(blob)
+        if args.out_spec:
+            open(args.out_spec, 'w').write(mm64k.spec_text(args.mm64k, model))
+        if args.mm64k_oracle_image:
+            orc = open(args.mm64k_oracle_image, 'rb').read()
+            total = 0
+            for nm, a, b in mm64k.region_list(model, args.mm64k):
+                mism = sum(1 for x, y in zip(img[a:b], orc[a:b]) if x != y)
+                total += mism
+                print('  %-10s 0x%06x..0x%06x: %d mismatches'
+                      % (nm, a, b, mism))
+            low_mism = sum(1 for x, y in zip(img[:IMG_LOW_LEN],
+                                             orc[:IMG_LOW_LEN]) if x != y)
+            print('  low        0x000000..0x0a0000: %d mismatches '
+                  '(class-dependent)' % low_mism)
+            print('functional mismatches (excl. low): %d' % total)
+        if not (args.out_image or args.out_blob or args.out_spec
+                or args.mm64k_oracle_image):
+            print('mm64k K=%d variant=%s image=%d blob=%d bufs=%s'
+                  % (args.mm64k, mm64k.variant_for(args.mm64k),
+                     len(img), len(blob), mm64k.build_bufs(args.mm64k)))
+        return 0
 
     irs = []
     for path in sorted(glob.glob(os.path.join(args.ir, '*.ir'))):

@@ -746,13 +746,22 @@ MAC `end=0x12400003` 的 `f2=0x003f0003, f3=0x00020001, f5=0x00040001`。
 - canonical blob（把 26 个 patch 清零后）在 shape 间只有 8 个左右字段不同：
   - `0x0e0` **= buf0 字节大小**（29 个 shape 全部验证；buf0 是 spec 里第一个
     buffer，可能是 A 也可能是 B，取决于编译器对操作数的放置）。
-  - `0x138` **= ACU `.rodata` 字节大小**（29 个 shape 全部验证）。
+  - `0x138` / `0x190`：这两个槽位是 image 里两段数据的字节大小，**具体哪一段
+    取决于 shape 的内存规划，并不总是 rodata**。旧结论“0x138 = rodata”只适用于
+    部分 shape（如 mm32/mm64/mm128）；反例：`k128` 的
+    `0x138=0x8000(buf0), 0x190=0x400(rodata)`，`K=256` 的
+    `0x138=0x10000(buf0), 0x190=0x400(rodata)`。对 M=N=64、K≥384 家族，
+    `0xe0 = 0x138 = K*256`（buf0 字节数），`0x190 = 0x400`（ACU rodata 大小），
+    `0x1e8 = 0x4000`、`0x260 = 0x1b80`。
   - `0x260` **= ACU `.text`（funcCall）字节大小**（29 个 shape 全部验证）。
   - `0x190` / `0x1e8`：与某个输入/中间 buffer 大小相关（例如 M32_N64_K64 是
     `0x2000`，M48 是 `0x3000`，M96 是 `0x6000`，M256 是 `0x10000`；但 K=128/large
     时会出现 `0x400`/`0x800` 等，尚未完全归结到具体 buffer）。
   - `0x0a8`：16 位左右的值，**同一 shape 两次不同图名编译相同**（mm64 与 test64
-    都是 0x2dae），所以是 shape/编译相关但**不是图名哈希**；具体含义未定。
+    都是 0x2dae），所以是 shape/编译相关但**不是图名哈希**；具体来源未定（看起来
+    来自 outer ELF 的 `.horizon.hbm_info` 元数据）。板上把 `0xa8`、`0x3bc`、
+    `0x3c8..0x3cf` 同时置 0 后，K=384 的输出仍与未修改的 oracle **逐位相同**，
+    说明这些字段对 TAE 运行时数值没有影响，可在 byte-diff 时排除。
   - `0x3bc` / `0x3c8`：图名/构建相关，**不是 shape 字段**。同一 shape（mm64）
     用不同图名（base64 vs test64）重新编译时 ACU text、VPU text、0xa8 都不变，
     但 0x3c8 从 `0x21e9bdc0` 变成 `0xc9463377`（0x3bc 也变）。因此做 shape 差分
@@ -780,6 +789,12 @@ MAC `end=0x12400003` 的 `f2=0x003f0003, f3=0x00020001, f5=0x00040001`。
 - 这说明低区并非纯“共享 VPU 常量”，而是随 codegen class 变；新 class 的 kernel
   必须带对应的 low 模板/补丁。当前 `shared_low.lz4` 是 L0（且与 raw capture 在
   0x10000 等元数据处还有既有 canonical 差异，见 §10.7）。
+- **Round 3 补充（M=N=64 K 家族）**：K=896、K=1024、K=1152 又各自形成了与
+  L0/L1/L4 都不同的低区（两两 diff 约 5 万–15 万字节），并不是只缺 L1/L4 两个
+  模板。但用 `shared_low.lz4`（L0）生成的 K=896/1024/1152 完整 image 在板上
+  数值均正确；其中 K=896 用 L0 low 与用 oracle low 的输出**逐位相同**。因此至少
+  对 M=N=64、K≥384 这一家族，L0 low 在实测 shape 上可作为通用低区；其它家族是否
+  也能直接复用 L0 需另行验证。
 
 ### 10.7 参数化进展、验证与剩余限制
 
@@ -809,7 +824,11 @@ MAC `end=0x12400003` 的 `f2=0x003f0003, f3=0x00020001, f5=0x00040001`。
 
 **尚未完成 / 下一步：**
 
-1. **完整 (M,N,K)→image 的合成还没有打通**。主要缺三块：
+> **Round 3 更新**：M=N=64、K=128*n（n≥3）这一受限家族已经可以直接由
+> `kernels/tae/mm64k.py` 生成完整功能 image/blob（见 §10.9）；下面列的是更一般
+> (M,N,K) 以及该家族之外 shape 的剩余问题。
+
+1. **完整 (M,N,K)→image 的合成还没有打通**（受限家族除外，见 §10.9）。主要缺三块：
    - hbdk 的 **schedule/tiling 选择**：不同 shape 的 TAE 组序列（LOAD 数量与顺序、
      中段 006/010/005/015/304 的组合、是否出现 partial MAC）不是简单公式；K 相位
      只在 M=N=64 且 K 为 128 倍数时有清晰规则。
@@ -823,8 +842,9 @@ MAC `end=0x12400003` 的 `f2=0x003f0003, f3=0x00020001, f5=0x00040001`。
    M=N=64、K 为 128 的倍数且 ≥256）先补齐：ACU 控制骨架参数化、VPU 调用/模板
    序列、f1/f4/f6 与 VPU 地址的 allocator 模型、L1 low 模板，先让 K=384/512
    （以及新的 K=640 等）实现 byte-diff + 板上数值；再把 M/N 的单变量规则并进去。
-2. **`0x3c8`/`0x3bc` 图哈希**：完整 image byte-diff 需要固定图名或逆向哈希算法；
-   目前通过结构化 IR 里的值规避。
+2. **`0x3c8`/`0x3bc` 图哈希与 `0xa8`**：完整 image byte-diff 需要固定图名或逆向
+   哈希算法；目前通过结构化 IR 里的值规避。Round 3 已实测这三个字段（连同
+   `0x3cc`）对运行时数值无影响，可在差分时排除。
 3. **K=640/768（已验证）**：两 shape 的 015/304/006 三组字段都精确符合上述
    K 公式，004 的 f3/f5 低16 也符合（f2/f5 高位按表）；尾部/pre-MAC 仍与
    M=N=64 常量一致。它们已加入 `shape_table.json`（low_class=L4），
@@ -848,3 +868,64 @@ MAC `end=0x12400003` 的 `f2=0x003f0003, f3=0x00020001, f5=0x00040001`。
 说明：这里验证的是 **capture 的 image/blob** 在这些新 shape 上数值正确、且
 量化为 `q=round(x/0.01)`、输出为 `(qA@qB)*1e-4`；**不是**参数化生成器合成的
 新 image（后者仍受 §10.7 的限制）。
+
+### 10.9 Round 3：M=N=64、K=128*n（n≥3）家族完整功能 image 参数化
+
+`kernels/tae/mm64k.py` + `kernels/tae/mm64k_model.json` 现在可以直接从 K 生成
+完整功能 image/blob（不再需要每 shape 一份 capture IR）。`gen_tae.py` 增加入口：
+
+```bash
+python3 kernels/tae/gen_tae.py --mm64k 896 \
+    --out-image /tmp/k896.bin --out-blob /tmp/k896.blob --out-spec /tmp/k896.spec \
+    --mm64k-oracle-image /path/to/oracle_i.bin
+python3 kernels/tae/mm64k.py --self-test
+```
+
+**覆盖范围**：M=N=64，K=256（固定特例）以及 K=128*n，n≥3（K≥384）。
+
+- **K=256（n=2）**：使用 VPU 模板 B / `BBBB`（command 块 4×272B、模板 656B），
+  其 880 条 ACU 与 VPU 模板作为固定特例存入 `mm64k_model.json` 的 `k256` 段；
+  image 布局地址不变，blob 同样满足 `0xe0=0x138=K*256`，spec/patch 表与 K≥384
+  相同。离线对 oracle image 的 `rodata`、`acu_text`、4 个 `vpu_cmd`、`vpu_text`
+  均 0 mismatch，spec 逐字符相同。
+- **normal 分支**（n 不是 2 的幂）：880 条 ACU 的 op 和 imm 全部写成 n 的仿射式
+  `base + slope*(n-3)`；slope 只有少数非零（12 个 op、133 个 imm）。模型由
+  n=3/5/6（K=384/640/768）训练，在 hold-out **n=7（K=896）和 n=9（K=1152）**
+  上 880 条 op/imm 全部逐字相等。
+- **pow2 分支**（n=4/8，即 K=512/1024）：在 normal 模型上叠加 24 个 op 变体
+  （常量），以及 4 个 `00400003` 组的 f1/f2/f4/f5 特殊编码：
+  `f1_hi=(125n)//2-1`、`f1_lo=K+8+e*(n//2)`、`f2=((2n-1)<<16)|0x3f`、
+  `f4_hi=f1_hi+3*(n//4)`、`f4_lo=e*(n//4)`、`f5=((n//8)<<16)|n`（n=4,8 已核
+  对；n≥16 的 pow2 尚未 capture 验证）。
+- **VPU**：4 个 336B command 块共用同一 base 模板，仅 3 个寄存器随 n 变：
+  `f00167fc = [K*256, K*256+0x2000*(n//2), 0, 0x2000*(n//2)]`、
+  `f00167f8 = [0, 0x8000*(n//2), 0xa000*n, 0xe000*n-(0x4000 if n&1 else 0)]`、
+  `f00167f4 = 2*((n+1)//2)`。VPU 模板 D（1856B）在 K=384..1152 上不变。
+- **rodata / blob / patches**：rodata 为 64 通道 quantInfo；blob 模板 1288B，
+  仅 `0xe0 = 0x138 = K*256`；patch 表/spec 字段在家族内恒定（26 项）。
+- 生成器统一使用 `shared_low.lz4`（L0）低区，前 `0x7000` 清零。
+
+**验证结果**：
+
+- 离线 byte-diff（对 oracle image）：K=384/512/640/768/896/1024/1152 的
+  `rodata`、`acu_text`、4 个 `vpu_cmd`、`vpu_text` **全部 0 mismatch**；
+  spec 与 oracle **逐字符相同**；canonical blob 仅 `0xa8/0xa9`、
+  `0x3bc/0x3bd`、`0x3c8..0x3cd` 等元数据/哈希字段不同（见 §10.6）。
+- 板上数值（用生成器产出的 image/blob/spec，配合 `shared_low` L0 低区，
+  输入仍取 `q*0.01` 整数点积）：
+
+| shape | 分支 | 输出元素 | max abs | rel L2 |
+|---|---|---:|---:|---:|
+| `M64_N64_K896` | normal hold-out (n=7) | 4096 | 6.71e-4 | 9.51e-6 |
+| `M64_N64_K1024` | pow2 (n=8) | 4096 | 7.59e-4 | 9.59e-6 |
+| `M64_N64_K1152` | normal hold-out (n=9) | 4096 | 7.90e-4 | 9.65e-6 |
+
+  其中 K=896 用 L0 low 与用 oracle K=896 low 的输出**逐位相同**。
+
+**仍未覆盖**：
+
+- K=128（n=1）用另一套 866 条 ACU，也不在 `mm64k` 范围。
+- n≥16 的 2 的幂（K≥2048）尚未做 capture 验证；当前 f5 的 `(n//8)<<16|n`
+  是外推假设。
+- 生成器不重建 ELF/hbm 元数据（与既有 IR 路径一致，相关区域留 0）；低区用
+  L0 且未对任意 n 证明，但 K=896/1024/1152 已实测通过。
