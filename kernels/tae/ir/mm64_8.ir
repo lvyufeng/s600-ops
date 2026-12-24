@@ -5,6 +5,7 @@
 #         @VTEXT4(a) = 0x10000000 | (a >> 4)   (a = VPU code addr)
 #         @VTEXT8(a) = 0x01000000 | (a >> 8)   (a = VPU code addr)
 kernel tae_mm64_si8
+shape 64 64 64 0.01
 image_len 0x150000
 outer_elf 0xa0000
 low_region shared_low.lz4 0x0

@@ -134,42 +134,58 @@ outer hbm ELF 头、ACU/VPU 的 ELF 元数据（符号表/重定位/字符串）
 > 做完整重基之前，任何“只留 [0xa0000,0xaa000) 并把 delta 减 0xa0000”的裁剪
 > 都会触发 SMMU fault（开发时已踩过，见 `docs/tae_acu_ir.md` §2/§8）。
 
-## 4. shape 目前是每 shape 一份 IR（已支持 32/64/128³）
+## 4. shape 支持现状：字段已模型化，完整 image 仍是每 shape IR
 
-**每个 shape 需要一份独立 IR**（当前有 `mm32_8` / `mm64_8` / `mm128_8`，均已
-验证）。原因：
+截至 Round 2，已用板上的 hbdk4（box64）扫描了 **29 个 shape**（mm32/mm64/mm128
++ 单变量 M/N/K + 大 shape + K=192/384/512/640/768），结果和字段规则写在
+[tae_acu_ir.md](tae_acu_ir.md) §10；结构化元数据在
+`kernels/tae/shape_table.json`，可执行的字段模型在
+`kernels/tae/shape_model.py`（`--self-test` 169 项检查全过）。
 
-- hbdk 对 M/N/K 做代码特化：32³、64³、128³、K=128 等生成的 ACU `.text` 长度
-  与内容都不同，不是简单改一个字段；
-- ACU 配置字里同时编码 shape/stride/dtype/位宽，研究目前已解出“位宽派生”字段
-  （Round 17：`bits-1`、`bits*4/8/12` 等），但 M/N/K 字段的完整编码尚未解出；
-- blob 里也有与 shape/程序表相关的字段（当前按 oracle 常量保留）。
+已经参数化的部分：
 
-已确认：**量化 scale 不进代码**，只改 `.rodata` 的 quantInfo 即可（改 scale 无需
-重编 ACU text）。
+- **quantInfo**：`channels = N`，`q = [0, s*s, 1, 0]`；IR 可写
+  `shape M N K SCALE`，`gen_tae.py` 从 shape 推导并校验；`extract_ir.py` 现在
+  能自动扫描 `.rodata` 中的 quantInfo 和可选的 `const_pre`/`const0` 全 1.0f 段。
+- **K 相位字段**（M=N=64，K 为 128 的倍数，已验证到 K=768）：`01500003`、
+  `30400003`、`00600003` 三组有闭式公式，`00400003` 的 f3/f5 低16 也有公式；
+  `004` 的 f2/f5 高位目前按表。
+- **最终 MAC 字段**：f3/f5 只由 N 决定（N=32 的 f5 例外，与 M 有关）；f2 和
+  MAC 组数由 (M,N) 的输出分块决定（已建表）。
+- **VPU**：4 种固定模板（528/656/624/1856B）；模板内参数固定，shape 只影响
+  模板选择/命令块序列和 buffer 地址。
 
-要新增一个 shape 的路线（当前流程，仍是 per-shape IR）：
+仍不能由 (M,N,K) 直接合成完整 image，原因：
 
-1. 研究阶段用 hbdk 编一个 hbm（只作开发 oracle，不进仓）；
-2. 板上用 `mk_task2 + shim3` 重新 capture（注意 `derive_spec3.py`/`mk_run3`
-   支持 `imgaddr`，旧 `derive_spec.py` 会得到全零）；
-3. `python3 kernels/tae/extract_ir.py NAME IMG_BIN BLOB_BEFORE SPEC kernels/tae/ir/NAME.ir`
-   （脚本自动解析 ELF section/symbol 得到各段地址/长度，不再写死 layout）；
+- hbdk 的 **schedule/tiling 选择**（LOAD 组数量/顺序、中段组合、是否出现
+  partial MAC）不是简单公式；K=192（非 128 倍数）已有不同 schedule。
+- **本地 SRAM/DDR 内存规划**：ACU 的 f1/f4/f6、VPU 67f8/67fc 和命令块地址是
+  allocator 输出，目前只能按 shape 记录。
+- **低区不是全局共享**：29 个 shape 至少分 5 个 class（L0..L4），当前仓里的
+  `shared_low.lz4` 只是 L0；新 class 需另存 low 模板。
+- blob 的 `0x3c8/0x3bc` 是图名/构建相关（同一 shape 改名重编就变），不是
+  shape 字段；完整 image byte-diff 需固定图名或逆向哈希。
+
+因此当前库仍只发布 **32/64/128³ 三份 IR**（均通过板上数值验证）；新增 shape
+的开发 oracle 流程仍是：
+
+1. 板上用 hbdk4 编 hbm（`hb_mm.py`，开发期，不进仓）；
+2. `mk_task2 + shim3` capture（`derive_spec3.py` 支持 `imgaddr`）；
+3. `python3 kernels/tae/extract_ir.py NAME IMG_BIN BLOB_BEFORE SPEC kernels/tae/ir/NAME.ir [M N K SCALE]`
+   （自动解析 ELF section/symbol，识别 `const_pre`/quantInfo）；
 4. `python3 kernels/tae/gen_tae.py` 重新生成（自动发现 `ir/*.ir`）；
 5. 板上跑数值测试（参考 `tests/test_tae_shapes.c`）。
 
-注意：`src/tae/tae_data.c` 的 kernel 表是生成出来的，新增 kernel 后要在
-`include/s600tae.h` 里加 `extern` 声明（以及可选的封装函数）。
-
-后续参数化方向：拿 fresh 的 mm32/mm64/mm128、以及 p7 的 m128/n128/k128 单变量
-hbm 做 ACU text 对齐/约束求解，把配置块字段解成 `M,N,K,stride,rows,...` 的公式，
-让生成器直接合成 `.text`；blob 的 shape 字段同理。解出前，IR 中未解释的字段
-都明确标注为 oracle 常量。
+下一步建议在受限家族（如 M=N=64、K 为 128 倍数且 ≥256）补齐 ACU 控制骨架、
+f1/f4/f6 与 VPU 地址的 allocator 模型、L1/L4 low 模板，先实现新 K 的
+byte-diff + 板上数值，再扩展到 M/N。
 
 ## 5. 已知限制
 
-- 已支持 32³/64³/128³ 三个 shape（各一份 IR）；尚不能由 M/N/K 直接合成新
-  shape。只支持 f32 I/O（设备内 VPU 量化）。
+- 已发布 32³/64³/128³ 三个 shape（各一份 IR，均验证）；29-shape 扫描和字段模型
+  已做，但尚不能由 M/N/K 直接合成完整 image。只支持 f32 I/O（设备内 VPU 量化）。
+- 低区按 codegen class 分 L0..L4；当前库内嵌的 `shared_low.lz4` 是 L0，新
+  class 需要额外 low 模板。
 - 需要共享低区 `[0x7000,0xa0000)`（f32 图带 VPU 部分）；纯 int8 kernel 可去掉。
 - 多核并行/批量提交未做：每个 kernel 由 runtime 每次提交分配资源，单次约
   190–490µs（含平台固定开销）。

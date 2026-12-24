@@ -1,0 +1,857 @@
+{
+  "schema": 1,
+  "notes": "29-shape sweep metadata from dev-time oracle captures (no capture bytes). rodata = const_pre + quantInfo(N*16) + const_post. tail_mac_fields = (f2,f3,f5) of the last end=0x12400003 group; mac_pairs = number of final MAC groups of 4 engines; mac_partial_fields = K-phase partial MAC groups (e.g. K=48/96/192); mac_groups_total = all end=0x12400003 groups. kphase_fields = first TAE group of each K-phase end-imm before the pointer group (M=N=64, K multiple of 128). low_class L4 = K=640/768 (identical to each other, differs from L1).",
+  "shapes": [
+    {
+      "name": "mm32",
+      "M": 32,
+      "N": 32,
+      "K": 32,
+      "scale": 0.01,
+      "channels": 32,
+      "rodata_bytes": 29184,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 28672,
+      "acu_bytes": 10896,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L3",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x001f0001,0x00010000,0x00010010",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x001f0001,0x00010000,0x00010010"
+      ]
+    },
+    {
+      "name": "mm64",
+      "M": 64,
+      "N": 64,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 17408,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 16384,
+      "acu_bytes": 11200,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "mm128",
+      "M": 128,
+      "N": 128,
+      "K": 128,
+      "scale": 0.01,
+      "channels": 128,
+      "rodata_bytes": 2048,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7904,
+      "vpu_text_bytes": 656,
+      "vpu_cmd_sizes": [
+        272,
+        272,
+        272,
+        272
+      ],
+      "vpu_templates": "BBBB",
+      "low_class": "L3",
+      "mac_pairs": 2,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x00ff0001,0x00040000,0x00080001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x00ff0001,0x00040000,0x00080001"
+      ]
+    },
+    {
+      "name": "m128",
+      "M": 128,
+      "N": 64,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 17408,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 16384,
+      "acu_bytes": 9408,
+      "vpu_text_bytes": 2160,
+      "vpu_cmd_sizes": [
+        240,
+        272,
+        256
+      ],
+      "vpu_templates": "ABC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x007f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x007f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "n128",
+      "M": 64,
+      "N": 128,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 128,
+      "rodata_bytes": 18432,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 16384,
+      "acu_bytes": 9392,
+      "vpu_text_bytes": 2160,
+      "vpu_cmd_sizes": [
+        240,
+        272,
+        256
+      ],
+      "vpu_templates": "ABC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x00ff0001,0x00040000,0x00080001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x00ff0001,0x00040000,0x00080001"
+      ]
+    },
+    {
+      "name": "k128",
+      "M": 64,
+      "N": 64,
+      "K": 128,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 1024,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 6928,
+      "vpu_text_bytes": 656,
+      "vpu_cmd_sizes": [
+        272,
+        272
+      ],
+      "vpu_templates": "BB",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0003,0x00020001,0x00040001"
+      ],
+      "kphase_fields": {
+        "01500003": "0x0007000f,0x00100001,0x00000001",
+        "30400003": "0x001f0003,0x00010020,0x00010010",
+        "00400003": "0x0007000f,0x00010002,0x00000001",
+        "00600003": "0x000f0007,0x00010000,0x00010002"
+      }
+    },
+    {
+      "name": "M32_N64_K64",
+      "M": 32,
+      "N": 64,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 41984,
+      "const_pre_bytes": 24576,
+      "const_post_bytes": 16384,
+      "acu_bytes": 11056,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x001f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x001f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M48_N64_K64",
+      "M": 48,
+      "N": 64,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 37888,
+      "const_pre_bytes": 20480,
+      "const_post_bytes": 16384,
+      "acu_bytes": 10800,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x002f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x002f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M96_N64_K64",
+      "M": 96,
+      "N": 64,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 25600,
+      "const_pre_bytes": 8192,
+      "const_post_bytes": 16384,
+      "acu_bytes": 11200,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x005f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x005f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M256_N64_K64",
+      "M": 256,
+      "N": 64,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 17408,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 16384,
+      "acu_bytes": 10016,
+      "vpu_text_bytes": 2160,
+      "vpu_cmd_sizes": [
+        240,
+        272,
+        272,
+        256
+      ],
+      "vpu_templates": "ABBC",
+      "low_class": "L0",
+      "mac_pairs": 2,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x007f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x007f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M64_N32_K64",
+      "M": 64,
+      "N": 32,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 32,
+      "rodata_bytes": 41472,
+      "const_pre_bytes": 16384,
+      "const_post_bytes": 24576,
+      "acu_bytes": 10912,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0001,0x00010000,0x00010020",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0001,0x00010000,0x00010020"
+      ]
+    },
+    {
+      "name": "M64_N48_K64",
+      "M": 64,
+      "N": 48,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 48,
+      "rodata_bytes": 37632,
+      "const_pre_bytes": 36864,
+      "const_post_bytes": 0,
+      "acu_bytes": 12064,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0002,0x00020001,0x00030001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0002,0x00020001,0x00030001"
+      ]
+    },
+    {
+      "name": "M64_N96_K64",
+      "M": 64,
+      "N": 96,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 96,
+      "rodata_bytes": 26112,
+      "const_pre_bytes": 16384,
+      "const_post_bytes": 8192,
+      "acu_bytes": 11200,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0005,0x00030001,0x00060001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0005,0x00030001,0x00060001"
+      ]
+    },
+    {
+      "name": "M64_N256_K64",
+      "M": 64,
+      "N": 256,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 256,
+      "rodata_bytes": 20480,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 16384,
+      "acu_bytes": 10272,
+      "vpu_text_bytes": 2160,
+      "vpu_cmd_sizes": [
+        240,
+        272,
+        272,
+        256
+      ],
+      "vpu_templates": "ABBC",
+      "low_class": "L0",
+      "mac_pairs": 2,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x007f0003,0x00080001,0x00100001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x007f0003,0x00080001,0x00100001"
+      ]
+    },
+    {
+      "name": "M64_N64_K32",
+      "M": 64,
+      "N": 64,
+      "K": 32,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 25600,
+      "const_pre_bytes": 24576,
+      "const_post_bytes": 0,
+      "acu_bytes": 11200,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M64_N64_K48",
+      "M": 64,
+      "N": 64,
+      "K": 48,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 21504,
+      "const_pre_bytes": 20480,
+      "const_post_bytes": 0,
+      "acu_bytes": 11776,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [
+        "0x00170001,0x00010000,0x00010003"
+      ],
+      "mac_fields": [
+        "0x00170001,0x00010000,0x00010003",
+        "0x003f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M64_N64_K96",
+      "M": 64,
+      "N": 64,
+      "K": 96,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 9216,
+      "const_pre_bytes": 8192,
+      "const_post_bytes": 0,
+      "acu_bytes": 11200,
+      "vpu_text_bytes": 1392,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        256,
+        256
+      ],
+      "vpu_templates": "AACC",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [
+        "0x002f0001,0x00010000,0x00010006"
+      ],
+      "mac_fields": [
+        "0x002f0001,0x00010000,0x00010006",
+        "0x003f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M64_N64_K256",
+      "M": 64,
+      "N": 64,
+      "K": 256,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 1024,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7040,
+      "vpu_text_bytes": 656,
+      "vpu_cmd_sizes": [
+        272,
+        272,
+        272,
+        272
+      ],
+      "vpu_templates": "BBBB",
+      "low_class": "L0",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0003,0x00020001,0x00040001"
+      ],
+      "kphase_fields": {
+        "01500003": "0x0007001f,0x00200001,0x00000001",
+        "30400003": "0x003f0003,0x00010040,0x00010020",
+        "00400003": "0x000f000f,0x00010004,0x00010002",
+        "00600003": "0x001f0007,0x00010000,0x00010004"
+      }
+    },
+    {
+      "name": "M64_N64_K192",
+      "M": 64,
+      "N": 64,
+      "K": 192,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 17408,
+      "const_pre_bytes": 16384,
+      "const_post_bytes": 0,
+      "acu_bytes": 8368,
+      "vpu_text_bytes": 2160,
+      "vpu_cmd_sizes": [
+        240,
+        240,
+        272,
+        272,
+        256,
+        256
+      ],
+      "vpu_templates": "AABBCC",
+      "low_class": "L1",
+      "mac_pairs": 1,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [
+        "0x005f0001,0x00010000,0x0001000c"
+      ],
+      "mac_fields": [
+        "0x005f0001,0x00010000,0x0001000c",
+        "0x003f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M64_N64_K384",
+      "M": 64,
+      "N": 64,
+      "K": 384,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 1024,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7040,
+      "vpu_text_bytes": 1856,
+      "vpu_cmd_sizes": [
+        336,
+        336,
+        336,
+        336
+      ],
+      "vpu_templates": "DDDD",
+      "low_class": "L1",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0003,0x00020001,0x00040001"
+      ],
+      "kphase_fields": {
+        "01500003": "0x0007002f,0x00300001,0x00000001",
+        "30400003": "0x005f0003,0x00010060,0x00010030",
+        "00400003": "0x0017000f,0x00010006,0x00010003",
+        "00600003": "0x002f0007,0x00010000,0x00010006"
+      }
+    },
+    {
+      "name": "M64_N64_K512",
+      "M": 64,
+      "N": 64,
+      "K": 512,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 1024,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7040,
+      "vpu_text_bytes": 1856,
+      "vpu_cmd_sizes": [
+        336,
+        336,
+        336,
+        336
+      ],
+      "vpu_templates": "DDDD",
+      "low_class": "L1",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0003,0x00020001,0x00040001"
+      ],
+      "kphase_fields": {
+        "01500003": "0x0007003f,0x00400001,0x00000001",
+        "30400003": "0x007f0003,0x00010080,0x00010040",
+        "00400003": "0x0007003f,0x00010008,0x00000004",
+        "00600003": "0x003f0007,0x00010000,0x00010008"
+      }
+    },
+    {
+      "name": "M64_N64_K640",
+      "M": 64,
+      "N": 64,
+      "K": 640,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 1024,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7040,
+      "vpu_text_bytes": 1856,
+      "vpu_cmd_sizes": [
+        336,
+        336,
+        336,
+        336
+      ],
+      "vpu_templates": "DDDD",
+      "low_class": "L4",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0003,0x00020001,0x00040001"
+      ],
+      "kphase_fields": {
+        "01500003": "0x0007004f,0x00500001,0x00000001",
+        "30400003": "0x009f0003,0x000100a0,0x00010050",
+        "00400003": "0x0027000f,0x0001000a,0x00010005",
+        "00600003": "0x004f0007,0x00010000,0x0001000a"
+      }
+    },
+    {
+      "name": "M64_N64_K768",
+      "M": 64,
+      "N": 64,
+      "K": 768,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 1024,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7040,
+      "vpu_text_bytes": 1856,
+      "vpu_cmd_sizes": [
+        336,
+        336,
+        336,
+        336
+      ],
+      "vpu_templates": "DDDD",
+      "low_class": "L4",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x003f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x003f0003,0x00020001,0x00040001"
+      ],
+      "kphase_fields": {
+        "01500003": "0x0007005f,0x00600001,0x00000001",
+        "30400003": "0x00bf0003,0x000100c0,0x00010060",
+        "00400003": "0x002f000f,0x0001000c,0x00010006",
+        "00600003": "0x005f0007,0x00010000,0x0001000c"
+      }
+    },
+    {
+      "name": "M128_N64_K128",
+      "M": 128,
+      "N": 64,
+      "K": 128,
+      "scale": 0.01,
+      "channels": 64,
+      "rodata_bytes": 1024,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 6976,
+      "vpu_text_bytes": 656,
+      "vpu_cmd_sizes": [
+        272,
+        272,
+        272
+      ],
+      "vpu_templates": "BBB",
+      "low_class": "L2",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x007f0003,0x00020001,0x00040001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x007f0003,0x00020001,0x00040001"
+      ]
+    },
+    {
+      "name": "M64_N128_K128",
+      "M": 64,
+      "N": 128,
+      "K": 128,
+      "scale": 0.01,
+      "channels": 128,
+      "rodata_bytes": 2048,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 6960,
+      "vpu_text_bytes": 656,
+      "vpu_cmd_sizes": [
+        272,
+        272,
+        272
+      ],
+      "vpu_templates": "BBB",
+      "low_class": "L2",
+      "mac_pairs": 1,
+      "mac_groups_total": 1,
+      "tail_mac_fields": "0x00ff0001,0x00040000,0x00080001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x00ff0001,0x00040000,0x00080001"
+      ]
+    },
+    {
+      "name": "M128_N128_K64",
+      "M": 128,
+      "N": 128,
+      "K": 64,
+      "scale": 0.01,
+      "channels": 128,
+      "rodata_bytes": 2048,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7792,
+      "vpu_text_bytes": 656,
+      "vpu_cmd_sizes": [
+        272,
+        272
+      ],
+      "vpu_templates": "BB",
+      "low_class": "L2",
+      "mac_pairs": 2,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x00ff0001,0x00040000,0x00080001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x00ff0001,0x00040000,0x00080001"
+      ]
+    },
+    {
+      "name": "M128_N128_K256",
+      "M": 128,
+      "N": 128,
+      "K": 256,
+      "scale": 0.01,
+      "channels": 128,
+      "rodata_bytes": 2048,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7904,
+      "vpu_text_bytes": 1856,
+      "vpu_cmd_sizes": [
+        336,
+        336,
+        336,
+        336
+      ],
+      "vpu_templates": "DDDD",
+      "low_class": "L2",
+      "mac_pairs": 2,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x00ff0001,0x00040000,0x00080001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x00ff0001,0x00040000,0x00080001"
+      ]
+    },
+    {
+      "name": "M256_N128_K128",
+      "M": 256,
+      "N": 128,
+      "K": 128,
+      "scale": 0.01,
+      "channels": 128,
+      "rodata_bytes": 2048,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 7904,
+      "vpu_text_bytes": 2624,
+      "vpu_cmd_sizes": [
+        272,
+        272,
+        336,
+        336
+      ],
+      "vpu_templates": "BBDD",
+      "low_class": "L2",
+      "mac_pairs": 2,
+      "mac_groups_total": 2,
+      "tail_mac_fields": "0x01ff0001,0x00040000,0x00080001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x01ff0001,0x00040000,0x00080001"
+      ]
+    },
+    {
+      "name": "M128_N256_K128",
+      "M": 128,
+      "N": 256,
+      "K": 128,
+      "scale": 0.01,
+      "channels": 256,
+      "rodata_bytes": 4096,
+      "const_pre_bytes": 0,
+      "const_post_bytes": 0,
+      "acu_bytes": 9984,
+      "vpu_text_bytes": 2704,
+      "vpu_cmd_sizes": [
+        336,
+        336,
+        272,
+        272
+      ],
+      "vpu_templates": "DDBB",
+      "low_class": "L2",
+      "mac_pairs": 4,
+      "mac_groups_total": 4,
+      "tail_mac_fields": "0x007f0003,0x00080001,0x00100001",
+      "mac_partial_fields": [],
+      "mac_fields": [
+        "0x007f0003,0x00080001,0x00100001"
+      ]
+    }
+  ]
+}

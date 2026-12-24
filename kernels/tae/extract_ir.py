@@ -15,10 +15,16 @@ the hbdk pattern, and removes every base-dependent value:
   * VPU template code       -> list of (imm32, op32) words
   * blob                    -> canonical template (runtime-patched fields
     zeroed) + patch table
-  * shared low 0xa0000      -> shared_low.lz4 (graph independent VPU data)
+  * shared low 0xa0000      -> shared_low.lz4 (currently the L0 codegen
+    class; other shape classes use different low data, see docs/tae_acu_ir.md §10)
 
 Usage:
-    python3 kernels/tae/extract_ir.py NAME IMG_BIN BLOB_BEFORE SPEC OUT_IR
+    python3 kernels/tae/extract_ir.py NAME IMG_BIN BLOB_BEFORE SPEC OUT_IR \
+            [M N K SCALE]
+
+If M N K SCALE are given, a `shape M N K SCALE` line is written to the IR;
+gen_tae.py then derives quantInfo (channels=N, q=[0,scale^2,1,0]) from it
+instead of trusting the per-shape numbers.
 
 The capture itself is never stored in the repository.
 """
@@ -98,10 +104,14 @@ def parse_spec(path):
 
 
 def main():
-    if len(sys.argv) != 6:
+    if len(sys.argv) not in (6, 10):
         print(__doc__)
         return 1
     name, img_path, blob_path, spec_path, out_path = sys.argv[1:6]
+    shape = None
+    if len(sys.argv) == 10:
+        shape = (int(sys.argv[6]), int(sys.argv[7]), int(sys.argv[8]),
+                 float(sys.argv[9]))
     im = open(img_path, 'rb').read()
     blob = bytearray(open(blob_path, 'rb').read())
     bufs, patches = parse_spec(spec_path)
@@ -114,25 +124,50 @@ def main():
     vpu_syms = elf_symbols(im, vpu_base, vpu)
 
     # ---- ACU rodata -> parameters ----
+    # The .rodata section is a concatenation of zero, one or two all-1.0f
+    # constant buffers and the quantInfo table.  The table is not always at
+    # the start (rectangular / non-64-multiple shapes put a constant buffer
+    # before it), so search for the longest run of
+    #   (0.0, 1/scale, 1.0, 0.0)
+    # records, then verify that everything else is 1.0f.
     ro = acu['.rodata']
     ro_off, ro_len = ro['off'], ro['size']
     rod = im[ro_off:ro_off + ro_len]
-    q = struct.unpack_from('<4f', rod, 0)
-    channels = 0
-    while (channels + 1) * 16 <= ro_len:
-        x = struct.unpack_from('<4f', rod, channels * 16)
-        if x[0] == 0.0 and abs(x[1] - q[1]) < 1e-12 and x[2] == 1.0 and x[3] == 0.0:
-            channels += 1
-        else:
-            break
+    best = (0, 0, None)
+    for pos in range(0, ro_len - 15, 16):
+        x = struct.unpack_from('<4f', rod, pos)
+        if not (x[0] == 0.0 and x[2] == 1.0 and x[3] == 0.0 and x[1] > 0.0):
+            continue
+        ch = 1
+        while pos + (ch + 1) * 16 <= ro_len:
+            y = struct.unpack_from('<4f', rod, pos + ch * 16)
+            if y[0] == 0.0 and abs(y[1] - x[1]) < 1e-12 and y[2] == 1.0 and y[3] == 0.0:
+                ch += 1
+            else:
+                break
+        if ch > best[0]:
+            best = (ch, pos, x)
+    channels, qpos, q = best
     assert channels > 0, 'no quantInfo pattern in .rodata'
-    rest = rod[channels * 16:]
+    qaddr = ro_off + qpos
+
+    def _ones_count(start, length, what):
+        assert length % 4 == 0, '%s is not a whole number of floats' % what
+        cnt = length // 4
+        if cnt:
+            vals = struct.unpack_from('<%df' % cnt, im, start)
+            assert all(v == 1.0 for v in vals), 'unexpected %s (not all 1.0f)' % what
+        return cnt
+
+    const_pre = None
+    if qpos:
+        const_pre = (ro_off, _ones_count(ro_off, qpos, 'constant_pre'))
+    post_off = qpos + channels * 16
+    post_len = ro_len - post_off
     const0 = None
-    if rest:
-        cnt = len(rest) // 4
-        vals = struct.unpack_from('<%df' % cnt, rest, 0)
-        assert all(v == 1.0 for v in vals), 'unexpected constant_0 (not all 1.0f)'
-        const0 = (ro_off + channels * 16, cnt)
+    if post_len:
+        cnt = _ones_count(ro_off + post_off, post_len, 'constant_0')
+        const0 = (ro_off + post_off, cnt)
 
     acu_text = acu['.text']
     acu_addr, acu_len = acu_text['off'], acu_text['size']
@@ -182,14 +217,18 @@ def main():
     w('#         @VTEXT4(a) = 0x10000000 | (a >> 4)   (a = VPU code addr)')
     w('#         @VTEXT8(a) = 0x01000000 | (a >> 8)   (a = VPU code addr)')
     w('kernel %s' % name)
+    if shape is not None:
+        w('shape %d %d %d %g' % shape)
     w('image_len 0x%x' % IMAGE_LEN)
     w('outer_elf 0x%x' % outer_base)
     w('low_region shared_low.lz4 0x0')
     roline = ('rodata 0x%x channels=%d q=%.9g,%.9g,%.9g,%.9g'
-              % (ro_off, channels, q[0], q[1], q[2], q[3]))
+              % (qaddr, channels, q[0], q[1], q[2], q[3]))
     if const0:
         roline += ' const0=0x%x count=%d value=1' % const0
     w(roline)
+    if const_pre:
+        w('const_pre 0x%x count=%d value=1' % const_pre)
     w('')
     w('acu_text 0x%x' % acu_addr)
     for i in range(acu_len // 8):

@@ -125,7 +125,8 @@ def _kv(tok):
 def parse_ir(path):
     ir = {'name': None, 'image_len': None, 'low_region': None, 'rodata': None,
           'acu_text': None, 'vpu_cmd': None, 'vpu_text': None, 'blob': b'',
-          'bufs': [], 'patches': [], 'low_zero_prefix': 0}
+          'bufs': [], 'patches': [], 'low_zero_prefix': 0,
+          'const_pre': None, 'shape': None}
     sec = None
     for raw in open(path):
         line = raw.split('#', 1)[0].strip()
@@ -135,6 +136,8 @@ def parse_ir(path):
         k = p[0]
         if k == 'kernel':
             ir['name'] = p[1]
+        elif k == 'shape':
+            ir['shape'] = (int(p[1]), int(p[2]), int(p[3]), float(p[4]))
         elif k == 'image_len':
             ir['image_len'] = int(p[1], 0)
         elif k == 'outer_elf':
@@ -158,6 +161,15 @@ def parse_ir(path):
                 elif kk == 'value':
                     d['value'] = float(vv)
             ir['rodata'] = d
+        elif k == 'const_pre':
+            caddr, ccount, cval = int(p[1], 0), 0, 1.0
+            for t in p[2:]:
+                kk, vv = _kv(t)
+                if kk == 'count':
+                    ccount = int(vv)
+                elif kk == 'value':
+                    cval = float(vv)
+            ir['const_pre'] = (caddr, ccount, cval)
         elif k == 'acu_text':
             ir['acu_text'] = {'addr': int(p[1], 0), 'ins': []}
             sec = 'acu_text'
@@ -225,6 +237,26 @@ def build_image(ir, shared_low):
     # kernel has the same canonical low region.
     img[0:LOW_UNUSED_HEAD] = bytes(LOW_UNUSED_HEAD)
     ro = ir['rodata']
+    if ir.get('shape') is not None:
+        # Parameterised quantInfo: channels = N, q = [0, scale^2, 1, 0].
+        # The IR may omit channels/q when a shape line is present; if it
+        # does carry them, they must agree with the shape.
+        M, N, K, scale = ir['shape']
+        eq = [0.0, scale * scale, 1.0, 0.0]
+        if ro.get('channels') is not None and ro['channels'] != N:
+            raise SystemExit('%s: rodata channels %d != shape N %d'
+                             % (ir['name'], ro['channels'], N))
+        if ro.get('q') is not None and any(abs(a - b) > 1e-9 for a, b in zip(ro['q'], eq)):
+            raise SystemExit('%s: rodata q %s != shape-derived %s'
+                             % (ir['name'], ro['q'], eq))
+        ro['channels'] = N
+        ro['q'] = eq
+    if ro.get('channels') is None:
+        raise SystemExit('%s: rodata needs channels=... or a shape line' % ir['name'])
+    if ir.get('const_pre') is not None:
+        off, count, value = ir['const_pre']
+        for i in range(count):
+            struct.pack_into('<f', img, off + i * 4, value)
     off = ro['addr']
     for c in range(ro['channels']):
         struct.pack_into('<4f', img, off + c * 16, *ro['q'])
@@ -312,12 +344,14 @@ def main():
         if args.check_image:
             orc = open(args.check_image, 'rb').read()
             ro = ir['rodata']
-            ro_end = ro['addr'] + ro['channels'] * 16
+            regions = [(LOW_UNUSED_HEAD, IMG_LOW_LEN, 'low_common')]
+            if ir.get('const_pre') is not None:
+                a0, cnt, _ = ir['const_pre']
+                regions.append((a0, a0 + cnt * 4, 'const_pre'))
+            regions.append((ro['addr'], ro['addr'] + ro['channels'] * 16, 'quant'))
             if ro.get('const0') is not None:
-                ro_end = ro['const0'] + ro['count'] * 4
-            regions = [(LOW_UNUSED_HEAD, IMG_LOW_LEN, 'low_common'),
-                       (ro['addr'], ro_end, 'rodata'),
-                       (ir['acu_text']['addr'], ir['acu_text']['addr'] + len(ir['acu_text']['ins']) * 8, 'acu_text')]
+                regions.append((ro['const0'], ro['const0'] + ro['count'] * 4, 'const0'))
+            regions += [(ir['acu_text']['addr'], ir['acu_text']['addr'] + len(ir['acu_text']['ins']) * 8, 'acu_text')]
             for blk in ir['vpu_cmd']['blocks']:
                 regions.append((blk['addr'], blk['addr'] + blk['size'],
                                 'vpu_cmd@%x' % blk['addr']))
