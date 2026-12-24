@@ -23,7 +23,9 @@ TaskBasicInfo 的 memspace 表取得各段地址，从 TaskDetail 取 funccall �
 
 ## 2. image 内的四块
 
-所有 family、所有形状桶都使用同一个紧凑布局（总长 `0xC000`）：
+旧的 6 个 family × 全部形状桶使用同一个紧凑布局（总长 `0xC000`）；
+elementwise 复合 op 使用打包 capture 的布局（最长 `0x28000`，见 §8）。
+`S600_VPU_IMAGE_LEN` 已统一为 `0x28000`，覆盖两种布局：
 
 | 块 | 偏移 | 大小 | 说明 |
 |---|---|---|---|
@@ -31,7 +33,7 @@ TaskBasicInfo 的 memspace 表取得各段地址，从 TaskDetail 取 funccall �
 | VPU cmd（寄存器初始化） | `0x3000` | `0x100` | 32 对 `(reg,value)`，PC 重定位 |
 | VPU template（指令流） | `0x3100` | 528/560/672/736 | 按槽位打 op 补丁 |
 | ACU rodata | `0x4000` | ≤`0x8000` | 填充字 + 尾部零组 |
-| 整个 image | — | `0xC000` | `S600_VPU_IMAGE_LEN` |
+| 整个 image（旧 family） | — | `0xC000` | 旧紧凑布局 |
 
 capture 里的 `[0,0xa0000)` 共享低区在自研布局中**完全不需要**（我们只用
 四块自包含区域；6 个 family × 全部桶已在板上验证）。各段地址由补丁表传给
@@ -272,3 +274,68 @@ imghost <off> <delta>   # 写 image host IOVA + delta
      已验证板上全桶正确。
   5. 固件对 section B 布局敏感的具体原因未从固件反汇编确认，以固定布局表
      规避。
+
+
+## 8. Elementwise 复合 op（打包程序，最长 `0x28000`）
+
+`log sigmoid rsqrt abs tanh pow mod swish/silu leaky_relu elu gelu softplus
+erf sinh cosh sign reciprocal ceil floor round tan`（共 21 个）是 hbdk
+编译出的多 call ACU 程序，不是单模板 op。`kernels/vpu/build_progs.py` 把
+板端 capture 规范到我们自己的布局后写入 `kernels/vpu/vpu_progs.py`；
+`gen_vpu_self.py` 再把它发射成 `vpu_data.c` 中的 LZ4 流 + blob/patch/buf 表。
+构建/运行不再需要 capture 文件。
+
+### 8.1 打包布局与规则
+
+- **布局**：text 固定在 `0x1000`（长度 = 捕获的 text 段）；随后按 0x100
+  对齐依次放 rodata、去重后的模板、去重后的命令；整体按 0x1000 对齐，
+  逻辑长度 `img_len ≤ 0x25000`，运行时 `image_len` 统一用
+  `S600_VPU_IMAGE_LEN = 0x28000`。
+- **调用重定位**：ACU text 中所有 `opword ∈ {0xF8C10001, 0xF8C10011,
+  0xF8C20001, 0xF8C20011}` 且 `imm>>28 == 1` 的 8B 指令都是 cmd 指针，
+  `new_imm = 0x10000000 | (new_cmd_off >> 4)`。只处理 `0xF8C10001` 会挂死。
+  小桶（如 `mod_8`）里存在 `imm=0x12400003` 之类的高位 1 常量，必须同时
+  按 opword 过滤，不能只看 imm。
+- **cmd 拷贝长度**：cmd 首 4 字节是长度头，实测映射为
+  `0x10017→0xD0`、`0x1001a→0xE0`、`0x1001b→0xF0`、`0x1001d→0x100`、
+  `0x10027→0x150`、`0x1002c→0x170`（不能统一拷 0x100/0x180/0x200：
+  会截断 46-pair 命令或读进下一条命令/模板导致挂死或污染去重）。
+- **模板大小**：所有模板以 `(0xc0000000, 0x8c000000)` 结尾；扫描该 8B
+  指令即可得到精确大小。复合 op 会用到不在旧 40-op 列表里的新尺寸：
+  `0x178 (376)`、`0x218 (536)`、`0x5e0 (1504)`、`0x7c8 (1992)`，以及
+  `0x210/0x230/0x250/0x2a0/0x2e0`。模板与命令都必须 0x100 对齐
+  （`F000401C = 0x01000000 | (tpl>>8)` 会丢掉低 8 位）。
+- **模板/命令 PC 重定位**：模板里 `0xF0003048` 的 value 改为
+  `0x10000000 | (tpl_off >> 4)`；`0xF000401C` 改为
+  `0x01000000 | (tpl_off >> 8)`。
+- **镜像 delta 补丁**：每个 capture 只有 2 个 image delta（text 与 rodata）；
+  `imgdev/imghost/imgaddr` 补丁中等于旧 text/rodata delta 的改为新偏移。
+  其余 `patch`（core/addr/dev/host）原样保留；buffer 描述（含 usage=4
+  workspace，例如 log 32KB、pow/gelu 64KB）也保留。
+- **binary 输入顺序归一化**：`mod` 的 n=8/16 小桶里 hbdk 把两个输入
+  memspace 顺序写反了（最低地址的 `addr` 补丁指向 buffer 1）。打包时按
+  「最低偏移 `addr` 补丁 = 第一个语义输入（被除数/底数）」把这两个输入
+  buffer 的 idx 互换回 0/1，于是 API 始终是 `inputs[0]=a, inputs[1]=b`；
+  `pow` 的输入 memspace 是 idx 0 和 2（idx 1 是 workspace），不需要交换。
+- **小桶的向量宽度**：hbdk 对复合 op 把小请求（8/16/32）也编译成 64 元素
+  向量（spec 的 `n=64`、buffer 256B），但三个小桶的 mask/程序并不相同，
+  所以 API 仍保留 8/16/32/64 四个桶；`s600_vpu_bucket_n` 返回请求桶
+  （8/16/32/...），buffer 大小取自实际 capture（8..64 都是 256B，
+  128→512B，256→1024B，512→2048B，1024→4096B）。
+- **压缩**：每个 op 的 8 个桶镜像（未填充逻辑镜像）顺序拼接后做一次
+  LZ4 block 压缩，存 `img_lz4` 与每桶 `(off, img_len)`。静态 kernel 的
+  默认镜像（1024 桶）在 `__attribute__((constructor))` 里解压到 BSS 的
+  `s600__prog_img_<op>[S600_VPU_IMAGE_LEN]`；`_make_n` 解压整条流到临时
+  缓冲后拷贝所选桶并清零其余字节。1.x MB 压缩数据以 uint64 数组发射，
+  显著缩小 C 源文件。
+- **运行期参数**：`leaky_relu` 的负斜率在命令的 `reg 0xF0016024` 常数槽
+  （默认 `0x3c23d70a` = 0.01）；打包记录该槽的镜像偏移，`s600_vpu_
+  leaky_relu_make_n_slope()` 解压后直接写 float。板上实测 slope=0.2 正确。
+- **不支持/限制**：
+  - 每个 op 每个桶是固定程序，不能像旧 family 那样按槽位混编；
+  - 不支持 N>1024（没有更大桶的 capture）；f16 版本未收录；
+  - `gelu` 固定在 `approximate='none'`（erf 形式），`softplus` 固定
+    beta=1/threshold=20，`elu` alpha 固定 1.0，`mod` 为 floor-mod
+    （结果与除数同号，等价 Python `%`，不是 C `fmod`）；
+  - 新增 op 需要重新抓对应桶并重跑 `build_progs.py`（见脚本 docstring）；
+    目前已收录全部 21 个 op × 8 桶（168 个程序，压缩载荷约 2.1MB）。

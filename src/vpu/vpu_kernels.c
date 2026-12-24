@@ -1,15 +1,18 @@
 /* S600 VPU static kernel templates (generated from our own tables).
  *
- * Every image is built at run time from the reverse-engineered component
- * tables (ACU scheduler text per shape class, VPU task_command, VPU
- * template, ACU rodata fill) emitted by kernels/vpu/gen_vpu_self.py; the
- * blobs and patch tables are likewise generated.  No hbdk/hbm/capture data
- * is embedded or read at run time (the capture is only an oracle test).
+ * Legacy family images are built at run time from the reverse-engineered
+ * component tables (ACU scheduler text per shape class, VPU task_command,
+ * VPU template, ACU rodata fill) emitted by kernels/vpu/gen_vpu_self.py.
+ * Elementwise op kernels are fixed multi-call programs packed by
+ * kernels/vpu/build_progs.py into LZ4-compressed image streams plus
+ * blob/patch/buffer tables (vpu_progs.py -> vpu_data.c).  No hbdk/hbm/capture
+ * file is read at build or run time.
  */
 #include "vpu_internal.h"
 #include "vpu_kernels_gen.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint32_t rd32(const uint8_t *p)
@@ -323,6 +326,8 @@ int s600_vpu_kernel_make_n(const char *kind, int n,
     int k = kind_from_name(kind);
     int si;
     const vpu_shape_t *s;
+    if (k < 0 && out && img)
+        return s600_vpu_op_make_n(kind, n, out, img);
     if (k < 0 || !out || !img) {
         fprintf(stderr, "s600vpu: bad kind/arguments\n");
         return -1;
@@ -356,6 +361,8 @@ int s600_vpu_kernel_make(const char *kind,
                          s600_kernel_t *out, uint8_t *img)
 {
     int def = 1024;
+    if (kind_from_name(kind) < 0 && out && img)
+        return s600_vpu_op_make(kind, out, img);
     if (kind && !strcmp(kind, "f16.binary")) def = 2048;
     else if (kind && !strcmp(kind, "f16.unary560")) def = 64;
     return s600_vpu_kernel_make_n(kind, def, ops, unys, out, img);
@@ -365,7 +372,9 @@ int s600_vpu_bucket_n(const char *kind, int n)
 {
     int k = kind_from_name(kind), si, mul;
     const vpu_shape_t *s;
-    if (k < 0 || kind_cls(k, &mul) < 0)
+    if (k < 0)
+        return s600__vpu_prog_bucket_n(kind, n);
+    if (kind_cls(k, &mul) < 0)
         return -1;
     si = s600__vpu_shape_index(k, n);
     if (si < 0)
@@ -378,7 +387,7 @@ size_t s600_vpu_buffer_size(const char *kind, int n)
 {
     int k = kind_from_name(kind), si;
     if (k < 0)
-        return 0;
+        return s600__vpu_prog_buffer_size(kind, n);
     si = s600__vpu_shape_index(k, n);
     if (si < 0)
         return 0;
@@ -455,6 +464,177 @@ int s600_vpu_f16_unary_make(const char *const ops[4],
                             s600_kernel_t *out, uint8_t *img)
 {
     return s600_vpu_kernel_make("f16.unary560", ops, NULL, out, img);
+}
+
+/* ------------------------------------------- elementwise program kernels */
+static const vpu_prog_op_t *prog_op_find(const char *name)
+{
+    uint32_t i;
+    if (!name)
+        return NULL;
+    for (i = 0; i < s600__vpu_prog_nops; ++i) {
+        if (!strcmp(s600__vpu_prog_ops[i].name, name))
+            return &s600__vpu_prog_ops[i];
+    }
+    return NULL;
+}
+
+static const vpu_prog_t *prog_find(const vpu_prog_op_t *op, int n)
+{
+    uint8_t i;
+    if (!op || n <= 0)
+        return NULL;
+    for (i = 0; i < op->nbuckets; ++i) {
+        if (op->buckets[i].n >= n)
+            return &op->buckets[i];
+    }
+    return NULL;
+}
+
+int s600__vpu_prog_bucket_n(const char *name, int n)
+{
+    const vpu_prog_op_t *op = prog_op_find(name);
+    const vpu_prog_t *pr = prog_find(op, n);
+    return pr ? (int)pr->n : -1;
+}
+
+size_t s600__vpu_prog_buffer_size(const char *name, int n)
+{
+    const vpu_prog_op_t *op = prog_op_find(name);
+    const vpu_prog_t *pr = prog_find(op, n);
+    size_t sz = 0;
+    uint8_t i;
+    if (!pr)
+        return 0;
+    for (i = 0; i < pr->nbuf; ++i) {
+        if (pr->bufs[i].usage != 4 && pr->bufs[i].size > sz)  /* skip workspace */
+            sz = (size_t)pr->bufs[i].size;
+    }
+    return sz;
+}
+
+static int op_make_n_ex(const char *name, int n,
+                        const float *params, int nparams,
+                        s600_kernel_t *out, uint8_t *img)
+{
+    const vpu_prog_op_t *op = prog_op_find(name);
+    const vpu_prog_t *pr;
+    uint8_t *tmp;
+    int i;
+    if (!op || !out || !img) {
+        fprintf(stderr, "s600vpu: unknown elementwise op '%s'\n", name ? name : "(null)");
+        return -1;
+    }
+    pr = prog_find(op, n);
+    if (!pr) {
+        fprintf(stderr, "s600vpu: no bucket for op '%s' n=%d\n", name, n);
+        return -1;
+    }
+    if (pr->img_len > S600_VPU_IMAGE_LEN)
+        return -1;
+    tmp = (uint8_t *)malloc(op->img_total);
+    if (!tmp)
+        return -1;
+    if (s600__vpu_lz4_decompress(op->img_lz4, op->img_lz4_len,
+                                 tmp, op->img_total) != 0) {
+        free(tmp);
+        return -1;
+    }
+    memset(img, 0, S600_VPU_IMAGE_LEN);
+    memcpy(img, tmp + pr->img_off, pr->img_len);
+    free(tmp);
+    if (params && nparams > 0) {
+        int k = nparams < (int)pr->nparams ? nparams : (int)pr->nparams;
+        for (i = 0; i < k; ++i)
+            memcpy(img + pr->params[i], &params[i], sizeof(float));
+    }
+    memset(out, 0, sizeof(*out));
+    out->name = op->kernel ? op->kernel->name : "vpu_op";
+    out->blob = pr->blob;
+    out->blob_len = pr->blob_len;
+    out->image = img;
+    out->image_len = S600_VPU_IMAGE_LEN;
+    out->bufs = pr->bufs;
+    out->nbufs = pr->nbuf;
+    out->patches = pr->patches;
+    out->npatches = pr->npatches;
+    return 0;
+}
+
+int s600_vpu_op_make_n(const char *op, int n, s600_kernel_t *out, uint8_t *img)
+{
+    return op_make_n_ex(op, n, NULL, 0, out, img);
+}
+
+int s600_vpu_op_make(const char *op, s600_kernel_t *out, uint8_t *img)
+{
+    return op_make_n_ex(op, 1024, NULL, 0, out, img);
+}
+
+int s600_vpu_leaky_relu_make_n_slope(float slope, int n,
+                                     s600_kernel_t *out, uint8_t *img)
+{
+    return op_make_n_ex("leaky_relu", n, &slope, 1, out, img);
+}
+
+#define VPU_OP_IMPL(op) \
+    int s600_vpu_##op##_make_n(int n, s600_kernel_t *out, uint8_t *img) \
+    { return s600_vpu_op_make_n(#op, n, out, img); } \
+    int s600_vpu_##op##_make(s600_kernel_t *out, uint8_t *img) \
+    { return s600_vpu_op_make(#op, out, img); }
+
+VPU_OP_IMPL(log)
+VPU_OP_IMPL(sigmoid)
+VPU_OP_IMPL(rsqrt)
+VPU_OP_IMPL(abs)
+VPU_OP_IMPL(tanh)
+VPU_OP_IMPL(pow)
+VPU_OP_IMPL(mod)
+VPU_OP_IMPL(swish)
+VPU_OP_IMPL(silu)
+VPU_OP_IMPL(leaky_relu)
+VPU_OP_IMPL(elu)
+VPU_OP_IMPL(gelu)
+VPU_OP_IMPL(softplus)
+VPU_OP_IMPL(erf)
+VPU_OP_IMPL(sinh)
+VPU_OP_IMPL(cosh)
+VPU_OP_IMPL(sign)
+VPU_OP_IMPL(reciprocal)
+VPU_OP_IMPL(ceil)
+VPU_OP_IMPL(floor)
+VPU_OP_IMPL(round)
+VPU_OP_IMPL(tan)
+#undef VPU_OP_IMPL
+
+/* Fill the static default images (largest bucket) from the per-op streams. */
+void s600__vpu_init_progs(void)
+{
+    uint32_t i;
+    uint8_t *tmp = NULL;
+    uint32_t tmp_cap = 0;
+    for (i = 0; i < s600__vpu_prog_nops; ++i) {
+        const vpu_prog_op_t *op = &s600__vpu_prog_ops[i];
+        const vpu_prog_t *pr;
+        if (!op->static_img || op->nbuckets == 0 || op->img_total == 0)
+            continue;
+        pr = &op->buckets[op->nbuckets - 1];
+        if (pr->img_len > S600_VPU_IMAGE_LEN)
+            continue;
+        if (tmp_cap < op->img_total) {
+            uint8_t *nt = (uint8_t *)realloc(tmp, op->img_total);
+            if (!nt)
+                continue;
+            tmp = nt;
+            tmp_cap = op->img_total;
+        }
+        if (s600__vpu_lz4_decompress(op->img_lz4, op->img_lz4_len,
+                                     tmp, op->img_total) != 0)
+            continue;
+        memset(op->static_img, 0, S600_VPU_IMAGE_LEN);
+        memcpy(op->static_img, tmp + pr->img_off, pr->img_len);
+    }
+    free(tmp);
 }
 
 /* ----------------------------------------------------- static instances */

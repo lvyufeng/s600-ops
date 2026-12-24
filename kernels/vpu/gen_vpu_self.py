@@ -52,7 +52,56 @@ from vpu_tables import (  # noqa: E402
     SHAPES, TPL_672, TPL_560, TPL_528, TPL_736, TPL_F16_560,
     TPL_560_SEL, TPL_528_OP, TPL_736_PAIR, TPL_736_BIN,
     BIN_OPS, U560_OPS, U528_OPS, U736_BIN, U736_U, F16U_OPS,
-    DETAIL_B, DETAIL_B_GPR)
+    DETAIL_B, DETAIL_B_GPR, PROGS)
+
+PROG_IMG_LEN = 0x28000   # S600_VPU_IMAGE_LEN
+PROG_OPS = sorted(PROGS)
+PROG_BUCKETS = [8, 16, 32, 64, 128, 256, 512, 1024]
+
+
+def lz4_decompress(src, dst_len):
+    """Minimal LZ4 block decoder (inverse of build_progs.lz4_compress)."""
+    src = bytes(src)
+    dst = bytearray()
+    ip = 0
+    while ip < len(src):
+        tok = src[ip]
+        ip += 1
+        lit = tok >> 4
+        if lit == 15:
+            while True:
+                b = src[ip]
+                ip += 1
+                lit += b
+                if b != 255:
+                    break
+        dst += src[ip:ip + lit]
+        ip += lit
+        if ip >= len(src):
+            break
+        off = src[ip] | (src[ip + 1] << 8)
+        ip += 2
+        m = (tok & 0xF) + 4
+        if (tok & 0xF) == 15:
+            while True:
+                b = src[ip]
+                ip += 1
+                m += b
+                if b != 255:
+                    break
+        for _ in range(m):
+            dst.append(dst[-off])
+    if len(dst) != dst_len:
+        raise RuntimeError("lz4: got %d bytes, want %d" % (len(dst), dst_len))
+    return bytes(dst)
+
+
+def prog_bucket_n(op, n):
+    bks = sorted(PROGS[op]["buckets"])
+    for b in bks:
+        if b >= n:
+            return b
+    return -1
 
 # ------------------------------------------------------------------ layout
 TEXT_OFF = 0x1000
@@ -619,6 +668,39 @@ def _c_bytes(name, data, per_line=16, static=True):
     return lines
 
 
+def _c_u64(name, data, static=True):
+    """Emit bytes as little-endian uint64 words and alias a uint8_t view."""
+    pad = (-len(data)) & 7
+    d = bytes(data) + b"\0" * pad
+    words = struct.unpack("<%dQ" % (len(d) // 8), d) if d else ()
+    qual = "static " if static else ""
+    lines = []
+    if not words:
+        lines.append("%sconst uint64_t %s_w[1] = { 0 }; /* empty */" % (qual, name))
+    else:
+        lines.append("%sconst uint64_t %s_w[%d] = {" % (qual, name, len(words)))
+        for i in range(0, len(words), 4):
+            lines.append("    " + ", ".join("0x%016xULL" % w for w in words[i:i + 4]) + ",")
+        lines.append("};")
+    lines.append("#define %s ((const uint8_t *)%s_w)" % (name, name))
+    return lines
+
+
+def prog_spec(r):
+    lines = ["img_size %d" % PROG_IMG_LEN, "n %d" % r["n"],
+             "nbuf %d" % len(r["bufs"])]
+    for idx, size, usage in r["bufs"]:
+        lines.append("buf %d %d %d" % (idx, size, usage))
+    for kind, off, buf, delta in r["patches"]:
+        if kind == 0:
+            lines.append("core %d" % off)
+        elif kind in (4, 5, 6):
+            lines.append("%s %d %d" % (KIND_NAME[kind], off, delta))
+        else:
+            lines.append("%s %d %d" % (KIND_NAME[kind], off, buf))
+    return "\n".join(lines) + "\n"
+
+
 def _shape_sort_key(item):
     key, s = item
     return (CLS_ID[s["cls"]], s["n"], key)
@@ -745,10 +827,94 @@ def emit_c(root=None):
                        len(patch_tables[s["nbuf"]])))
         data.append("};")
     data.append("")
+    # ---- elementwise program kernels (packed captures, LZ4 image stream)
+    prog_ops = [op for op in PROG_OPS if PROGS[op].get("buckets")]
+    for op in prog_ops:
+        opd = PROGS[op]
+        bks = sorted(opd["buckets"])
+        data.append("/* ---- program op %s ---- */" % op)
+        data += _c_u64("s600__prog_%s_img_lz4" % op, opd["img_lz4"])
+        data.append("uint8_t s600__prog_img_%s[S600_VPU_IMAGE_LEN];" % op)
+        for bn in bks:
+            r = opd["buckets"][bn]
+            data += _c_u64("s600__prog_%s_%d_blob" % (op, bn), r["blob"])
+            data.append("static const s600_buf_desc_t s600__prog_%s_%d_bufs[%d] = {"
+                        % (op, bn, len(r["bufs"])))
+            for idx, size, usage in r["bufs"]:
+                data.append("    { %d, %du, %d }," % (idx, size, usage))
+            data.append("};")
+            if r["patches"]:
+                data.append("static const s600_patch_t s600__prog_%s_%d_patches[%d] = {"
+                            % (op, bn, len(r["patches"])))
+                for kind, off, buf, delta in r["patches"]:
+                    data.append("    { %d, %du, %d, %du }," % (kind, off, buf, delta))
+                data.append("};")
+            else:
+                data.append("static const s600_patch_t s600__prog_%s_%d_patches[1] = { { 0, 0, 0, 0 } };"
+                            % (op, bn))
+            if r["params"]:
+                data.append("static const uint32_t s600__prog_%s_%d_params[%d] = { %s };"
+                            % (op, bn, len(r["params"]),
+                               ", ".join("%du" % p for p in r["params"])))
+            else:
+                data.append("static const uint32_t s600__prog_%s_%d_params[1] = { 0 };"
+                            % (op, bn))
+            data.append("static const vpu_prog_t s600__prog_%s_%d = {" % (op, bn))
+            data.append("    .n = %d, .img_off = %du, .img_len = %du,"
+                        % (r["n"], r["off"], r["img_len"]))
+            data.append("    .blob = s600__prog_%s_%d_blob, .blob_len = %du,"
+                        % (op, bn, len(r["blob"])))
+            data.append("    .bufs = s600__prog_%s_%d_bufs, .nbuf = %d,"
+                        % (op, bn, len(r["bufs"])))
+            data.append("    .patches = s600__prog_%s_%d_patches, .npatches = %du,"
+                        % (op, bn, len(r["patches"])))
+            data.append("    .params = s600__prog_%s_%d_params, .nparams = %d,"
+                        % (op, bn, len(r["params"])))
+            data.append("};")
+        data.append("static const vpu_prog_t s600__prog_%s_buckets[%d] = {"
+                    % (op, len(bks)))
+        for bn in bks:
+            data.append("    s600__prog_%s_%d," % (op, bn))
+        data.append("};")
+        dflt = bks[-1]
+        r = opd["buckets"][dflt]
+        data.append("const s600_kernel_t s600_kernel_vpu_%s = {" % op)
+        data.append('    "vpu_%s",' % op)
+        data.append("    s600__prog_%s_%d_blob, (size_t)%du," % (op, dflt, len(r["blob"])))
+        data.append("    s600__prog_img_%s, (size_t)S600_VPU_IMAGE_LEN," % op)
+        data.append("    s600__prog_%s_%d_bufs, %d, s600__prog_%s_%d_patches, %d"
+                    % (op, dflt, len(r["bufs"]), op, dflt, len(r["patches"])))
+        data.append("};")
+        data.append("")
+    if "swish" in prog_ops:
+        sd = PROGS["swish"]
+        sbn = sorted(sd["buckets"])[-1]
+        sr = sd["buckets"][sbn]
+        data.append("const s600_kernel_t s600_kernel_vpu_silu = {")
+        data.append('    "vpu_silu",')
+        data.append("    s600__prog_swish_%d_blob, (size_t)%du," % (sbn, len(sr["blob"])))
+        data.append("    s600__prog_img_swish, (size_t)S600_VPU_IMAGE_LEN,")
+        data.append("    s600__prog_swish_%d_bufs, %d, s600__prog_swish_%d_patches, %d"
+                    % (sbn, len(sr["bufs"]), sbn, len(sr["patches"])))
+        data.append("};")
+        data.append("")
+    data.append("const vpu_prog_op_t s600__vpu_prog_ops[] = {")
+    for op in prog_ops:
+        opd = PROGS[op]
+        bks = sorted(opd["buckets"])
+        data.append('    { "%s", s600__prog_%s_img_lz4, %du, %du, s600__prog_%s_buckets, %d, s600__prog_img_%s, &s600_kernel_vpu_%s },'
+                    % (op, op, len(opd["img_lz4"]), opd["img_total"], op, len(bks), op, op))
+        if op == "swish":
+            data.append('    { "silu", s600__prog_swish_img_lz4, %du, %du, s600__prog_swish_buckets, %d, s600__prog_img_swish, &s600_kernel_vpu_silu },'
+                        % (len(opd["img_lz4"]), opd["img_total"], len(bks)))
+    data.append("};")
+    data.append("const uint32_t s600__vpu_prog_nops = %du;" % (len(prog_ops) + (1 if "swish" in prog_ops else 0)))
+    data.append("")
     data.append("/* Pull vpu_kernels.o into the link and fill the static images. */")
     data.append("extern void s600__vpu_init_static(void);")
+    data.append("extern void s600__vpu_init_progs(void);")
     data.append("__attribute__((constructor))")
-    data.append("static void s600__vpu_data_init(void) { s600__vpu_init_static(); }")
+    data.append("static void s600__vpu_data_init(void) { s600__vpu_init_static(); s600__vpu_init_progs(); }")
     data.append("")
     open(os.path.join(vpudir, "vpu_data.c"), "w").write("\n".join(data))
 
@@ -821,6 +987,9 @@ def emit_c(root=None):
         gh.append("    { %d, S600_VPU_SHAPE_%s, %s, %s, s600__img_%s },"
                   % (KIND_ID[kind], skey.upper(), o, u, sym))
     gh.append("};")
+    gh.append("")
+    gh.append("extern const vpu_prog_op_t s600__vpu_prog_ops[];")
+    gh.append("extern const uint32_t s600__vpu_prog_nops;")
     gh.append("#endif /* S600_VPU_KERNELS_GEN_H */")
     gh.append("")
     open(os.path.join(vpudir, "vpu_kernels_gen.h"), "w").write("\n".join(gh))
@@ -830,11 +999,15 @@ def emit_c(root=None):
           "/* Exported static VPU kernels (default shape; see s600vpu.h). */"]
     for sym, kind, ops4, unys4 in kernels:
         kd.append("extern const s600_kernel_t s600_kernel_vpu_%s;" % sym)
+    for op in [o for o in PROG_OPS if PROGS[o].get("buckets")]:
+        kd.append("extern const s600_kernel_t s600_kernel_vpu_%s;" % op)
+    if "swish" in PROGS and PROGS["swish"].get("buckets"):
+        kd.append("extern const s600_kernel_t s600_kernel_vpu_silu;")
     kd.append("")
     open(os.path.join(incdir, "s600vpu_kernels.inc"), "w").write("\n".join(kd))
 
-    print("gen_vpu_self: emitted %d shapes, %d static kernels -> src/vpu/vpu_data.c"
-          % (len(shapes), len(kernels)))
+    print("gen_vpu_self: emitted %d shapes, %d static kernels, %d program ops -> src/vpu/vpu_data.c"
+          % (len(shapes), len(kernels), len(prog_ops)))
     for key, s in shapes:
         print("  %-9s n=%-5d nbuf=%d buf=%-5d text=%-5d ro=%d words blob=%d"
               % (key, s["n"], s["nbuf"], s["buf_size"], len(s["text"]),
@@ -844,7 +1017,7 @@ def emit_c(root=None):
 # ------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--kind", default=None, choices=sorted(KINDS))
+    ap.add_argument("--kind", default=None, choices=sorted(KINDS) + PROG_OPS)
     ap.add_argument("--op", default=None,
                     help="single op used on all 4 slots (legacy default: mul)")
     ap.add_argument("--ops", default=None, help="comma list of 4 per-slot ops")
@@ -862,11 +1035,32 @@ def main():
             print("%-9s cls=%-5s n=%-5d nbuf=%d buf=%-5d text=%-5d ro_words=%d"
                   % (key, s["cls"], s["n"], s["nbuf"], s["buf_size"],
                      len(s["text"]), s["ro_words"]))
+        for op in PROG_OPS:
+            print("prog      %-10s buckets=%s" % (op, sorted(PROGS[op]["buckets"])))
         return 0
     if args.emit_c:
         emit_c()
         return 0
     kind = args.kind or "binary"
+    if kind in PROGS:
+        opd = PROGS[kind]
+        n = args.n if args.n is not None else 1024
+        bn = prog_bucket_n(kind, n)
+        if bn < 0:
+            raise SystemExit("no bucket for %s n=%d" % (kind, n))
+        r = opd["buckets"][bn]
+        stream = lz4_decompress(opd["img_lz4"], opd["img_total"])
+        img = stream[r["off"]:r["off"] + r["img_len"]]
+        img = img + b"\0" * (PROG_IMG_LEN - len(img))
+        spec = prog_spec(r)
+        out = args.out
+        os.makedirs(out, exist_ok=True)
+        open(os.path.join(out, "image.bin"), "wb").write(img)
+        open(os.path.join(out, "blob.bin"), "wb").write(r["blob"])
+        open(os.path.join(out, "spec.txt"), "w").write(spec)
+        print("kind=%s bucket=%d image=%d bytes blob=%d bytes patches=%d -> %s"
+              % (kind, bn, len(img), len(r["blob"]), len(r["patches"]), out))
+        return 0
     if args.shape:
         skey = args.shape
         if skey not in SHAPES:

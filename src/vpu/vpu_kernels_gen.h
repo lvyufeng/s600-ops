@@ -190,4 +190,7 @@ static const s600__vpu_init_t s600__vpu_inits[] = {
     { 5, S600_VPU_SHAPE_F16UN64, s600__ops_f16_sqrt, NULL, s600__img_f16_sqrt },
     { 5, S600_VPU_SHAPE_F16UN64, s600__ops_f16_rec, NULL, s600__img_f16_rec },
 };
+
+extern const vpu_prog_op_t s600__vpu_prog_ops[];
+extern const uint32_t s600__vpu_prog_nops;
 #endif /* S600_VPU_KERNELS_GEN_H */

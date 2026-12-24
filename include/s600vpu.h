@@ -26,6 +26,10 @@
  *                     (same 3-buffer shape classes as f32 binary: N f32 slots
  *                      = 2N f16 elements)
  *   f16 unary       : n f16 elements, bins {8,16,32,64,128,256,512,1024}
+ *   elementwise ops : n f32 elements, bins {8,16,32,64,128,256,512,1024}
+ *                     (log sigmoid rsqrt abs tanh pow mod swish/silu
+ *                      leaky_relu elu gelu softplus erf sinh cosh sign
+ *                      reciprocal ceil floor round tan; see below)
  * A request for n elements uses the smallest bucket >= n; elements
  * [0, n) are valid, the rest of the bucket is padding.  Buffers must be
  * at least s600_vpu_buffer_size(kind, n) bytes each (small shapes round up
@@ -43,9 +47,10 @@ extern "C" {
 #endif
 
 /* Writable image size (bytes) needed by the parameterised builders.
- * Layout: text@0x1000 (<=0x1600), cmd@0x3000, template@0x3100, rodata@0x4000
- * (<=0x8000); total 0xC000. */
-#define S600_VPU_IMAGE_LEN 0xC000u
+ * Legacy families use the compact layout (text@0x1000, cmd@0x3000,
+ * template@0x3100, rodata@0x4000, total 0xC000); elementwise program ops
+ * use a packed layout up to 0x28000 bytes.  S600_VPU_IMAGE_LEN covers both. */
+#define S600_VPU_IMAGE_LEN 0x28000u
 
 /* ---- exported static kernels (default shape) ------------------------ */
 #include "s600vpu_kernels.inc"
@@ -103,7 +108,8 @@ int s600_vpu_f16_unary_make_n(const char *const ops[4], int n,
                               s600_kernel_t *out, uint8_t *img);
 
 /* Generic form.  kind is one of:
- * "binary" | "unary560" | "unary528" | "736" | "f16.binary" | "f16.unary560".
+ * "binary" | "unary560" | "unary528" | "736" | "f16.binary" | "f16.unary560"
+ * or an elementwise op name (log, sigmoid, rsqrt, ...; ops/unys ignored).
  * Returns 0 on success, -1 on unknown kind/op or bad arguments. */
 int s600_vpu_kernel_make(const char *kind,
                          const char *const ops[4],
@@ -121,6 +127,55 @@ int s600_vpu_kernel_make_n(const char *kind, int n,
  * selected bucket (>= 256), or 0 if unsupported. */
 int s600_vpu_bucket_n(const char *kind, int n);
 size_t s600_vpu_buffer_size(const char *kind, int n);
+
+/* ---- elementwise op kernels (f32, packed programs) -------------------
+ *
+ * Ops: log sigmoid rsqrt abs tanh pow mod swish/silu leaky_relu elu gelu
+ *      softplus erf sinh cosh sign reciprocal ceil floor round tan
+ *
+ * Each op is a prebuilt VPU program with shape buckets
+ * {8,16,32,64,128,256,512,1024} f32 elements (smallest bucket >= n).
+ * Buffer usage follows the existing convention: unary ops use
+ * [input, output] (2 x s600_vpu_buffer_size(op,n) bytes); pow and mod are
+ * binary and use [lhs, rhs, output] (3 buffers).  `img` must point to
+ * S600_VPU_IMAGE_LEN writable bytes that outlive `out`.
+ *
+ * All builders return 0 on success, -1 on unknown op / bad arguments.
+ */
+int s600_vpu_op_make_n(const char *op, int n,
+                       s600_kernel_t *out, uint8_t *img);
+int s600_vpu_op_make(const char *op, s600_kernel_t *out, uint8_t *img);
+
+#define S600_VPU_OP_DECL(op) \
+    int s600_vpu_##op##_make_n(int n, s600_kernel_t *out, uint8_t *img); \
+    int s600_vpu_##op##_make(s600_kernel_t *out, uint8_t *img);
+S600_VPU_OP_DECL(log)
+S600_VPU_OP_DECL(sigmoid)
+S600_VPU_OP_DECL(rsqrt)
+S600_VPU_OP_DECL(abs)
+S600_VPU_OP_DECL(tanh)
+S600_VPU_OP_DECL(pow)
+S600_VPU_OP_DECL(mod)
+S600_VPU_OP_DECL(swish)
+S600_VPU_OP_DECL(silu)
+S600_VPU_OP_DECL(leaky_relu)
+S600_VPU_OP_DECL(elu)
+S600_VPU_OP_DECL(gelu)
+S600_VPU_OP_DECL(softplus)
+S600_VPU_OP_DECL(erf)
+S600_VPU_OP_DECL(sinh)
+S600_VPU_OP_DECL(cosh)
+S600_VPU_OP_DECL(sign)
+S600_VPU_OP_DECL(reciprocal)
+S600_VPU_OP_DECL(ceil)
+S600_VPU_OP_DECL(floor)
+S600_VPU_OP_DECL(round)
+S600_VPU_OP_DECL(tan)
+#undef S600_VPU_OP_DECL
+
+/* leaky_relu with a runtime negative slope (default 0.01). */
+int s600_vpu_leaky_relu_make_n_slope(float slope, int n,
+                                     s600_kernel_t *out, uint8_t *img);
 
 #ifdef __cplusplus
 }

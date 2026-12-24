@@ -7,8 +7,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Image layout emitted by kernels/vpu/gen_vpu_self.py (see
- * docs/vpu_image_layout.md).  No hbdk/low-region capture data is used. */
+/* Legacy family image layout emitted by kernels/vpu/gen_vpu_self.py (see
+ * docs/vpu_image_layout.md).  Elementwise program ops use the packed layout
+ * in section 8 of that document (image_len up to S600_VPU_IMAGE_LEN). */
 #define S600_VPU_IMG_TEXT_OFF   0x1000u
 #define S600_VPU_IMG_CMD_OFF    0x3000u
 #define S600_VPU_IMG_CMD_LEN    0x0100u
@@ -66,5 +67,39 @@ extern const uint8_t s600__vpu_tpl_f16_560[560];
 
 /* selected shape index for kind/n, or -1 (n in the kind's element unit) */
 int s600__vpu_shape_index(int kind, int n);
+
+/* ---- packed elementwise programs (generated in vpu_data.c) ---------- */
+typedef struct {
+    uint16_t               n;        /* bucket element count */
+    uint32_t               img_off;  /* offset into decompressed op stream */
+    uint32_t               img_len;  /* unpadded logical image length */
+    const uint8_t         *blob;
+    uint32_t               blob_len;
+    const s600_buf_desc_t *bufs;
+    uint8_t                nbuf;
+    const s600_patch_t    *patches;
+    uint32_t               npatches;
+    const uint32_t        *params;   /* image offsets of patched float slots */
+    uint8_t                nparams;
+} vpu_prog_t;
+
+typedef struct {
+    const char            *name;
+    const uint8_t         *img_lz4;   /* compressed concatenated bucket images */
+    uint32_t               img_lz4_len;
+    uint32_t               img_total; /* decompressed stream length */
+    const vpu_prog_t      *buckets;   /* sorted by n */
+    uint8_t                nbuckets;
+    uint8_t               *static_img;/* default bucket image (BSS) */
+    const s600_kernel_t   *kernel;    /* static default kernel */
+} vpu_prog_op_t;
+
+extern const vpu_prog_op_t s600__vpu_prog_ops[];
+extern const uint32_t      s600__vpu_prog_nops;
+
+int s600__vpu_lz4_decompress(const uint8_t *src, size_t src_len,
+                             uint8_t *dst, size_t dst_len);
+int s600__vpu_prog_bucket_n(const char *name, int n);
+size_t s600__vpu_prog_buffer_size(const char *name, int n);
 
 #endif /* S600_VPU_INTERNAL_H */
