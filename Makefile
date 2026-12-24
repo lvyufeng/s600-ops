@@ -5,17 +5,21 @@ LDFLAGS ?= -L/usr/hobot/lib -lbpu -Wl,-rpath,/usr/hobot/lib
 
 SRCS := $(wildcard src/*.c) $(wildcard src/*/*.c)
 OBJS := $(SRCS:.c=.o)
+DEPS := $(OBJS:.o=.d)
 
 .PHONY: all lib clean
 all: lib
 
-lib: libs600ops.a
+lib: libs600ops.a libs600ops.so
 
 libs600ops.a: $(OBJS)
 	ar rcs $@ $^
 
+libs600ops.so: $(OBJS)
+	$(CC) -shared -o $@ $^ $(LDFLAGS)
+
 %.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -fPIC -MMD -MP -c $< -o $@
 
 # 单独程序：make bin/<path-without-ext>  例如 make bin/tests/test_runtime
 bin/%: %.c libs600ops.a
@@ -23,5 +27,7 @@ bin/%: %.c libs600ops.a
 	$(CC) $(CFLAGS) -o $@ $< libs600ops.a $(LDFLAGS)
 
 clean:
-	rm -f $(OBJS) libs600ops.a
+	rm -f $(OBJS) $(DEPS) libs600ops.a libs600ops.so
 	rm -rf bin
+
+-include $(DEPS)
