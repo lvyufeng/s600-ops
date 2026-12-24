@@ -166,6 +166,7 @@ static int scan_kernel(const s600_kernel_t *k, kinfo_t *ki, const char *who)
             break;
         case S600_PATCH_IMGDEV:
         case S600_PATCH_IMGHOST:
+        case S600_PATCH_IMGADDR:
             width = 8;
             break;
         default:
@@ -357,6 +358,9 @@ static int session_build(s600_session *s, const s600_kernel_t *k,
                 break;
             case S600_PATCH_IMGHOST:
                 v = img_host + p->delta;
+                break;
+            case S600_PATCH_IMGADDR:
+                v = (uint64_t)(uintptr_t)s->image + p->delta;
                 break;
             default:
                 break; /* validated by scan_kernel */

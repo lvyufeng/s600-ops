@@ -29,6 +29,7 @@ enum {
     S600_PATCH_HOST    = 3,   /* host iova of buffer */
     S600_PATCH_IMGDEV  = 4,   /* img_dev + delta */
     S600_PATCH_IMGHOST = 5,   /* img_host + delta */
+    S600_PATCH_IMGADDR = 6,   /* img host virtual address + delta (blob fields holding image VA) */
 };
 
 typedef struct {

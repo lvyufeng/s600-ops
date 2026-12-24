@@ -54,6 +54,7 @@ S600_PATCH_DEV = 2
 S600_PATCH_HOST = 3
 S600_PATCH_IMGDEV = 4
 S600_PATCH_IMGHOST = 5
+S600_PATCH_IMGADDR = 6
 
 
 class BufDesc(ctypes.Structure):
@@ -218,9 +219,9 @@ def parse_spec(spec):
             }[key]
             patches.append((kind, int(toks[i]), int(toks[i + 1]), 0))
             i += 2
-        elif key in ("imgdev", "imghost"):
+        elif key in ("imgdev", "imghost", "imgaddr"):
             need(2)
-            kind = S600_PATCH_IMGDEV if key == "imgdev" else S600_PATCH_IMGHOST
+            kind = {"imgdev": S600_PATCH_IMGDEV, "imghost": S600_PATCH_IMGHOST, "imgaddr": S600_PATCH_IMGADDR}[key]
             patches.append((kind, int(toks[i]), 0, int(toks[i + 1])))
             i += 2
         else:
