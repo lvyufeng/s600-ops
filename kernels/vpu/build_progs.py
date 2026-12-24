@@ -19,6 +19,7 @@ Usage:
 import argparse
 import base64
 import glob
+import re
 import os
 import struct
 import sys
@@ -38,19 +39,26 @@ PATCH_KIND = {"core": 0, "addr": 1, "dev": 2, "host": 3,
 
 # ------------------------------------------------------------------ lz4
 def lz4_compress(src):
+    """Raw LZ4 block compressor (overlapping matches allowed)."""
     src = bytes(src)
     n = len(src)
     out = bytearray()
     if n == 0:
         return b""
     table = {}
+    prev = [-1] * n
     i = 0
     anchor = 0
     while i + 4 <= n:
         key = src[i:i + 4]
-        ref = table.get(key)
+        ref = table.get(key, -1)
+        prev[i] = ref
         table[key] = i
-        if ref is not None and i - ref <= 65535 and ref + 4 <= i:
+        # find the newest candidate at distance >= 4 (overlapping matches
+        # with offset 1..3 are legal LZ4 and the decoder copies bytewise)
+        while ref >= 0 and i - ref < 4:
+            ref = prev[ref]
+        if ref >= 0 and i - ref <= 65535:
             m = 4
             maxm = n - i
             while m < maxm and src[ref + m] == src[i + m]:
@@ -156,6 +164,27 @@ def tpl_size(img, start):
     raise RuntimeError("no template epilogue at %#x" % start)
 
 
+def cmd_length(img, co, next_co):
+    """Actual command length: scan until the next command/template or a
+    template-start word.  Handles old and large-N command headers."""
+    p0 = u32(img, co)
+    if p0 in CMD_LEN:
+        return CMD_LEN[p0]
+    lim = (next_co - co) if next_co is not None else 0x400
+    last = -1
+    k = 0
+    while k * 8 < lim:
+        r, v = struct.unpack_from("<II", img, co + k * 8)
+        if k > 0 and (r & 0xFFFFF000) == 0x15400000 and v < 0x2000:
+            break
+        if r or v:
+            last = k
+        k += 1
+    if last < 0:
+        raise RuntimeError("empty command at %#x" % co)
+    return (last + 1) * 8
+
+
 def pack_capture(img, blob, spec, op):
     spd = parse_spec(spec)
     ms = parse_blob(blob)
@@ -164,10 +193,11 @@ def pack_capture(img, blob, spec, op):
     assert ms[0]["delta"] is not None
     text_delta, text_size = ms[0]["delta"], ms[0]["s"]
     rols = [m for m in ms[1:] if m["delta"] is not None]
-    assert len(rols) == 1, [hex(m["s"]) for m in rols]
-    ro_delta, ro_size = rols[0]["delta"], rols[0]["s"]
+    assert len(rols) <= 1, [hex(m["s"]) for m in rols]
+    ro_delta = rols[0]["delta"] if rols else None
+    ro_size = rols[0]["s"] if rols else 0
     text = bytearray(img[text_delta:text_delta + text_size])
-    rodata = bytes(img[ro_delta:ro_delta + ro_size])
+    rodata = bytes(img[ro_delta:ro_delta + ro_size]) if rols else b""
 
     # call instructions: imm high nibble 1 AND opword 0xf8c1*/0xf8c2*
     # (small buckets can contain unrelated constants with high nibble 1)
@@ -180,8 +210,9 @@ def pack_capture(img, blob, spec, op):
     extra = []
     for i in range(len(text) // 8):
         imm, opw = struct.unpack_from("<II", text, i * 8)
-        if (imm >> 28) != 1 and (text_delta <= imm < text_delta + text_size or
-                                 ro_delta <= imm < ro_delta + ro_size):
+        in_img = (text_delta <= imm < text_delta + text_size or
+                  (rols and ro_delta <= imm < ro_delta + ro_size))
+        if (imm >> 28) != 1 and in_img:
             extra.append((i * 8, imm, opw))
     if extra:
         raise RuntimeError("unrelocated image immediate in %s: %r" % (op, extra[:4]))
@@ -190,10 +221,10 @@ def pack_capture(img, blob, spec, op):
     cmds = {}
     tpl_info = {}
     for ci, co in enumerate(old_cmds):
-        p0 = u32(img, co)
-        clen = CMD_LEN.get(p0, 0x100)
-        if ci + 1 < len(old_cmds):
-            assert clen <= old_cmds[ci + 1] - co
+        nxt = old_cmds[ci + 1] if ci + 1 < len(old_cmds) else None
+        clen = cmd_length(img, co, nxt)
+        if nxt is not None:
+            assert clen <= nxt - co, (hex(co), hex(clen), hex(nxt - co))
         raw = bytearray(img[co:co + clen])
         tpl = None
         for k in range(clen // 8):
@@ -221,8 +252,8 @@ def pack_capture(img, blob, spec, op):
         else:
             target.append(old)
     off = a256(TEXT_OFF + text_size)
-    ro_off = a256(off)
-    used = a256(ro_off + ro_size)
+    ro_off = a256(off) if rols else 0
+    used = a256(ro_off + ro_size) if rols else off
     tpl_new_off = {}
     tpl_blob = []
     for data, olds in uniq_tpls:
@@ -275,7 +306,8 @@ def pack_capture(img, blob, spec, op):
     for toff, oldc in call_sites:
         struct.pack_into("<I", text, toff, 0x10000000 | (cmd_new_off[oldc] >> 4))
     out[TEXT_OFF:TEXT_OFF + text_size] = text
-    out[ro_off:ro_off + ro_size] = rodata
+    if rols:
+        out[ro_off:ro_off + ro_size] = rodata
     for noff, data in tpl_blob:
         out[noff:noff + len(data)] = data
     for noff, data in cmd_blob:
@@ -301,7 +333,7 @@ def pack_capture(img, blob, spec, op):
             oldd = int(t[2])
             if oldd == text_delta:
                 newd = TEXT_OFF
-            elif oldd == ro_delta:
+            elif rols and oldd == ro_delta:
                 newd = ro_off
             else:
                 raise RuntimeError("unexpected image delta %#x in %s" % (oldd, op))
@@ -343,40 +375,41 @@ def main():
     args = ap.parse_args()
     caps = args.caps
 
+    # Discover captures by filename: <prog>_<bucket>_{i.bin,b.bin,s.txt}.
+    # Program names may contain dots (e.g. f16.binary.add, f16.silu).
+    groups = {}
+    for sf in glob.glob(os.path.join(caps, "*_s.txt")):
+        fn = os.path.basename(sf)
+        m = re.match(r"^(.+)_(\d+)_s\.txt$", fn)
+        if not m:
+            continue
+        op, n = m.group(1), int(m.group(2))
+        groups.setdefault(op, {})[n] = os.path.join(caps, "%s_%d" % (op, n))
     progs = {}
-    for op in OPS:
+    for op in sorted(groups):
         recs = {}
-        for n in BUCKETS:
-            base = os.path.join(caps, "%s_%d" % (op, n))
+        for n in sorted(groups[op]):
+            base = groups[op][n]
             fi, fb, fs = base + "_i.bin", base + "_b.bin", base + "_s.txt"
             if not (os.path.exists(fi) and os.path.exists(fb) and os.path.exists(fs)):
                 continue
             r = pack_capture(open(fi, "rb").read(), open(fb, "rb").read(), fs, op)
-            # hbdk rounds small shapes up to a 64-element vector, so the
-            # spec's n (vector width) can be larger than the bucket n.
-            if r["n"] < n:
-                raise RuntimeError("bucket mismatch %s: spec n=%d" % (base, r["n"]))
+            # The spec's n is the vector width (small shapes round up to 64;
+            # f16 n is derived as bytes//4), so keep the filename bucket n.
             r["vec_n"] = r["n"]
             r["n"] = n
             recs[n] = r
-        if recs:
-            # only emit an op if it has the full bucket set
-            if sorted(recs) != BUCKETS:
-                missing = [n for n in BUCKETS if n not in recs]
-                print("WARN: %s incomplete, missing buckets %s%s" % (
-                    op, missing, "" if args.allow_partial else " (skipped)"))
-                if not args.allow_partial:
-                    continue
-            # concatenate the bucket images and compress one op stream
-            stream = bytearray()
-            for n in sorted(recs):
-                r = recs[n]
-                r["off"] = len(stream)
-                stream += r["image"]
-                r["img_len"] = len(r["image"])
-                del r["image"]
-            progs[op] = dict(buckets=recs, stream=bytes(stream),
-                             stream_lz4=lz4_compress(stream))
+        if not recs:
+            continue
+        stream = bytearray()
+        for n in sorted(recs):
+            r = recs[n]
+            r["off"] = len(stream)
+            stream += r["image"]
+            r["img_len"] = len(r["image"])
+            del r["image"]
+        progs[op] = dict(buckets=recs, stream=bytes(stream),
+                         stream_lz4=lz4_compress(stream))
 
     lines = ["# Generated by kernels/vpu/build_progs.py -- do not edit by hand.",
              "# Packed elementwise VPU programs (LZ4-compressed images, blobs,",
@@ -385,9 +418,7 @@ def main():
              "import base64", "",
              "def _b85(s):", "    return base64.b85decode(s.encode('ascii'))", "",
              "PROGS = {"]
-    for op in OPS:
-        if op not in progs:
-            continue
+    for op in sorted(progs):
         opd = progs[op]
         lines.append('    "%s": {' % op)
         lines.append("        'img_total': %d," % len(opd["stream"]))

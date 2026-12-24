@@ -265,8 +265,11 @@ imghost <off> <delta>   # 写 image host IOVA + delta
     N≥256 → 64 字 = 128 f16 chunk 轮转）。
   - 小形状缓冲最小 256B；输出前 n 个元素有效。
 - 已知边界 / 未解项：
-  1. **上限 N**：f32 ≤1024、f16 binary ≤2048、f16 unary ≤1024；没有更多
-     ACU shape 类表，超出即 -1/0。
+  1. **上限 N**：旧 compact 布局的逆向 shape 类只到 f32 ≤1024、f16 binary
+     ≤2048、f16 unary ≤1024；超过后走打包程序（`vpu_progs.py`），不再
+     使用 `SHAPES`。打包程序覆盖到 N=49152（Qwen3 最大尺寸），N>49152
+     返回 -1/0。大 N 不再按槽位混编，且只稀疏覆盖 Qwen3 用到的 op 族
+     （见 §9）。
   2. ACU 指令语义未反汇编；shape 类调度程序以逆向字表形式收录（每类每桶
      2–5.5KB text + 256B cmd）。
   3. N=16 的 2×8 拆分等小形状行为来自实测，未从 ACU 语义推导；
@@ -283,23 +286,30 @@ erf sinh cosh sign reciprocal ceil floor round tan`（共 21 个）是 hbdk
 编译出的多 call ACU 程序，不是单模板 op。`kernels/vpu/build_progs.py` 把
 板端 capture 规范到我们自己的布局后写入 `kernels/vpu/vpu_progs.py`；
 `gen_vpu_self.py` 再把它发射成 `vpu_data.c` 中的 LZ4 流 + blob/patch/buf 表。
-构建/运行不再需要 capture 文件。
+构建/运行不再需要 capture 文件。本节描述小桶 8..1024 的 21 个 op；
+Qwen3 大桶（2048..49152）和 f16 silu 使用同一套打包机制，规则见 §9。
 
 ### 8.1 打包布局与规则
 
 - **布局**：text 固定在 `0x1000`（长度 = 捕获的 text 段）；随后按 0x100
   对齐依次放 rodata、去重后的模板、去重后的命令；整体按 0x1000 对齐，
-  逻辑长度 `img_len ≤ 0x25000`，运行时 `image_len` 统一用
-  `S600_VPU_IMAGE_LEN = 0x28000`。
+  逻辑长度 `img_len ≤ S600_VPU_IMAGE_LEN = 0x28000`（当前表里最大是
+  `gelu` n=8 的 `0x28000`；大桶最大是 `f16.silu` n=49152 的 `0x1c000`
+  = 114688B）。运行期 `s600_kernel_t.image_len` 对打包程序使用实际
+  `img_len`（静态 kernel 用默认桶的 `img_len`），`s600_run` 按它分配/拷贝
+  image；调用方仍按 API 约定提供 `S600_VPU_IMAGE_LEN` 的可写缓冲。
 - **调用重定位**：ACU text 中所有 `opword ∈ {0xF8C10001, 0xF8C10011,
   0xF8C20001, 0xF8C20011}` 且 `imm>>28 == 1` 的 8B 指令都是 cmd 指针，
   `new_imm = 0x10000000 | (new_cmd_off >> 4)`。只处理 `0xF8C10001` 会挂死。
   小桶（如 `mod_8`）里存在 `imm=0x12400003` 之类的高位 1 常量，必须同时
   按 opword 过滤，不能只看 imm。
-- **cmd 拷贝长度**：cmd 首 4 字节是长度头，实测映射为
+- **cmd 拷贝长度**：cmd 首 4 字节是长度头；已知映射为
   `0x10017→0xD0`、`0x1001a→0xE0`、`0x1001b→0xF0`、`0x1001d→0x100`、
-  `0x10027→0x150`、`0x1002c→0x170`（不能统一拷 0x100/0x180/0x200：
-  会截断 46-pair 命令或读进下一条命令/模板导致挂死或污染去重）。
+  `0x10023/0x10024→0x130`、`0x10025→0x140`、`0x10027→0x150`、
+  `0x1002c→0x170`（不能统一拷 0x100/0x180/0x200：会截断长命令或读进
+  下一条命令/模板导致挂死或污染去重）。大 N 命令不在旧映射里时，
+  `build_progs.py` 通过扫描下一条 cmd/模板起始字（`(imm & 0xFFFFF000)
+  == 0x15400000`）自动求长度，并保留旧映射做快速路径。
 - **模板大小**：所有模板以 `(0xc0000000, 0x8c000000)` 结尾；扫描该 8B
   指令即可得到精确大小。复合 op 会用到不在旧 40-op 列表里的新尺寸：
   `0x178 (376)`、`0x218 (536)`、`0x5e0 (1504)`、`0x7c8 (1992)`，以及
@@ -332,10 +342,144 @@ erf sinh cosh sign reciprocal ceil floor round tan`（共 21 个）是 hbdk
   （默认 `0x3c23d70a` = 0.01）；打包记录该槽的镜像偏移，`s600_vpu_
   leaky_relu_make_n_slope()` 解压后直接写 float。板上实测 slope=0.2 正确。
 - **不支持/限制**：
-  - 每个 op 每个桶是固定程序，不能像旧 family 那样按槽位混编；
-  - 不支持 N>1024（没有更大桶的 capture）；f16 版本未收录；
+  - 每个 op 每个桶是固定程序，不能像旧 family 那样按槽位混编（大桶同）；
+  - 小桶表仍是 21 个 f32 op × 8 桶；N>1024 的大桶和 f16 silu 见 §9
+    （大桶只对 Qwen3 用到的 op 族稀疏扩展）。
   - `gelu` 固定在 `approximate='none'`（erf 形式），`softplus` 固定
     beta=1/threshold=20，`elu` alpha 固定 1.0，`mod` 为 floor-mod
     （结果与除数同号，等价 Python `%`，不是 C `fmod`）；
   - 新增 op 需要重新抓对应桶并重跑 `build_progs.py`（见脚本 docstring）；
     目前已收录全部 21 个 op × 8 桶（168 个程序，压缩载荷约 2.1MB）。
+
+## 9. Qwen3 大桶（2048..49152）与 f16 silu
+
+Qwen3 的 f32 形状最大到 16384/32768/49152（f16 到 49152），超出 §2 的旧
+compact shape 类上限。大 N 不再扩 `vpu_tables.SHAPES`，而是沿用 §8 的
+「打包程序」机制：每个 `(op, bucket)` 从板上 hbdk 预编译 hbm / hbdk4 现场
+编译的 hbm 抓一份完整程序，规范到我们自己的布局后写入 `vpu_progs.py`，
+再由 `gen_vpu_self.py --emit-c` 发射到
+`vpu_data.c`。构建/运行仍不读取 capture/hbdk。
+
+### 9.1 为什么不是扩 SHAPES
+
+开发期用板上 `oplib_bpu_new` 的预编译 f32 hbm（40 op × 37 个 N）和
+`hbdk4-x86`（box64）现场编译的 f16 hbm 做了对比：
+
+- 同 N、同缓冲数的 ACU text 仍与 op 无关（例如 16384 的 add/sub/mul/max/
+  min/div 的 text 逐字节相同；16384 的 exp/sin/cos/sqrt/rec/neg/rsqrt 也
+  相同），cmd 在 PC 重定位后也相同；
+- 但大 N 的形态与旧 shape 类不同：16384 是 2 个 call、49152 是 10 个
+  call（pow49152 有 42 个 call）；模板尺寸不再固定为 528/560/672/736，
+  还出现 592、1440、1568、1696、1936、1952、2192、2464 等；
+- 很多大 N 桶的 rodata 为 0，blob 长度也随 memspace 数变化（旧 3 缓冲
+  1288B，大 N 无 rodata 时 1176B；2 缓冲 1048B），旧 `build_blob`/
+  `build_image` 的单模板/单 call/固定 rodata 模型无法覆盖；
+- 相同 N 下模板仍随 op 变化，且不同 op 的 rodata 可能不同（例如 f16
+  unary 560 的 rodata 是 0x3c003c00 常量表）。
+
+因此大桶直接按「完整程序」固化：保存 ACU text（多 call）、每个 cmd（含
+重定位）、去重模板、rodata（可为空）、捕获的 pre-patch blob、buf 描述与
+归一化后的 patch 表。这样也保持了大 N 下 Qwen3 用到的 op 都能独立命中。
+
+### 9.2 覆盖表（最终入库 375 程序 / 44 个 program op 名）
+
+| 组 | op | 桶（每桶一个程序） | 程序数 |
+|---|---|---|---:|
+| f32 binary | add sub mul max min | 2048 3072 4096 6144 8192 12288 16384 24576 32768 49152 | 5×10=50 |
+| f32 736 | div（bins=mul, unys=rec） | 同上 10 桶 | 10 |
+| f32 unary560 | exp sin cos sqrt rec | 同上 10 桶 | 5×10=50 |
+| f32 unary528 | neg | 同上 10 桶 | 10 |
+| f32 elementwise | rsqrt pow swish | 同上 10 桶 | 3×10=30 |
+| f16 binary | add sub mul max min | 3072 8192 16384 32768 49152 | 5×5=25 |
+| f16 unary560 | exp sin cos sqrt rec | 2048 16384 49152 | 5×3=15 |
+| f16 silu | silu（`x/(1+exp(-x))` 融合程序） | 16 … 1024（7 小桶） + 2048 3072 4096 6144 8192 12288 16384 24576 32768 49152（10 大桶） | 17 |
+
+加上原有的 21 个 f32 elementwise op × 8 小桶（168 程序）共 **375 程序 /
+44 个 op 名**（其中 f16.silu 的 7 个小桶也计入小桶，大小桶合计 175 + 200）。
+`build_progs.py` 按 `<name>_<bucket>_{i.bin,b.bin,s.txt}` 自动发现文件名，
+不需要固定 op/bucket 列表；桶可以稀疏，运行期选 `>= n` 的最小桶。
+
+未扩展（返回 -1/0，小桶仍可用）：f32 `relu`/`id`/`min0`/`zero`、
+`exp2`/`sinpi`/`cospi`、非 div 的 736、其余 18 个 elementwise 大桶；
+f16 binary 的 4096/6144/12288/24576、f16 unary 的其余大桶、f16
+`exp2`/`sinpi`/`cospi`。f16 `neg`/`relu` 仍由 `f16.binary` 的
+`sub(0,x)`/`max(x,0)` 组合得到，不单独出程序。
+
+### 9.3 运行期路由（`src/vpu/vpu_kernels.c`）
+
+- `n` 落在旧 SHAPES 桶内（f32 binary/736/unary560/unary528 ≤1024，
+  f16 binary ≤2048，f16 unary ≤1024）：走原 `s600__vpu_shape_index()` +
+  `build_image()` 路径，旧 API/旧桶/`ops[4]` 混编完全不变。
+- `n` 超过旧上限：`big_prog_name()` 把 **uniform** 的 4 槽位请求映射到
+  命名空间程序名（`binary.mul`、`736.div`、`unary560.exp`、
+  `unary528.neg`、`f16.binary.mul`、`f16.unary560.sqrt` ...），再调用
+  `op_make_n_ex()`。`ops[4]` 不一致时返回 -1。
+- 例外：`f16.unary560` 的 `silu`/`swish` **无论 n 大小**都直接走
+  `f16.silu` 融合程序；`s600_vpu_f16_silu_make[_n]`、`"f16.silu"`、
+  `"f16.swish"` 也都命中同一程序。`s600_vpu_kernel_make_n` 对未知
+  kind 名直接按 program op 名查表，因此这几条入口都可用，torchfl 无需
+  改 f16 unary 的调用方式。
+- `s600_vpu_bucket_n(kind, n)` / `s600_vpu_buffer_size(kind, n)` 在 n 超过
+  旧上限时使用该 family 的代表程序（`binary.mul`、`736.div`、
+  `unary560.exp`、`unary528.neg`、`f16.binary.mul`、`f16.unary560.sqrt`）
+  查桶/缓冲大小；直接 op 名（如 `rsqrt`、`f16.silu`）则查自身。
+- `s600_kernel_t.image_len` 对打包程序使用实际桶 `img_len`（静态 kernel 用
+  默认桶；默认桶固定取 1024，与 `*_make()` 默认一致），`s600_run` 按
+  `image_len` 分配/拷贝 image；调用方仍提供 `S600_VPU_IMAGE_LEN` 缓冲。
+
+### 9.4 f16 silu 的 hbdk lowering 结论
+
+- f16 `hbir.swish(x)` 和 `hbir.mul(x, hbir.sigmoid(x))` 在 hbdk4 里输出
+  带 `cpu_segment` 的 hbm（回退 CPU），板端不能直接用；
+- `hbir.div(x, hbir.add(hbir.exp(hbir.neg(x)), one16))`（`one16` 用 f32
+  `hbir.constant(ones)` 再 `cast_type` 到 f16；直接造 f16 常量会 crash
+  `_canonicalize`）能走 VPU：单输入/单输出 2 缓冲，3 个 VPU call
+  （N=3072 时模板 528/560/736），常量/查找表在 image 的 rodata 段（约
+  26–43KB，全部 0x3c003c00 或零，LZ4 压缩后很小），没有额外 workspace。
+  这就是 `f16.silu` 程序；数值上是对 f16 输入做 `x/(1+exp(-x))`，在
+  [-6,6] 上与 f16 参考最大误差 3.9e-3（板上 `test_vpu_large`）。
+
+### 9.5 打包器/表的新增规则
+
+- **无 rodata 桶**：`pack_capture` 允许 `rols` 为 0 或 1；无 rodata 时
+  layout 为 text + 模板 + cmd，image 不预留 rodata。
+- **cmd 长度**：旧映射保留（`0x10017→0xD0` 等）；新头（`0x10023/
+  0x10024→0x130`、`0x10025→0x140`）通过扫描下一条 cmd/模板起始字自动
+  求长度；`0x10027→0x150`、`0x1002c→0x170` 也在表内。
+- **模板大小**：仍用 epilogue `(0xc0000000, 0x8c000000)` 扫描；新尺寸
+  1440/1568/1696/1936/1952/2192/2464 等自动覆盖。
+- **LZ4 压缩**：旧压缩器对周期 1–3 的重复（全零、`0x3c003c00` 填充）只
+  会存 literal，导致 f16 rodata 几乎不压缩；新压缩器用 hash chain 找
+  distance≥4 的候选并允许 offset 1–3 的重叠 match（C 解码器逐字节拷贝
+  支持）。修好后同体积数据压缩率大幅提高：`vpu_progs.py` 从 P0 的
+  3,055,611B 降到 2,567,231B（反而少了 207 个程序），`vpu_data.c` 从
+  7,532,138B 降到 6,516,534B。
+- **稀疏/命名空间 op**：程序名可带点（`binary.add`、`f16.unary560.sqrt`、
+  `f16.silu`）；C 符号统一把 `.` 换成 `_`。只有公开 op（21 个小桶 op、
+  `f16.silu`/`silu`）生成静态 kernel 和 BSS 静态镜像；命名空间的大桶程序
+  不带静态实例（`.kernel=NULL`、`.static_img=NULL`），避免 BSS 膨胀。
+- **默认桶**：`vpu_prog_op_t` 增加 `default_idx`；所有公开静态 kernel 和
+  constructor 的静态镜像默认取 1024 桶（若存在），并修复了 `silu` 别名与
+  `s600_kernel_vpu_silu` 曾指向最大桶（49152）导致测试挂死的问题。
+- **别名**：`silu` → `swish`、`f16.swish` → `f16.silu`，共享同一数据流，
+  避免重复存储。
+
+### 9.6 体积与验证
+
+| 项 | 值 |
+|---|---:|
+| program op 名 / 程序数 | 44 / 375（小桶 175 + 大桶 200） |
+| `vpu_progs.py` 压缩载荷 | 1,701,065 B |
+| `kernels/vpu/vpu_progs.py` | 2,567,231 B（P0: 3,055,611 B） |
+| `src/vpu/vpu_data.c` | 6,516,534 B（P0: 7,532,138 B） |
+| 板上 `libs600ops.so` | 2,858,792 B（P0 约 2,244,696 B，+0.61MB） |
+| 单桶最大 `img_len` | 163,840 B（`gelu` n=8，等于 `S600_VPU_IMAGE_LEN`）；大桶最大 `f16.silu` n=49152 的 114,688 B |
+| 旧 168 个小桶程序 | 解压后的 image/blob/bufs/patches/params 与 P0 表 **168/168 逐字节相同** |
+
+- 逐桶字节 diff：`oracle_check_large.py --caps <caps>` → **375/375
+  byte-identical**（text 除 call 立即数外相同、cmd PC 归一化后相同、模板/
+  rodata/blob/bufs/patches 相同）。
+- 板上测试（一次锁窗口内打包跑完，单测试 6–7s）：`test_vpu_large` **217
+  cases / 0 failures**、`test_vpu_ops` PASS、`test_vpu_shapes` PASS、
+  `test_vpu_f32` PASS、`test_vpu_f16` PASS。详细数字见 `docs/vpu.md`
+  §3.3。

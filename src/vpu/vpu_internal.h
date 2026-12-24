@@ -90,6 +90,7 @@ typedef struct {
     uint32_t               img_total; /* decompressed stream length */
     const vpu_prog_t      *buckets;   /* sorted by n */
     uint8_t                nbuckets;
+    uint8_t                default_idx;/* index of the static/default bucket */
     uint8_t               *static_img;/* default bucket image (BSS) */
     const s600_kernel_t   *kernel;    /* static default kernel */
 } vpu_prog_op_t;

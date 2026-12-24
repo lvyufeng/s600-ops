@@ -318,6 +318,102 @@ static const char *kind_name(int k)
     }
 }
 
+/* Forward declarations for the packed-program path (defined below). */
+static const vpu_prog_op_t *prog_op_find(const char *name);
+static int op_make_n_ex(const char *name, int n,
+                        const float *params, int nparams,
+                        s600_kernel_t *out, uint8_t *img);
+
+/* All four slots must request the same op for a large-N packed program. */
+static const char *uniform4(const char *const a[4], const char *def)
+{
+    const char *nm = (a && a[0]) ? a[0] : def;
+    int k;
+    for (k = 1; k < 4; ++k) {
+        const char *x = (a && a[k]) ? a[k] : def;
+        if (strcmp(x, nm) != 0)
+            return NULL;
+    }
+    return nm;
+}
+
+/* Map a uniform legacy-family call to a packed program op name.  Large-N
+ * captures are op-independent in text/cmd/blob/patches; only the template
+ * differs, so each op has its own packed program. */
+static const char *big_prog_name(int kind, const char *const ops[4],
+                                 const char *const unys[4])
+{
+    const char *n, *bn, *un;
+    switch (kind) {
+    case VPU_KIND_BINARY:
+        n = uniform4(ops, "mul");
+        if (!n) return NULL;
+        if (!strcmp(n, "add")) return "binary.add";
+        if (!strcmp(n, "sub")) return "binary.sub";
+        if (!strcmp(n, "mul")) return "binary.mul";
+        if (!strcmp(n, "max")) return "binary.max";
+        if (!strcmp(n, "min")) return "binary.min";
+        return NULL;
+    case VPU_KIND_736:
+        bn = uniform4(ops, "mul");
+        un = uniform4(unys, "rec");
+        if (bn && un && !strcmp(bn, "mul") && !strcmp(un, "rec"))
+            return "736.div";
+        return NULL;
+    case VPU_KIND_UNARY560:
+        n = uniform4(ops, "exp");
+        if (!n) return NULL;
+        if (!strcmp(n, "exp")) return "unary560.exp";
+        if (!strcmp(n, "sin")) return "unary560.sin";
+        if (!strcmp(n, "cos")) return "unary560.cos";
+        if (!strcmp(n, "sqrt")) return "unary560.sqrt";
+        if (!strcmp(n, "rec")) return "unary560.rec";
+        return NULL;
+    case VPU_KIND_UNARY528:
+        n = uniform4(ops, "neg");
+        if (!n) return NULL;
+        if (!strcmp(n, "neg")) return "unary528.neg";
+        if (!strcmp(n, "relu")) return "unary528.relu";
+        return NULL;
+    case VPU_KIND_F16_BINARY:
+        n = uniform4(ops, "mul");
+        if (!n) return NULL;
+        if (!strcmp(n, "add")) return "f16.binary.add";
+        if (!strcmp(n, "sub")) return "f16.binary.sub";
+        if (!strcmp(n, "mul")) return "f16.binary.mul";
+        if (!strcmp(n, "max")) return "f16.binary.max";
+        if (!strcmp(n, "min")) return "f16.binary.min";
+        return NULL;
+    case VPU_KIND_F16_UNARY560:
+        n = uniform4(ops, "exp");
+        if (!n) return NULL;
+        if (!strcmp(n, "silu") || !strcmp(n, "swish")) return "f16.silu";
+        if (!strcmp(n, "exp")) return "f16.unary560.exp";
+        if (!strcmp(n, "sin")) return "f16.unary560.sin";
+        if (!strcmp(n, "cos")) return "f16.unary560.cos";
+        if (!strcmp(n, "sqrt")) return "f16.unary560.sqrt";
+        if (!strcmp(n, "rec")) return "f16.unary560.rec";
+        return NULL;
+    default:
+        return NULL;
+    }
+}
+
+/* Representative packed program per legacy kind, used for bucket/size
+ * queries where only (kind, n) is known, not the op. */
+static const char *big_prog_rep(int kind)
+{
+    switch (kind) {
+    case VPU_KIND_BINARY: return "binary.mul";
+    case VPU_KIND_736: return "736.div";
+    case VPU_KIND_UNARY560: return "unary560.exp";
+    case VPU_KIND_UNARY528: return "unary528.neg";
+    case VPU_KIND_F16_BINARY: return "f16.binary.mul";
+    case VPU_KIND_F16_UNARY560: return "f16.unary560.sqrt";
+    default: return NULL;
+    }
+}
+
 int s600_vpu_kernel_make_n(const char *kind, int n,
                            const char *const ops[4],
                            const char *const unys[4],
@@ -332,8 +428,19 @@ int s600_vpu_kernel_make_n(const char *kind, int n,
         fprintf(stderr, "s600vpu: bad kind/arguments\n");
         return -1;
     }
+    /* f16 silu has no legacy single-template family: always use the
+     * fused f16.silu packed program, even at small n. */
+    if (k == VPU_KIND_F16_UNARY560) {
+        const char *nm = uniform4(ops, "exp");
+        if (nm && (!strcmp(nm, "silu") || !strcmp(nm, "swish")) &&
+            prog_op_find("f16.silu"))
+            return op_make_n_ex("f16.silu", n, NULL, 0, out, img);
+    }
     si = s600__vpu_shape_index(k, n);
     if (si < 0) {
+        const char *pn = big_prog_name(k, ops, unys);
+        if (pn && prog_op_find(pn))
+            return op_make_n_ex(pn, n, NULL, 0, out, img);
         fprintf(stderr, "s600vpu: no shape for kind '%s' n=%d\n", kind, n);
         return -1;
     }
@@ -364,7 +471,10 @@ int s600_vpu_kernel_make(const char *kind,
     if (kind_from_name(kind) < 0 && out && img)
         return s600_vpu_op_make(kind, out, img);
     if (kind && !strcmp(kind, "f16.binary")) def = 2048;
-    else if (kind && !strcmp(kind, "f16.unary560")) def = 64;
+    else if (kind && !strcmp(kind, "f16.unary560")) {
+        const char *nm = uniform4(ops, "exp");
+        def = (nm && (!strcmp(nm, "silu") || !strcmp(nm, "swish"))) ? 1024 : 64;
+    }
     return s600_vpu_kernel_make_n(kind, def, ops, unys, out, img);
 }
 
@@ -377,8 +487,10 @@ int s600_vpu_bucket_n(const char *kind, int n)
     if (kind_cls(k, &mul) < 0)
         return -1;
     si = s600__vpu_shape_index(k, n);
-    if (si < 0)
-        return -1;
+    if (si < 0) {
+        const char *rep = big_prog_rep(k);
+        return rep ? s600__vpu_prog_bucket_n(rep, n) : -1;
+    }
     s = &s600__vpu_shapes[si];
     return (int)s->n * mul;
 }
@@ -389,8 +501,10 @@ size_t s600_vpu_buffer_size(const char *kind, int n)
     if (k < 0)
         return s600__vpu_prog_buffer_size(kind, n);
     si = s600__vpu_shape_index(k, n);
-    if (si < 0)
-        return 0;
+    if (si < 0) {
+        const char *rep = big_prog_rep(k);
+        return rep ? s600__vpu_prog_buffer_size(rep, n) : 0;
+    }
     return s600__vpu_shapes[si].buf_size;
 }
 
@@ -553,7 +667,7 @@ static int op_make_n_ex(const char *name, int n,
     out->blob = pr->blob;
     out->blob_len = pr->blob_len;
     out->image = img;
-    out->image_len = S600_VPU_IMAGE_LEN;
+    out->image_len = pr->img_len;
     out->bufs = pr->bufs;
     out->nbufs = pr->nbuf;
     out->patches = pr->patches;
@@ -607,7 +721,17 @@ VPU_OP_IMPL(round)
 VPU_OP_IMPL(tan)
 #undef VPU_OP_IMPL
 
-/* Fill the static default images (largest bucket) from the per-op streams. */
+int s600_vpu_f16_silu_make_n(int n, s600_kernel_t *out, uint8_t *img)
+{
+    return s600_vpu_op_make_n("f16.silu", n, out, img);
+}
+
+int s600_vpu_f16_silu_make(s600_kernel_t *out, uint8_t *img)
+{
+    return s600_vpu_op_make("f16.silu", out, img);
+}
+
+/* Fill each public op's static default image (default_idx bucket) from its stream. */
 void s600__vpu_init_progs(void)
 {
     uint32_t i;
@@ -618,7 +742,8 @@ void s600__vpu_init_progs(void)
         const vpu_prog_t *pr;
         if (!op->static_img || op->nbuckets == 0 || op->img_total == 0)
             continue;
-        pr = &op->buckets[op->nbuckets - 1];
+        pr = &op->buckets[op->default_idx < op->nbuckets
+                          ? op->default_idx : op->nbuckets - 1];
         if (pr->img_len > S600_VPU_IMAGE_LEN)
             continue;
         if (tmp_cap < op->img_total) {

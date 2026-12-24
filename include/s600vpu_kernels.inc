@@ -37,6 +37,7 @@ extern const s600_kernel_t s600_kernel_vpu_ceil;
 extern const s600_kernel_t s600_kernel_vpu_cosh;
 extern const s600_kernel_t s600_kernel_vpu_elu;
 extern const s600_kernel_t s600_kernel_vpu_erf;
+extern const s600_kernel_t s600_kernel_vpu_f16_silu;
 extern const s600_kernel_t s600_kernel_vpu_floor;
 extern const s600_kernel_t s600_kernel_vpu_gelu;
 extern const s600_kernel_t s600_kernel_vpu_leaky_relu;

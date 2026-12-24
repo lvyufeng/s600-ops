@@ -20,21 +20,31 @@
  *                                              exp2,sinpi,cospi}  64 f16,    2x256B
  *
  * Shape buckets (see s600_vpu_bucket_n()/s600_vpu_buffer_size()):
- *   binary/736      : n f32 elements, bins {8,16,32,64,128,256,512,1024}
- *   unary560/528    : n f32 elements, bins {8,16,32,64,128,256,512,1024}
- *   f16 binary      : n f16 elements, bins {16,32,64,128,256,512,1024,2048}
+ *   binary/736      : n f32 elements, small {8,16,32,64,128,256,512,1024},
+ *                     Qwen3 large {2048,3072,4096,6144,8192,12288,16384,
+ *                                  24576,32768,49152} (binary: all 5 ops;
+ *                     736: div only)
+ *   unary560/528    : n f32 elements, small {8..1024}; large {2048..49152}
+ *                     for exp/sin/cos/sqrt/rec (560) and neg (528)
+ *   f16 binary      : n f16 elements, small {16,32,64,128,256,512,1024,2048}
  *                     (same 3-buffer shape classes as f32 binary: N f32 slots
- *                      = 2N f16 elements)
- *   f16 unary       : n f16 elements, bins {8,16,32,64,128,256,512,1024}
- *   elementwise ops : n f32 elements, bins {8,16,32,64,128,256,512,1024}
+ *                      = 2N f16 elements); large {3072,8192,16384,32768,49152}
+ *   f16 unary       : n f16 elements, small {8,16,32,64,128,256,512,1024};
+ *                     large {2048,16384,49152} for exp/sin/cos/sqrt/rec
+ *   f16 silu        : n f16 elements, {16,32,64,128,256,512,1024,2048,3072,
+ *                     4096,6144,8192,12288,16384,24576,32768,49152}
+ *   elementwise ops : n f32 elements, small {8,16,32,64,128,256,512,1024};
+ *                     large {2048..49152} for rsqrt pow swish only
  *                     (log sigmoid rsqrt abs tanh pow mod swish/silu
  *                      leaky_relu elu gelu softplus erf sinh cosh sign
  *                      reciprocal ceil floor round tan; see below)
  * A request for n elements uses the smallest bucket >= n; elements
  * [0, n) are valid, the rest of the bucket is padding.  Buffers must be
  * at least s600_vpu_buffer_size(kind, n) bytes each (small shapes round up
- * to 256B).  N > 1024 (2048 for f16 binary) is not supported by any
- * reverse-engineered ACU shape class.
+ * to 256B).  Large buckets are fixed-op packed programs, so ops[4] must be
+ * uniform (same op in all 4 slots) for n above the old small-bucket limit;
+ * mixed slots still work in the old small buckets.  N > 49152 (or a sparse
+ * combination not captured) returns -1/0.
  */
 
 #ifndef S600VPU_H
@@ -70,9 +80,12 @@ extern "C" {
  *                  (result = a (bin) u(b); div is bins=mul, unys=rec)
  *   f16_binary   : "add" "max" "min" "mul" "sub"
  *   f16_unary    : "exp" "sin" "cos" "exp2" "sinpi" "cospi" "sqrt" "rec"
+ *                  ("silu"/"swish" always use the fused f16.silu program)
+ *   f16.silu     : "silu" (also callable via s600_vpu_f16_silu_make[_n])
  *
  * The default shape is 1024 f32 elements (2048 for f16.binary) except
- * f16.unary560 which defaults to 64 f16 elements.
+ * f16.unary560 which defaults to 64 f16 elements and f16.silu which
+ * defaults to 1024 f16 elements.
  */
 int s600_vpu_binary_make(const char *const ops[4],
                          s600_kernel_t *out, uint8_t *img);
@@ -176,6 +189,18 @@ S600_VPU_OP_DECL(tan)
 /* leaky_relu with a runtime negative slope (default 0.01). */
 int s600_vpu_leaky_relu_make_n_slope(float slope, int n,
                                      s600_kernel_t *out, uint8_t *img);
+
+/* ---- f16 silu (fused VPU program) ------------------------------------
+ *
+ * Qwen3's MLP activation: silu(x) = x / (1 + exp(-x)), f16 in / f16 out.
+ * `n` is the number of f16 elements; supported buckets are listed in
+ * docs/vpu.md (covers 3072, 16384 and 49152).  It is reachable through
+ * s600_vpu_f16_silu_make_n(), s600_vpu_op_make_n("f16.silu", ...) and
+ * s600_vpu_kernel_make_n("f16.unary560", ..., ops={"silu",...}) as well as
+ * the "f16.silu" / "f16.swish" program op names.
+ */
+int s600_vpu_f16_silu_make_n(int n, s600_kernel_t *out, uint8_t *img);
+int s600_vpu_f16_silu_make(s600_kernel_t *out, uint8_t *img);
 
 #ifdef __cplusplus
 }
