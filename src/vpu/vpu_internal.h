@@ -7,62 +7,64 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Image layout of every captured S600 VPU image:
- *   [0x000000 .. 0x0a0000)  data region (shared by all captures)
- *   [0x0a0000 .. 0x0b0000)  wrapper ELF: vpu_task_command + 560/528/672/736
- *                           template + constant tables
- * The tail beyond 0x0b0000 is unused (and in some captures uninitialized
- * device memory), and the image allocation may be shortened accordingly;
- * both were verified on the board with mk_run.
- */
-#define S600_VPU_IMG_LOW_LEN  0x0a0000u
-#define S600_VPU_IMG_HIGH_LEN 0x00010000u
-#define S600_VPU_IMG_LEN      (S600_VPU_IMG_LOW_LEN + S600_VPU_IMG_HIGH_LEN)
+/* Image layout emitted by kernels/vpu/gen_vpu_self.py (see
+ * docs/vpu_image_layout.md).  No hbdk/low-region capture data is used. */
+#define S600_VPU_IMG_TEXT_OFF   0x1000u
+#define S600_VPU_IMG_CMD_OFF    0x3000u
+#define S600_VPU_IMG_CMD_LEN    0x0100u
+#define S600_VPU_IMG_TPL_OFF    0x3100u
+#define S600_VPU_IMG_TPL_MAX    0x0400u
+#define S600_VPU_IMG_RODATA_OFF 0x4000u
+#define S600_VPU_IMG_RODATA_MAX 0x8000u
+#define S600_VPU_IMG_LEN        S600_VPU_IMAGE_LEN
 
-/* image base indices */
+/* kernel kinds (must match gen_vpu_self.py KIND_ID) */
 enum {
-    S600_VPU_IMG_MUL = 0,
-    S600_VPU_IMG_EXP = 1,
-    S600_VPU_IMG_NEG = 2,
-    S600_VPU_IMG_DIV = 3,
-    S600_VPU_IMG_F16 = 4,
-    S600_VPU_NIMG
+    VPU_KIND_BINARY = 0,
+    VPU_KIND_UNARY560 = 1,
+    VPU_KIND_UNARY528 = 2,
+    VPU_KIND_736 = 3,
+    VPU_KIND_F16_BINARY = 4,
+    VPU_KIND_F16_UNARY560 = 5
 };
 
-/* kernel families (blob + buffer table + patch table) */
+/* shape classes */
 enum {
-    S600_VPU_FAM_BINARY672 = 0,
-    S600_VPU_FAM_UNARY560 = 1,
-    S600_VPU_FAM_UNARY528 = 2,
-    S600_VPU_FAM_MISC736 = 3,
-    S600_VPU_FAM_F16_UNARY560 = 4,
-    S600_VPU_NFAM
+    VPU_CLS_BIN = 0,    /* 3 buffers, n f32 slots (binary/736/f16.binary) */
+    VPU_CLS_UN = 1,     /* 2 buffers, n f32 elements (560/528 unary) */
+    VPU_CLS_F16UN = 2   /* 2 buffers, n f16 elements (f16 unary 560) */
 };
-
-typedef struct {
-    const char    *name;
-    const uint8_t *data;      /* LZ4 block */
-    uint32_t       comp_len;
-    uint32_t       raw_len;
-} vpu_img_chunk_t;
 
 typedef struct {
     const char           *name;
-    int                   img_base;   /* S600_VPU_IMG_* */
-    const uint8_t        *blob;
+    uint8_t               cls;       /* VPU_CLS_* */
+    uint16_t              n;         /* shape elements (f32 slots / f32 / f16) */
+    uint8_t               nbuf;
+    uint16_t              buf_size;  /* bytes per buffer */
+    const uint8_t        *text;      /* ACU scheduler text */
+    uint32_t              text_len;
+    const uint8_t        *cmd;       /* VPU task_command (256 B) */
+    const uint8_t        *blob;      /* task blob */
     uint32_t              blob_len;
     const s600_buf_desc_t *bufs;
-    uint32_t              nbufs;
     const s600_patch_t   *patches;
     uint32_t              npatches;
-} vpu_family_t;
+    uint32_t              ro_words;      /* ACU rodata length in 32-bit words */
+    uint32_t              ro_fill;       /* fill word */
+    uint8_t               ro_zero_groups;/* 4-word groups zeroed at the tail */
+} vpu_shape_t;
 
-extern const vpu_img_chunk_t s600__vpu_low;
-extern const vpu_img_chunk_t s600__vpu_high[S600_VPU_NIMG];
-extern const vpu_family_t    s600__vpu_families[S600_VPU_NFAM];
+extern const vpu_shape_t s600__vpu_shapes[];
+extern const uint32_t    s600__vpu_nshapes;
 
-/* raw LZ4 block decoder (no frame header); returns 0 on success. */
-int s600__vpu_lz4_decompress(const uint8_t *src, size_t src_len,
-                             uint8_t *dst, size_t dst_len);
+/* reverse-engineered base templates */
+extern const uint8_t s600__vpu_tpl_672[672];
+extern const uint8_t s600__vpu_tpl_560[560];
+extern const uint8_t s600__vpu_tpl_528[528];
+extern const uint8_t s600__vpu_tpl_736[736];
+extern const uint8_t s600__vpu_tpl_f16_560[560];
+
+/* selected shape index for kind/n, or -1 (n in the kind's element unit) */
+int s600__vpu_shape_index(int kind, int n);
 
 #endif /* S600_VPU_INTERNAL_H */

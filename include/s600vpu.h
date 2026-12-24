@@ -1,3 +1,38 @@
+/*
+ * S600 VPU static kernels (aarch64-native, no hbdk/hbm runtime).
+ *
+ * Every exported kernel is a `const s600_kernel_t` ready to be passed to
+ * s600_run()/s600_bench().  Images and blobs are built from our own
+ * reverse-engineered tables (kernels/vpu/gen_vpu_self.py + vpu_tables.py);
+ * no hbdk/capture data is embedded in the library.
+ *
+ * The macro `S600_VPU_IMAGE_LEN` is the writable image size required by the
+ * parameterised builders below (our compact layout, see docs/vpu.md).
+ *
+ * Kernel families (default shape of the exported static kernels):
+ *   f32 binary (672B) : s600_kernel_vpu_{add,max,min,mul,sub}     1x1024 f32, 3x4096B
+ *   f32 unary  (560B) : s600_kernel_vpu_{exp,sin,cos,sqrt,rec,
+ *                                        exp2,sinpi,cospi}        1x1024 f32, 2x4096B
+ *   f32 unary  (528B) : s600_kernel_vpu_{id,relu,min0,zero,neg}   1x1024 f32, 2x4096B
+ *   f32 binary+unary  : s600_kernel_vpu_div  (a / b)              1x1024 f32, 3x4096B
+ *   f16x2 binary (672): s600_kernel_vpu_f16_{add,max,min,mul,sub} 2048 f16,  3x4096B
+ *   f16x2 unary  (560): s600_kernel_vpu_f16_{exp,sin,cos,sqrt,rec,
+ *                                              exp2,sinpi,cospi}  64 f16,    2x256B
+ *
+ * Shape buckets (see s600_vpu_bucket_n()/s600_vpu_buffer_size()):
+ *   binary/736      : n f32 elements, bins {8,16,32,64,128,256,512,1024}
+ *   unary560/528    : n f32 elements, bins {8,16,32,64,128,256,512,1024}
+ *   f16 binary      : n f16 elements, bins {16,32,64,128,256,512,1024,2048}
+ *                     (same 3-buffer shape classes as f32 binary: N f32 slots
+ *                      = 2N f16 elements)
+ *   f16 unary       : n f16 elements, bins {8,16,32,64,128,256,512,1024}
+ * A request for n elements uses the smallest bucket >= n; elements
+ * [0, n) are valid, the rest of the bucket is padding.  Buffers must be
+ * at least s600_vpu_buffer_size(kind, n) bytes each (small shapes round up
+ * to 256B).  N > 1024 (2048 for f16 binary) is not supported by any
+ * reverse-engineered ACU shape class.
+ */
+
 #ifndef S600VPU_H
 #define S600VPU_H
 
@@ -7,43 +42,20 @@
 extern "C" {
 #endif
 
-/*
- * S600 VPU static kernels (aarch64-native, no hbdk/hbm runtime).
- *
- * Every exported kernel is a `const s600_kernel_t` ready to be passed to
- * s600_run()/s600_bench(); its blob, image and patch table live in the
- * library (built once when the library is loaded).  All kernels are
- * 1xN=1024-element f32 templates (4KB buffers, 64-element chunks distributed
- * round-robin over slots 2,4,6,8), except the f16 ones:
- *
- *   f32 binary (672B) : s600_kernel_vpu_{add,max,min,mul,sub}   1x1024 f32
- *   f32 unary  (560B) : s600_kernel_vpu_{exp,sin,cos,sqrt,rec,
- *                                      exp2,sinpi,cospi}        1x1024 f32
- *   f32 unary  (528B) : s600_kernel_vpu_{id,relu,min0,zero,neg} 1x1024 f32
- *   f32 binary+unary  : s600_kernel_vpu_div                     a / b, 1x1024 f32
- *   f16x2 binary (672): s600_kernel_vpu_f16_{add,max,min,mul,sub} 2048 f16 (4KB)
- *   f16x2 unary  (560): s600_kernel_vpu_f16_{exp,sin,cos,sqrt,rec,
- *                                           exp2,sinpi,cospi}  64 f16 (128B used)
- *
- * Buffer sizes (must match the capture specs):
- *   binary/unary/div f32 : 3 or 2 x 4096 B (inputs then output)
- *   f16 binary           : 2 inputs + 1 output x 4096 B = 2048 f16 each
- *   f16 unary            : 1 input + 1 output x 256 B (first 128 B = 64 f16)
- */
+/* Writable image size (bytes) needed by the parameterised builders.
+ * Layout: text@0x1000 (<=0x1600), cmd@0x3000, template@0x3100, rodata@0x4000
+ * (<=0x8000); total 0xC000. */
+#define S600_VPU_IMAGE_LEN 0xC000u
 
-/* Image size (bytes) needed for the parameterised builders below.
- * Layout: 0xa0000 shared data region + 0x10000 wrapper ELF/templates. */
-#define S600_VPU_IMAGE_LEN 0xb0000u
-
-/* ---- exported static kernels ---------------------------------------- */
+/* ---- exported static kernels (default shape) ------------------------ */
 #include "s600vpu_kernels.inc"
 
-/* ---- parameterised builders -----------------------------------------
+/* ---- parameterised builders (default shape) -------------------------
  *
  * The 4 entries of ops[] correspond to VPU slots 2,4,6,8 (chunk index
- * mod 4).  NULL keeps the base template op of that slot.  `img` must
- * point to S600_VPU_IMAGE_LEN writable bytes that outlive `out`.
- * On success `out` is filled with a kernel whose `image` points at `img`.
+ * mod 4).  NULL keeps the base op of that slot.  `img` must point to
+ * S600_VPU_IMAGE_LEN writable bytes that outlive `out`.  On success `out`
+ * is filled with a kernel whose `image` points at `img`.
  *
  *   binary       : "add" "max" "min" "mul" "sub"
  *   unary560     : "exp" "sin" "cos" "sqrt" "rec" "exp2" "sinpi" "cospi"
@@ -53,6 +65,9 @@ extern "C" {
  *                  (result = a (bin) u(b); div is bins=mul, unys=rec)
  *   f16_binary   : "add" "max" "min" "mul" "sub"
  *   f16_unary    : "exp" "sin" "cos" "exp2" "sinpi" "cospi" "sqrt" "rec"
+ *
+ * The default shape is 1024 f32 elements (2048 for f16.binary) except
+ * f16.unary560 which defaults to 64 f16 elements.
  */
 int s600_vpu_binary_make(const char *const ops[4],
                          s600_kernel_t *out, uint8_t *img);
@@ -67,6 +82,26 @@ int s600_vpu_f16_binary_make(const char *const ops[4],
 int s600_vpu_f16_unary_make(const char *const ops[4],
                             s600_kernel_t *out, uint8_t *img);
 
+/* ---- shape-aware builders -------------------------------------------
+ *
+ * n is the element count in the kind's own unit:
+ *   binary / unary560 / unary528 / 736 : f32 elements
+ *   f16.binary / f16.unary560          : f16 elements
+ * The smallest shape bucket >= n is selected; see s600_vpu_bucket_n().
+ */
+int s600_vpu_binary_make_n(const char *const ops[4], int n,
+                           s600_kernel_t *out, uint8_t *img);
+int s600_vpu_unary560_make_n(const char *const ops[4], int n,
+                             s600_kernel_t *out, uint8_t *img);
+int s600_vpu_unary528_make_n(const char *const ops[4], int n,
+                             s600_kernel_t *out, uint8_t *img);
+int s600_vpu_736_make_n(const char *const bins[4], const char *const unys[4],
+                        int n, s600_kernel_t *out, uint8_t *img);
+int s600_vpu_f16_binary_make_n(const char *const ops[4], int n,
+                               s600_kernel_t *out, uint8_t *img);
+int s600_vpu_f16_unary_make_n(const char *const ops[4], int n,
+                              s600_kernel_t *out, uint8_t *img);
+
 /* Generic form.  kind is one of:
  * "binary" | "unary560" | "unary528" | "736" | "f16.binary" | "f16.unary560".
  * Returns 0 on success, -1 on unknown kind/op or bad arguments. */
@@ -74,6 +109,18 @@ int s600_vpu_kernel_make(const char *kind,
                          const char *const ops[4],
                          const char *const unys[4],
                          s600_kernel_t *out, uint8_t *img);
+int s600_vpu_kernel_make_n(const char *kind, int n,
+                           const char *const ops[4],
+                           const char *const unys[4],
+                           s600_kernel_t *out, uint8_t *img);
+
+/* Shape-bucket helpers.
+ * s600_vpu_bucket_n(kind, n) returns the selected bucket's element count
+ * (in the kind's own unit) or -1 if unsupported.
+ * s600_vpu_buffer_size(kind, n) returns the per-buffer byte size of the
+ * selected bucket (>= 256), or 0 if unsupported. */
+int s600_vpu_bucket_n(const char *kind, int n);
+size_t s600_vpu_buffer_size(const char *kind, int n);
 
 #ifdef __cplusplus
 }

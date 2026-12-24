@@ -1,38 +1,45 @@
 #!/usr/bin/env python3
 """gen_vpu_self.py -- self-developed VPU kernel generator (no hbdk artifacts).
 
-Pipeline (all bytes produced by this script, no capture files read):
+Everything in the image and the task blob is emitted from our own
+reverse-engineered instruction/schema tables (vpu_tables.py):
 
-    op (add/mul/...) + shape (1x1024 f32)
-        -> 8-byte VPU instruction stream (672B template, from our decoded
-           instruction table in vpu_tables.py; slot ALU op nibble patched)
-        -> vpu_task_command register-init table (32 (reg,value) pairs)
-        -> image in OUR layout:
-              0x0000 .. 0x0fff  (unused / zero)
-              0x1000 .. 0x259f  ACU scheduler program (shape-class fixed
-                                instruction table, op-independent)
-              0x3000 .. 0x30ff  VPU task_command (ours, PC relocated)
-              0x3100 .. 0x339f  VPU template (ours, 672B)
-              0x4000 .. 0x6fff  ACU rodata (0x3000 bytes of 1.0f)
-        -> blob (header + section A memspace descriptors built by our own
-           flatbuffer writer; section B emitted from the reverse-engineered
-           fixed wire layout table in vpu_tables.py; 24-byte footer) + patch
-           table -> spec.txt in the derive_spec format (core/addr/dev/host/
-           imgdev/imghost/imgaddr), usable by mk_run and the s600ops runtime.
+    family (binary672 / unary560 / unary528 / 736 / f16.binary / f16.unary560)
+    + shape (element count -> shape class; ordered chunks -> slots 2/4/6/8)
+        -> VPU template (op selector words patched per slot)
+        -> vpu_task_command register-init script (PC relocated)
+        -> ACU scheduler instruction stream (per shape class, op-independent)
+        -> image in OUR layout (below)
+        -> task blob (our flatbuffer writer + fixed section-B layout table)
+        -> patch table / spec.txt (core, addr/dev/host, imgaddr/imgdev/imghost)
 
-Note: the blob total length must be 8-byte aligned (the footer u64 total lives
-at total-0x10; misalignment makes the firmware read zeros / hang), and
-TableInfo2.f4 must equal the TaskDetail content length (root .. footer magic).
+Image layout (all families; much smaller than the 0xb0000 hbdk capture):
+
+    0x1000 .. 0x2fff   ACU scheduler text  (per shape class, <= 0x1600 B)
+    0x3000 .. 0x30ff   VPU task_command    (32 x (reg,value), PC relocated)
+    0x3100 .. 0x34ff   VPU template        (560/528/672/736 B, op-patched)
+    0x4000 .. 0xbfff   ACU rodata          (fill words, length from shape)
+    total image length 0xC000 bytes
+
+Shape classes come from reverse-engineered ACU programs:
+    binN   : 3 buffers, N f32 elements (also used by 736 and f16.binary;
+             f16.binary processes 2N f16 elements in the same byte buffers)
+    unN    : 2 buffers, N f32 elements (560 / 528 unary)
+    f16unN : 2 buffers, N f16 elements (f16 unary 560)
+The ACU scheduler is shape-class fixed and op-independent; it is embedded as
+a reverse-engineered 8-byte-instruction table per shape (vpu_tables.SHAPES).
+All shapes are padded bucketed: a request for n elements uses the smallest
+shape of its class with shape.n >= n.
+
+Blob note: total length must be 8-byte aligned (footer u64 at total-0x10),
+and TableInfo2.f4 must equal the TaskDetail content length.
 
 Usage:
-    python3 kernels/vpu/gen_vpu_self.py --op mul --out /tmp/vpu_self
-    python3 kernels/vpu/gen_vpu_self.py --op add --out /tmp/vpu_self_add
-
-ACU scheduler note: the ACU .text is a fixed scheduler program for this shape
-class (1x1024 f32 binary, 3 buffers), reverse-engineered as an 8-byte
-instruction table in vpu_tables.py.  It is op-independent (mul and div
-captures have byte-identical ACU text).  Everything else in the image and
-the whole blob are emitted from scratch here.
+    python3 kernels/vpu/gen_vpu_self.py --kind binary --op mul --out /tmp/vpu_self
+    python3 kernels/vpu/gen_vpu_self.py --kind binary --op add --n 128 --out /tmp/vpu_a128
+    python3 kernels/vpu/gen_vpu_self.py --kind unary560 --op exp --n 64 --out /tmp/vpu_e64
+    python3 kernels/vpu/gen_vpu_self.py --emit-c        # regenerate src/vpu data
+    python3 kernels/vpu/oracle_check.py                 # byte-diff vs captures
 """
 import argparse
 import os
@@ -41,92 +48,229 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from vpu_tables import (ACU_BIN1024, CMD_BIN1024, TPL_672,  # noqa: E402
-                        DETAIL_B, DETAIL_B_GPR)
+from vpu_tables import (  # noqa: E402
+    SHAPES, TPL_672, TPL_560, TPL_528, TPL_736, TPL_F16_560,
+    TPL_560_SEL, TPL_528_OP, TPL_736_PAIR, TPL_736_BIN,
+    BIN_OPS, U560_OPS, U528_OPS, U736_BIN, U736_U, F16U_OPS,
+    DETAIL_B, DETAIL_B_GPR)
 
 # ------------------------------------------------------------------ layout
-IMG_ACU_TEXT_OFF = 0x1000
-IMG_ACU_TEXT_LEN = 0x15A0
-IMG_CMD_OFF = 0x3000
-IMG_CMD_LEN = 0x100
-IMG_TPL_OFF = 0x3100
-IMG_TPL_LEN = 0x2A0
-IMG_RODATA_OFF = 0x4000
-IMG_RODATA_LEN = 0x3000
-IMG_LEN = 0x7000
+TEXT_OFF = 0x1000
+CMD_OFF = 0x3000
+CMD_LEN = 0x100
+TPL_OFF = 0x3100
+TPL_MAX = 0x400
+RODATA_OFF = 0x4000
+RODATA_MAX = 0x8000
+IMG_LEN = 0xC000
 
+# aliases kept for the blob/spec builder defaults (same values)
+IMG_ACU_TEXT_OFF = TEXT_OFF
+IMG_ACU_TEXT_LEN = 0x15A0
+IMG_CMD_OFF = CMD_OFF
+IMG_CMD_LEN = CMD_LEN
+IMG_TPL_OFF = TPL_OFF
+IMG_TPL_LEN = TPL_MAX
+IMG_RODATA_OFF = RODATA_OFF
+IMG_RODATA_LEN = 0x3000
+IMG_LEN = IMG_LEN
 N_ELEM = 1024
 BUF_SIZE = 4096
 NBUF = 3
 
-# 672B template slot indices (function nibble lives in op[8:12]) and the
-# binary op table.
 ALU_SLOTS = (55, 58, 60, 62)
-BIN_OPS = {"add": 0x0, "max": 0x4, "min": 0x6, "mul": 0x8, "sub": 0xC}
 
 # patch kinds (must match include/s600ops.h)
 PATCH_CORE, PATCH_ADDR, PATCH_DEV, PATCH_HOST = 0, 1, 2, 3
 PATCH_IMGDEV, PATCH_IMGHOST, PATCH_IMGADDR = 4, 5, 6
 
+# kernel kinds -> (shape class, multiplier for user element count)
+KINDS = {
+    "binary":        ("bin", 1),
+    "unary560":      ("un", 1),
+    "unary528":      ("un", 1),
+    "736":           ("bin", 1),
+    "f16.binary":    ("bin", 2),   # 1 bin shape element = 1 f32 slot = 2 f16
+    "f16.unary560":  ("f16un", 1),
+}
+# default n for the legacy *_make()/static kernels (in the kind's element unit)
+DEFAULT_N = {
+    "binary": 1024, "unary560": 1024, "unary528": 1024, "736": 1024,
+    "f16.binary": 2048, "f16.unary560": 64,
+}
+
+
+def _wr32(b, off, v):
+    struct.pack_into("<I", b, off, v)
+
+
+def _rd32(b, off):
+    return struct.unpack_from("<I", b, off)[0]
+
+
+def shape_for(kind, n):
+    """Return the shape key (smallest bucket >= n) for kind."""
+    cls, mul = KINDS[kind]
+    need = (n + mul - 1) // mul
+    cands = [(s["n"], key) for key, s in SHAPES.items()
+             if s["cls"] == cls and s["n"] >= need]
+    if not cands:
+        raise ValueError("no %s shape for n=%d (max %d)" % (
+            kind, n, max([s["n"] for s in SHAPES.values() if s["cls"] == cls] or [0]) * mul))
+    return min(cands)[1]
+
+
+def shape_bucket_n(kind, n):
+    """Element count (in the kind's own unit) of the selected bucket."""
+    key = shape_for(kind, n)
+    return SHAPES[key]["n"] * KINDS[kind][1]
+
+
+def shape_buffer_size(kind, n):
+    return SHAPES[shape_for(kind, n)]["buf_size"]
+
 
 # ------------------------------------------------------- VPU instruction stream
+def _tpl_bytes(base, size):
+    b = bytearray(base)
+    assert len(b) == size, (len(b), size)
+    return b
+
+
+def build_template_for(kind, ops=None, unys=None):
+    """Emit the VPU template for kind with per-slot ops[4]/unys[4]."""
+    ops = list(ops) if ops else [None] * 4
+    unys = list(unys) if unys else [None] * 4
+    ops = (ops + [None] * 4)[:4]
+    unys = (unys + [None] * 4)[:4]
+
+    if kind in ("binary", "f16.binary"):
+        f16 = kind == "f16.binary"
+        out = bytearray()
+        for i, (imm, opw) in enumerate(TPL_672):
+            if i in ALU_SLOTS:
+                nm = ops[ALU_SLOTS.index(i)] or "mul"
+                if nm not in BIN_OPS:
+                    raise ValueError("unsupported binary op %r" % nm)
+                if f16:
+                    imm |= 0x20000000  # half2 datatype bit
+                opw = (opw & ~0xF00) | (BIN_OPS[nm] << 8)
+            out += struct.pack("<II", imm, opw)
+        assert len(out) == 672
+        return bytes(out)
+
+    if kind == "unary560":
+        t = bytearray(_tpl_bytes(TPL_560, 560))
+        for k in range(4):
+            nm = ops[k] or "exp"
+            if nm not in U560_OPS:
+                raise ValueError("unsupported 560 unary op %r" % nm)
+            w = U560_OPS[nm]
+            _wr32(t, TPL_560_SEL[2 * k], w[2 * k])
+            _wr32(t, TPL_560_SEL[2 * k + 1], w[2 * k + 1])
+        return bytes(t)
+
+    if kind == "unary528":
+        t = _tpl_bytes(TPL_528, 528)
+        for k in range(4):
+            nm = ops[k] or "neg"
+            if nm not in U528_OPS:
+                raise ValueError("unsupported 528 unary op %r" % nm)
+            off = TPL_528_OP[k]
+            _wr32(t, off, (_rd32(t, off) & ~0xF00) | (U528_OPS[nm] << 8))
+        return bytes(t)
+
+    if kind == "736":
+        t = _tpl_bytes(TPL_736, 736)
+        for k in range(4):
+            bn = ops[k] or "mul"
+            un = unys[k] or "rec"
+            if bn not in U736_BIN:
+                raise ValueError("unsupported 736 binary op %r" % bn)
+            if un not in U736_U:
+                raise ValueError("unsupported 736 unary op %r" % un)
+            off = TPL_736_PAIR[k] + 4
+            _wr32(t, off, (_rd32(t, off) & ~0x0F000000) | (U736_U[un] << 24))
+            off = TPL_736_BIN[k]
+            _wr32(t, off, (_rd32(t, off) & ~0xF00) | (U736_BIN[bn] << 8))
+        return bytes(t)
+
+    if kind == "f16.unary560":
+        t = _tpl_bytes(TPL_F16_560, 560)
+        for k in range(4):
+            nm = ops[k] or "exp"
+            if nm not in F16U_OPS:
+                raise ValueError("unsupported f16 unary op %r" % nm)
+            param, op_b1, op_b3 = F16U_OPS[nm]
+            oi = TPL_560_SEL[2 * k]
+            wi = _rd32(t, oi)
+            _wr32(t, oi, (wi & 0xFFFF00FF) | (param << 8))
+            oo = TPL_560_SEL[2 * k + 1]
+            wo = _rd32(t, oo)
+            _wr32(t, oo, (wo & 0x00FF00FF) | (op_b1 << 8) | (op_b3 << 24))
+        return bytes(t)
+
+    raise ValueError("unknown kind %r" % kind)
+
+
+# backwards-compatible helper (f32 binary template)
 def build_template(op):
-    """Emit the 672-byte (84 instruction, 8B each) f32 binary template."""
-    if op not in BIN_OPS:
-        raise ValueError("unsupported op %r" % op)
-    nib = BIN_OPS[op]
-    out = bytearray()
-    for i, (imm, opw) in enumerate(TPL_672):
-        if i in ALU_SLOTS:
-            # function nibble = op[8:12]; keep type/fields of the base word
-            opw = (opw & ~0xF00) | (nib << 8)
-        out += struct.pack("<II", imm, opw)
-    assert len(out) == IMG_TPL_LEN
+    return build_template_for("binary", [op] * 4, None)
+
+
+def build_cmd(shape_cmd, tpl_off=TPL_OFF):
+    """Relocate the two VPU-PC registers in a shape's cmd table."""
+    out = bytearray(shape_cmd)
+    assert len(out) == CMD_LEN
+    for i in range(CMD_LEN // 8):
+        reg = _rd32(out, 8 * i)
+        if reg == 0xF0003048:
+            _wr32(out, 8 * i + 4, 0x10000000 | (tpl_off >> 4))
+        elif reg == 0xF000401C:
+            _wr32(out, 8 * i + 4, 0x01000000 | (tpl_off >> 8))
     return bytes(out)
 
 
-def build_cmd(tpl_off=IMG_TPL_OFF):
-    """Emit the 256-byte vpu_task_command register-init script."""
-    out = bytearray()
-    for i, (reg, val) in enumerate(CMD_BIN1024):
-        if reg == 0xF0003048:      # VPU PC: 0x10000000 | (template_off >> 4)
-            val = 0x10000000 | (tpl_off >> 4)
-        elif reg == 0xF000401C:    # same address, alternate encoding
-            val = 0x01000000 | (tpl_off >> 8)
-        out += struct.pack("<II", reg, val)
-    assert len(out) == IMG_CMD_LEN
-    return bytes(out)
-
-
-def build_acu_text(cmd_off=IMG_CMD_OFF):
-    """Emit the ACU scheduler instruction stream (shape-class fixed table).
-
-    The only image-relative immediate in the ACU program is the VPU cmd PC
-    passed at the VPU call; it is relocated to our cmd offset.
-    """
-    call_imm_idx = None
-    out = bytearray()
-    for i, (imm, opw) in enumerate(ACU_BIN1024):
+def build_acu_text(shape_text, cmd_off=CMD_OFF):
+    """Relocate the VPU task_command address immediate in the ACU program."""
+    out = bytearray(shape_text)
+    found = 0
+    for i in range(len(out) // 8):
+        opw = _rd32(out, 8 * i + 4)
+        imm = _rd32(out, 8 * i)
         if opw == 0xF8C10001 and (imm & 0xF0000000) == 0x10000000:
-            call_imm_idx = i
-            imm = 0x10000000 | (cmd_off >> 4)
-        out += struct.pack("<II", imm, opw)
-    assert call_imm_idx is not None
-    assert len(out) == IMG_ACU_TEXT_LEN
+            _wr32(out, 8 * i, 0x10000000 | (cmd_off >> 4))
+            found += 1
+    assert found == 1, "expected 1 VPU call immediate, got %d" % found
     return bytes(out)
 
 
-def build_rodata():
-    """ACU rodata for the binary shape class: 0x3000 bytes of float 1.0f."""
-    return struct.pack("<%dI" % (IMG_RODATA_LEN // 4), *([0x3F800000] * (IMG_RODATA_LEN // 4)))
+def build_rodata(shape):
+    n = shape["ro_words"]
+    fill = shape["ro_fill"]
+    words = [fill] * n
+    for k in range(shape.get("ro_zero_groups", 0)):
+        p = n - 32 * k - 4
+        assert p >= 0
+        for j in range(4):
+            words[p + j] = 0
+    return struct.pack("<%dI" % n, *words)
 
 
-def build_image(op):
+def build_image(kind, shape_key, ops=None, unys=None):
+    sh = SHAPES[shape_key]
+    text = build_acu_text(sh["text"], CMD_OFF)
+    cmd = build_cmd(sh["cmd"], TPL_OFF)
+    tpl = build_template_for(kind, ops, unys)
+    ro = build_rodata(sh)
+    assert len(text) <= CMD_OFF - TEXT_OFF
+    assert len(tpl) <= TPL_MAX
+    assert len(ro) <= RODATA_MAX
     img = bytearray(IMG_LEN)
-    img[IMG_ACU_TEXT_OFF:IMG_ACU_TEXT_OFF + IMG_ACU_TEXT_LEN] = build_acu_text(IMG_CMD_OFF)
-    img[IMG_CMD_OFF:IMG_CMD_OFF + IMG_CMD_LEN] = build_cmd(IMG_TPL_OFF)
-    img[IMG_TPL_OFF:IMG_TPL_OFF + IMG_TPL_LEN] = build_template(op)
-    img[IMG_RODATA_OFF:IMG_RODATA_OFF + IMG_RODATA_LEN] = build_rodata()
+    img[TEXT_OFF:TEXT_OFF + len(text)] = text
+    img[CMD_OFF:CMD_OFF + len(cmd)] = cmd
+    img[TPL_OFF:TPL_OFF + len(tpl)] = tpl
+    img[RODATA_OFF:RODATA_OFF + len(ro)] = ro
     return bytes(img)
 
 
@@ -251,8 +395,8 @@ GPR_REGS = {3: [6, 5, 4, 2, 3], 2: [5, 4, 2, 3]}
 HEADER_PREFIX = struct.pack("<II", 0x80, 0)  # word0 kept 0x80 (section A ptr)
 
 
-def build_blob(nbuf=NBUF, buf_size=BUF_SIZE, text_delta=IMG_ACU_TEXT_OFF,
-               rodata_delta=IMG_RODATA_OFF, text_size=IMG_ACU_TEXT_LEN,
+def build_blob(nbuf=NBUF, buf_size=BUF_SIZE, text_delta=TEXT_OFF,
+               rodata_delta=RODATA_OFF, text_size=IMG_ACU_TEXT_LEN,
                rodata_size=IMG_RODATA_LEN, node_name="vpu_kernel"):
     """Emit the whole task blob + patch list from scratch.
 
@@ -436,27 +580,338 @@ def build_spec(patches, img_len=IMG_LEN, n_elem=N_ELEM, nbuf=NBUF,
     return "\n".join(lines) + "\n"
 
 
+
+
+# ------------------------------------------------------------- C emission
+def _static_kernels():
+    """Exported static kernels: (symbol suffix, kind, ops[4], unys[4])."""
+    out = []
+    for op in ("add", "max", "min", "mul", "sub"):
+        out.append((op, "binary", [op] * 4, [None] * 4))
+    for op in ("exp", "sin", "cos", "sqrt", "rec", "exp2", "sinpi", "cospi"):
+        out.append((op, "unary560", [op] * 4, [None] * 4))
+    for op in ("id", "relu", "min0", "zero", "neg"):
+        out.append((op, "unary528", [op] * 4, [None] * 4))
+    out.append(("div", "736", ["mul"] * 4, ["rec"] * 4))
+    for op in ("add", "max", "min", "mul", "sub"):
+        out.append(("f16_" + op, "f16.binary", [op] * 4, [None] * 4))
+    for op in ("exp", "sin", "cos", "exp2", "sinpi", "cospi", "sqrt", "rec"):
+        out.append(("f16_" + op, "f16.unary560", [op] * 4, [None] * 4))
+    return out
+
+
+KIND_ID = {"binary": 0, "unary560": 1, "unary528": 2, "736": 3,
+           "f16.binary": 4, "f16.unary560": 5}
+CLS_ID = {"bin": 0, "un": 1, "f16un": 2}
+
+
+def _c_bytes(name, data, per_line=16, static=True):
+    lines = []
+    qual = "static " if static else ""
+    if len(data) == 0:
+        lines.append("%sconst uint8_t %s[1] = { 0 };" % (qual, name))
+        return lines
+    lines.append("%sconst uint8_t %s[%d] = {" % (qual, name, len(data)))
+    for i in range(0, len(data), per_line):
+        chunk = data[i:i + per_line]
+        lines.append("    " + ", ".join("0x%02x" % b for b in chunk) + ",")
+    lines.append("};")
+    return lines
+
+
+def _shape_sort_key(item):
+    key, s = item
+    return (CLS_ID[s["cls"]], s["n"], key)
+
+
+_kind_cid = {k: k.replace(".", "_") for k in
+             ("binary", "unary560", "unary528", "736", "f16.binary", "f16.unary560")}
+
+
+def _shape_blob(key):
+    s = SHAPES[key]
+    blob, patches = build_blob(
+        nbuf=s["nbuf"], buf_size=s["buf_size"],
+        text_delta=TEXT_OFF, rodata_delta=RODATA_OFF,
+        text_size=len(s["text"]), rodata_size=s["ro_words"] * 4)
+    return blob, patches
+
+
+def emit_c(root=None):
+    root = root or os.path.dirname(os.path.dirname(HERE))
+    vpudir = os.path.join(root, "src", "vpu")
+    incdir = os.path.join(root, "include")
+    os.makedirs(vpudir, exist_ok=True)
+    shapes = sorted(SHAPES.items(), key=_shape_sort_key)
+    shape_index = {k: i for i, (k, _) in enumerate(shapes)}
+    kernels = _static_kernels()
+
+    # blobs + patches (sorted for determinism)
+    blobs = {}
+    patch_tables = {}
+    for key, s in shapes:
+        blob, patches = _shape_blob(key)
+        blobs[key] = blob
+        n = s["nbuf"]
+        if n in patch_tables:
+            assert patch_tables[n] == patches, "patch table differs for nbuf=%d" % n
+        else:
+            patch_tables[n] = patches
+
+    data = []
+    data.append("/* Generated by kernels/vpu/gen_vpu_self.py -- do not edit by hand. */")
+    data.append("/* All bytes are produced by our own generator from vpu_tables.py;")
+    data.append(" * no capture/hbdk data is embedded.  See docs/vpu_image_layout.md. */")
+    data.append('#include "vpu_internal.h"')
+    data.append('#include "vpu_kernels_gen.h"')
+    data.append("")
+    data.append("/* ---- reverse-engineered base templates (bytes) ---- */")
+    tpl672 = b"".join(struct.pack("<II", a, b) for a, b in TPL_672)
+    for nm, dat in (("tpl_672", tpl672), ("tpl_560", TPL_560),
+                    ("tpl_528", TPL_528), ("tpl_736", TPL_736),
+                    ("tpl_f16_560", TPL_F16_560)):
+        data += _c_bytes("s600__vpu_" + nm, dat, static=False)
+        data.append("")
+    data.append("/* ---- per-shape ACU scheduler text / cmd / blob / buffers ---- */")
+    for key, s in shapes:
+        data += _c_bytes("s600__text_%s" % key, s["text"])
+        data += _c_bytes("s600__cmd_%s" % key, s["cmd"])
+        data += _c_bytes("s600__blob_%s" % key, blobs[key])
+        data.append("static const s600_buf_desc_t s600__bufs_%s[%d] = {" % (key, s["nbuf"]))
+        for i in range(s["nbuf"]):
+            usage = 2 if i == s["nbuf"] - 1 else 1
+            data.append("    { %d, %du, %d }," % (i, s["buf_size"], usage))
+        data.append("};")
+        data.append("")
+    for n in sorted(patch_tables):
+        plist = patch_tables[n]
+        data.append("static const s600_patch_t s600__patches_n%d[%d] = {" % (n, len(plist)))
+        for kind, off, buf, delta in plist:
+            data.append("    { %d, %du, %d, %du }," % (kind, off, buf, delta))
+        data.append("};")
+        data.append("")
+    # Per-kind copies of the patch tables.  s600_run() keys its task cache on
+    # the (blob, image, bufs, patches) pointer tuple; giving each family its
+    # own patches table makes switching family through a reused image buffer
+    # invalidate the cache just like the old per-family data did.
+    kind_names = ["binary", "unary560", "unary528", "736", "f16.binary", "f16.unary560"]
+    for kn in kind_names:
+        for n in sorted(patch_tables):
+            plist = patch_tables[n]
+            data.append("static const s600_patch_t s600__patches_%s_n%d[%d] = {"
+                        % (kn.replace(".", "_"), n, len(plist)))
+            for kind, off, buf, delta in plist:
+                data.append("    { %d, %du, %d, %du }," % (kind, off, buf, delta))
+            data.append("};")
+    data.append("")
+    data.append("const s600_patch_t *const s600__vpu_kind_patches[6][2] = {")
+    for kn in kind_names:
+        data.append("    { s600__patches_%s_n2, s600__patches_%s_n3 },"
+                    % (kn.replace(".", "_"), kn.replace(".", "_")))
+    data.append("};")
+    data.append("")
+    data.append("const uint32_t s600__vpu_nshapes = %du;" % len(shapes))
+    data.append("")
+    data.append("const vpu_shape_t s600__vpu_shapes[] = {")
+    for key, s in shapes:
+        data.append("    {")
+        data.append('        .name = "%s",' % key)
+        data.append("        .cls = %d, .n = %du, .nbuf = %d, .buf_size = %du,"
+                    % (CLS_ID[s["cls"]], s["n"], s["nbuf"], s["buf_size"]))
+        data.append("        .text = s600__text_%s, .text_len = %du," % (key, len(s["text"])))
+        data.append("        .cmd = s600__cmd_%s," % key)
+        data.append("        .blob = s600__blob_%s, .blob_len = %du," % (key, len(blobs[key])))
+        data.append("        .bufs = s600__bufs_%s," % key)
+        data.append("        .patches = s600__patches_n%d, .npatches = %du,"
+                    % (s["nbuf"], len(patch_tables[s["nbuf"]])))
+        data.append("        .ro_words = %du, .ro_fill = 0x%08xu, .ro_zero_groups = %du,"
+                    % (s["ro_words"], s["ro_fill"], s["ro_zero_groups"]))
+        data.append("    },")
+    data.append("};")
+    data.append("")
+    data.append("/* ---- static kernel images (filled by s600__vpu_init_static) ---- */")
+    for sym, kind, ops4, unys4 in kernels:
+        data.append("uint8_t s600__img_%s[S600_VPU_IMAGE_LEN];" % sym)
+    data.append("")
+    for sym, kind, ops4, unys4 in kernels:
+        skey = shape_for(kind, DEFAULT_N[kind])
+        s = SHAPES[skey]
+        data.append("const s600_kernel_t s600_kernel_vpu_%s = {" % sym)
+        data.append('    "vpu_%s",' % sym)
+        data.append("    s600__blob_%s, (size_t)sizeof(s600__blob_%s)," % (skey, skey))
+        data.append("    s600__img_%s, (size_t)S600_VPU_IMAGE_LEN," % sym)
+        data.append("    s600__bufs_%s, %d, s600__patches_%s_n%d, %d"
+                    % (skey, s["nbuf"], _kind_cid[kind], s["nbuf"],
+                       len(patch_tables[s["nbuf"]])))
+        data.append("};")
+    data.append("")
+    data.append("/* Pull vpu_kernels.o into the link and fill the static images. */")
+    data.append("extern void s600__vpu_init_static(void);")
+    data.append("__attribute__((constructor))")
+    data.append("static void s600__vpu_data_init(void) { s600__vpu_init_static(); }")
+    data.append("")
+    open(os.path.join(vpudir, "vpu_data.c"), "w").write("\n".join(data))
+
+    # ---- vpu_kernels_gen.h: externs + op tables + static init table
+    gh = []
+    gh.append("/* Generated by kernels/vpu/gen_vpu_self.py -- do not edit by hand. */")
+    gh.append("#ifndef S600_VPU_KERNELS_GEN_H")
+    gh.append("#define S600_VPU_KERNELS_GEN_H")
+    gh.append('#include "vpu_internal.h"')
+    gh.append("")
+    gh.append("extern const uint8_t s600__vpu_tpl_672[672];")
+    gh.append("extern const uint8_t s600__vpu_tpl_560[560];")
+    gh.append("extern const uint8_t s600__vpu_tpl_528[528];")
+    gh.append("extern const uint8_t s600__vpu_tpl_736[736];")
+    gh.append("extern const uint8_t s600__vpu_tpl_f16_560[560];")
+    gh.append("extern const s600_patch_t *const s600__vpu_kind_patches[6][2];")
+    gh.append("")
+    for i, (k, _) in enumerate(shapes):
+        gh.append("#define S600_VPU_SHAPE_%s %d" % (k.upper(), i))
+    gh.append("")
+    gh.append("typedef struct { const char *name; uint32_t w[8]; } vpu_u560_op_t;")
+    gh.append("static const vpu_u560_op_t s600__u560_ops[] = {")
+    for name in ("exp", "sin", "cos", "sqrt", "rec", "exp2", "sinpi", "cospi"):
+        w = U560_OPS[name]
+        gh.append('    { "%s", { %s } },' % (name, ", ".join("0x%08xu" % x for x in w)))
+    gh.append("};")
+    gh.append("typedef struct { const char *name; uint8_t param, op_b1, op_b3; } vpu_f16u_op_t;")
+    gh.append("static const vpu_f16u_op_t s600__f16u_ops[] = {")
+    for name in ("exp", "sin", "cos", "sqrt", "rec", "exp2", "sinpi", "cospi"):
+        p, b1, b3 = F16U_OPS[name]
+        gh.append('    { "%s", 0x%02x, 0x%02x, 0x%02x },' % (name, p, b1, b3))
+    gh.append("};")
+    gh.append("typedef struct { const char *name; uint32_t nibble; } vpu_nibble_op_t;")
+    gh.append("static const vpu_nibble_op_t s600__bin_ops[] = {")
+    for name in ("add", "max", "min", "mul", "sub"):
+        gh.append('    { "%s", 0x%xu },' % (name, BIN_OPS[name]))
+    gh.append("};")
+    gh.append("static const vpu_nibble_op_t s600__t528_ops[] = {")
+    for name in ("id", "relu", "min0", "zero", "neg"):
+        gh.append('    { "%s", 0x%xu },' % (name, U528_OPS[name]))
+    gh.append("};")
+    gh.append("static const vpu_nibble_op_t s600__736_bin_ops[] = {")
+    for name in ("add", "max", "min", "mul", "sub"):
+        gh.append('    { "%s", 0x%xu },' % (name, U736_BIN[name]))
+    gh.append("};")
+    gh.append("typedef struct { const char *name; uint32_t sel; } vpu_736_u_op_t;")
+    gh.append("static const vpu_736_u_op_t s600__736_u_ops[] = {")
+    for name in ("rec", "sqrt", "exp2", "sinpi", "cospi"):
+        gh.append('    { "%s", 0x%xu },' % (name, U736_U[name]))
+    gh.append("};")
+    gh.append("")
+    for sym, kind, ops4, unys4 in kernels:
+        gh.append("extern uint8_t s600__img_%s[S600_VPU_IMAGE_LEN];" % sym)
+    gh.append("")
+    for sym, kind, ops4, unys4 in kernels:
+        if any(x is not None for x in ops4):
+            gh.append("static const char *const s600__ops_%s[4] = { %s };"
+                      % (sym, ", ".join('"%s"' % x for x in ops4)))
+        if any(x is not None for x in unys4):
+            gh.append("static const char *const s600__unys_%s[4] = { %s };"
+                      % (sym, ", ".join('"%s"' % x for x in unys4)))
+    gh.append("")
+    gh.append("typedef struct { int kind; int shape; const char *const *ops;"
+              " const char *const *unys; uint8_t *img; } s600__vpu_init_t;")
+    gh.append("static const s600__vpu_init_t s600__vpu_inits[] = {")
+    for sym, kind, ops4, unys4 in kernels:
+        o = ("s600__ops_%s" % sym) if any(x is not None for x in ops4) else "NULL"
+        u = ("s600__unys_%s" % sym) if any(x is not None for x in unys4) else "NULL"
+        skey = shape_for(kind, DEFAULT_N[kind])
+        gh.append("    { %d, S600_VPU_SHAPE_%s, %s, %s, s600__img_%s },"
+                  % (KIND_ID[kind], skey.upper(), o, u, sym))
+    gh.append("};")
+    gh.append("#endif /* S600_VPU_KERNELS_GEN_H */")
+    gh.append("")
+    open(os.path.join(vpudir, "vpu_kernels_gen.h"), "w").write("\n".join(gh))
+
+    # ---- include/s600vpu_kernels.inc
+    kd = ["/* Generated by kernels/vpu/gen_vpu_self.py -- do not edit by hand. */",
+          "/* Exported static VPU kernels (default shape; see s600vpu.h). */"]
+    for sym, kind, ops4, unys4 in kernels:
+        kd.append("extern const s600_kernel_t s600_kernel_vpu_%s;" % sym)
+    kd.append("")
+    open(os.path.join(incdir, "s600vpu_kernels.inc"), "w").write("\n".join(kd))
+
+    print("gen_vpu_self: emitted %d shapes, %d static kernels -> src/vpu/vpu_data.c"
+          % (len(shapes), len(kernels)))
+    for key, s in shapes:
+        print("  %-9s n=%-5d nbuf=%d buf=%-5d text=%-5d ro=%d words blob=%d"
+              % (key, s["n"], s["nbuf"], s["buf_size"], len(s["text"]),
+                 s["ro_words"], len(blobs[key])))
+
+
+# ------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--op", default="mul", choices=sorted(BIN_OPS))
+    ap.add_argument("--kind", default=None, choices=sorted(KINDS))
+    ap.add_argument("--op", default=None,
+                    help="single op used on all 4 slots (legacy default: mul)")
+    ap.add_argument("--ops", default=None, help="comma list of 4 per-slot ops")
+    ap.add_argument("--bins", default=None, help="736: comma list of 4 binary ops")
+    ap.add_argument("--unys", default=None, help="736: comma list of 4 unary ops")
+    ap.add_argument("--n", type=int, default=None, help="element count (kind unit)")
+    ap.add_argument("--shape", default=None, help="explicit shape key, e.g. bin128")
     ap.add_argument("--out", default="/tmp/vpu_self")
+    ap.add_argument("--emit-c", action="store_true",
+                    help="regenerate src/vpu/vpu_data.c, vpu_kernels_gen.h, include/s600vpu_kernels.inc")
+    ap.add_argument("--list", action="store_true", help="list shapes and exit")
     args = ap.parse_args()
-    os.makedirs(args.out, exist_ok=True)
+    if args.list:
+        for key, s in sorted(SHAPES.items(), key=_shape_sort_key):
+            print("%-9s cls=%-5s n=%-5d nbuf=%d buf=%-5d text=%-5d ro_words=%d"
+                  % (key, s["cls"], s["n"], s["nbuf"], s["buf_size"],
+                     len(s["text"]), s["ro_words"]))
+        return 0
+    if args.emit_c:
+        emit_c()
+        return 0
+    kind = args.kind or "binary"
+    if args.shape:
+        skey = args.shape
+        if skey not in SHAPES:
+            raise SystemExit("unknown shape %r" % skey)
+        if SHAPES[skey]["cls"] != KINDS[kind][0]:
+            raise SystemExit("shape %s is not for kind %s" % (skey, kind))
+    else:
+        n = args.n if args.n is not None else DEFAULT_N[kind]
+        skey = shape_for(kind, n)
 
-    img = build_image(args.op)
-    blob, patches = build_blob()
-    spec = build_spec(patches)
+    if args.ops:
+        ops = [x.strip() or None for x in args.ops.split(",")]
+    elif args.op is not None:
+        ops = [args.op] * 4
+    else:
+        ops = {"unary560": ["exp"] * 4, "unary528": ["neg"] * 4,
+               "f16.unary560": ["exp"] * 4, "736": ["mul"] * 4}.get(kind, ["mul"] * 4)
+    unys = [x.strip() or None for x in args.unys.split(",")] if args.unys else None
+    if args.bins:
+        ops = [x.strip() or None for x in args.bins.split(",")]
+    if kind == "736" and unys is None:
+        unys = ["rec"] * 4
 
-    open(os.path.join(args.out, "image.bin"), "wb").write(img)
-    open(os.path.join(args.out, "blob.bin"), "wb").write(blob)
-    open(os.path.join(args.out, "spec.txt"), "w").write(spec)
-    open(os.path.join(args.out, "vpu_template.bin"), "wb").write(
-        img[IMG_TPL_OFF:IMG_TPL_OFF + IMG_TPL_LEN])
-    open(os.path.join(args.out, "vpu_cmd.bin"), "wb").write(
-        img[IMG_CMD_OFF:IMG_CMD_OFF + IMG_CMD_LEN])
-    print("op=%s image=%d bytes blob=%d bytes patches=%d -> %s" % (
-        args.op, len(img), len(blob), len(patches), args.out))
+    img = build_image(kind, skey, ops, unys)
+    s = SHAPES[skey]
+    blob, patches = build_blob(
+        nbuf=s["nbuf"], buf_size=s["buf_size"],
+        text_delta=TEXT_OFF, rodata_delta=RODATA_OFF,
+        text_size=len(s["text"]), rodata_size=s["ro_words"] * 4)
+    spec = build_spec(patches, img_len=IMG_LEN, n_elem=s["n"],
+                      nbuf=s["nbuf"], buf_size=s["buf_size"])
+
+    out = args.out
+    os.makedirs(out, exist_ok=True)
+    open(os.path.join(out, "image.bin"), "wb").write(img)
+    open(os.path.join(out, "blob.bin"), "wb").write(blob)
+    open(os.path.join(out, "spec.txt"), "w").write(spec)
+    tpl = img[TPL_OFF:TPL_OFF + 0x300]
+    open(os.path.join(out, "vpu_template.bin"), "wb").write(tpl)
+    open(os.path.join(out, "vpu_cmd.bin"), "wb").write(
+        img[CMD_OFF:CMD_OFF + CMD_LEN])
+    print("kind=%s shape=%s image=%d bytes blob=%d bytes patches=%d -> %s" % (
+        kind, skey, len(img), len(blob), len(patches), out))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,8 +1,8 @@
 # VPU kernel image / blob 逆向布局（自研生成器参考）
 
 本文记录 S600 VPU 静态 kernel 的 **image 与任务 blob 布局**，以及
-`kernels/vpu/gen_vpu_self.py` 自研生成器（无 hbdk/hbm、无 capture 数据参与构建）
-的发射规则。逆向过程中用于比对的 capture 文件只作为测试 oracle
+`kernels/vpu/gen_vpu_self.py` 自研生成器（无 hbdk/hbm、无 capture 数据参与
+构建/运行）的发射规则。逆向过程中用于比对的 capture 文件只作为测试 oracle
 （`oracle_check.py`），库和生成器都不读取它们。
 
 约定：除特别说明外偏移均为 blob/image 内字节偏移；整数小端。
@@ -23,57 +23,82 @@ TaskBasicInfo 的 memspace 表取得各段地址，从 TaskDetail 取 funccall �
 
 ## 2. image 内的四块
 
-| 块 | 1x1024 f32 binary 自研布局 | 大小 | capture 布局（仅作对照） |
+所有 family、所有形状桶都使用同一个紧凑布局（总长 `0xC000`）：
+
+| 块 | 偏移 | 大小 | 说明 |
 |---|---|---|---|
-| ACU text（调度程序） | `0x1000` | `0x15a0` | `0xa3b40` |
-| VPU cmd（寄存器初始化） | `0x3000` | `0x100` | `0xa5c00` |
-| VPU template（指令流） | `0x3100` | `0x2a0` | `0xa5d00` |
-| ACU rodata | `0x4000` | `0x3000` | `0xa0b40` |
-| 整个 image | `0x7000` | | `0xb0000`（0xa0000 共享低区 + 0x10000） |
+| ACU text（调度程序） | `0x1000` | 每桶 `0xbe0`–`0x15a0` | 按 shape 类的逆向指令表 |
+| VPU cmd（寄存器初始化） | `0x3000` | `0x100` | 32 对 `(reg,value)`，PC 重定位 |
+| VPU template（指令流） | `0x3100` | 528/560/672/736 | 按槽位打 op 补丁 |
+| ACU rodata | `0x4000` | ≤`0x8000` | 填充字 + 尾部零组 |
+| 整个 image | — | `0xC000` | `S600_VPU_IMAGE_LEN` |
 
-自研布局把低区留空（binary 1x1024 不依赖共享低区，见 §5）。各地址由问题
-补丁表传给固件，不写死在指令里；image 内唯一的地址立即数是 ACU text 里
-调用 VPU 的 cmd PC，由 `build_acu_text()` 按实际 cmd 偏移重定位。
+capture 里的 `[0,0xa0000)` 共享低区在自研布局中**完全不需要**（我们只用
+四块自包含区域；6 个 family × 全部桶已在板上验证）。各段地址由补丁表传给
+固件，不写死在指令里；image 内唯一的地址立即数是 ACU text 里调用 VPU 的
+cmd PC，由 `build_acu_text()` 按实际 cmd 偏移重定位。
 
-### 2.1 VPU template（672B = 84 条 × 8B）
+### 2.1 VPU template
 
-- 模板由 `vpu_tables.TPL_672`（84 对 `(imm, opword)`）生成；
-- 4 个 ALU 槽位 `ALU_SLOTS = (55, 58, 60, 62)`，op nibble 在
-  `opword[8:12]`：`add=0x0, max=0x4, min=0x6, mul=0x8, sub=0xC`；
-- 其余字段为 shape/dtype 固定值。与 capture oracle 逐字节 diff = 0
-  （5 个 op 都比对）。
+| family | 大小 | 生成方式 |
+|---|---|---|
+| f32 binary / f16 binary | 672B | `TPL_672`（84 对 `(imm,opword)`）逐条生成；op nibble 在 `opword[8:12]`（add=0x0 max=0x4 min=0x6 mul=0x8 sub=0xC），4 个 ALU 槽位为指令 55/58/60/62；f16 另把 4 个 imm 的 bit29 置 1 |
+| f32 unary 560B | 560B | base 表 `TPL_560` + 4 槽位各 2 个 selector word（偏移 `0x118,0x11c,0x128,0x12c,0x138,0x13c,0x158,0x15c`），值取自 `U560_OPS` |
+| f32 unary 528B | 528B | base 表 `TPL_528` + 4 个 op word（`0x12c,0x144,0x154,0x164`）的 bits[11:8]，值取自 `U528_OPS` |
+| f32 736B | 736B | base 表 `TPL_736` + 4 对 pair word（`0x198,0x1b0,0x1d8,0x200`，+4 处 bits[27:24]=unary enum）与 bin word（`0x1cc,0x1fc,0x21c,0x234`，bits[11:8]=bin nibble） |
+| f16 unary 560B | 560B | base 表 `TPL_F16_560` + 同 560 的 selector 偏移；imm.byte1=param、op.byte1、op.byte3 取自 `F16U_OPS`（byte0 槽位号保留） |
+
+模板本身与形状 N 无关（同一 family 的不同 N 只用同一个模板），只有 op
+selector word 随 `ops[4]`/`unys[4]` 变化。base 表是逆向出的指令字表；
+`TPL_672` 由 84 条指令表结构化生成。
 
 ### 2.2 VPU cmd（256B = 32 对 `(reg, value)`）
 
-- 表由 `vpu_tables.CMD_BIN1024` 给出；
-- 两处寄存器写入 template 地址，由 `build_cmd(tpl_off)` 重定位：
+- 每个 shape 桶在 `vpu_tables.SHAPES` 里保存一份 cmd 表（其中形状相关字段
+  已按 capture 录入，op 无关：同 shape 的 mul/div 或 exp/neg cmd 相同）；
+- 两处寄存器写入 template 地址，由 `build_cmd(shape_cmd, tpl_off)` 重定位：
   - `reg 0xF0003048 = 0x10000000 | (tpl_off >> 4)`
   - `reg 0xF000401C = 0x01000000 | (tpl_off >> 8)`
-- 其余寄存器为 shape 类固定值，与 oracle 逐字节一致。
+- 其余寄存器与 capture 逐字节一致。
 
 ### 2.3 ACU text（shape 类固定调度程序）
 
-- 1x1024 f32 binary 为 692 条 8B 指令（`0x15a0` 字节），**op 无关**
-  （mul/div 的 ACU ELF 相同，exp/neg 相同）；它是一段按 shape 类（shape /
-  dtype / 缓冲数）固定的逆向指令表 `vpu_tables.ACU_BIN1024`，不是从 capture
-  复制的原始 image；
-- 唯一 image 相对立即数在指令 482（`opword = 0xF8C10001`）：
-  `imm = 0x10000000 | (cmd_off >> 4)`，`build_acu_text()` 做重定位；
-- 不同 shape 类（unary 560/528、736、f16、其他长度）是不同的 ACU 程序，
-  需分别提取指令表。
+- ACU text **只依赖 shape 类**（缓冲数 + 字数的 shape 程序），**op 无关**：
+  同 shape 的 mul/div、exp/neg、f16-exp 等 capture 的 ACU text 逐字节相同；
+- 形状桶分 3 类，共 24 个桶：
+  - `bin`：3 缓冲，N f32 槽，N ∈ {8,16,32,64,128,256,512,1024}；binary 672、
+    736、f16 binary 共用（f16 binary 的 2N 个 f16 占同样的字节数）；
+  - `un`：2 缓冲，N f32，N ∈ {8..1024}（560B/528B unary）；
+  - `f16un`：2 缓冲，N f16，N ∈ {8..1024}（f16 unary 560）。它独立于 `un`
+    同类字数（例如 f16un64 用 32 个 32-bit 字，但 ACU text 与 un32 不同）。
+- 每桶的 ACU text/cmd 由开发期 hbdk capture 逆向收录进
+  `vpu_tables.SHAPES`（8 字节指令字表，op 无关）；生成器只做一件事：
+  把 text 中 `opword==0xF8C10001` 的 imm 重定位为
+  `0x10000000 | (cmd_off >> 4)`（恰好 1 处），并写进 image。
+- ACU text 开头含常量池（double 常量等），不同 shape 的代码长度和常量都
+  不同；这些字节都原样来自逆向表。
 
 ### 2.4 ACU rodata
 
-- 1x1024 binary 为 `0x3000` 字节常量，全部是 `float 1.0f (0x3f800000)`，
-  自研生成器直接生成；
-- unary/f16 家族的 rodata（0x7000 / 0x7f80 等）内容尚未分析。
+rodata 不是逐字节表，而是由两条规则生成（已与所有 capture 逐字节核对）：
 
-### 2.5 共享低区 `[0, 0xa0000)`
+- 令 `base = 4096`（bin）或 `8192`（un / f16un），`W = N`（bin/un 的 f32 数）
+  或 `N/2`（f16un 的 32-bit 字数），填充字 `fill = 0x3f800000`（f32 1.0）
+  或 `0x3c003c00`（f16x2 1.0+1.0）；
+- 若 `W >= 32`：`ro_words = base - W`，全部填 `fill`；
+- 若 `W < 32`（当前为 bin/un 的 N=8/16 与 f16un 的 N=8/16/32）：
+  `ro_words = base`，先全填 `fill`，再把 `W/4` 个 4 字组清零，第 k 组位于
+  `[ro_words - 32*k - 4 .. +3]`（N=8 → 2 组，N=16 → 4 组，f16un N=32 →
+  2 组等）。
+- 实现见 `gen_vpu_self.build_rodata()`；C 侧按 `ro_words`/`ro_fill`/
+  `ro_zero_groups` 在加载期填充（`vpu_kernels.c: build_image`）。
 
-- capture image 的 `[0, 0xa0000)` 是共享数据区；**560B unary 可能引用其中
-  常量，清零后曾挂死**，不要动；
-- binary 1x1024 只用 rodata，低区全零（自研 image）已实测可跑；
-- 后续扩展 unary 时需要把用到的低区常量一起纳入生成器。
+### 2.5 共享低区不再使用
+
+capture image 的 `[0,0xa0000)` 共享数据区在自研布局中不存在；`0x0000`–
+`0x0fff` 留空（全零）。6 个 family 的 image 在板上全部验证通过，说明当前
+模板/ACU 不依赖该低区。若未来扩展到依赖低区常量的新模板，需要把常量一并
+收入生成器。
 
 ## 3. blob 容器
 
@@ -203,29 +228,47 @@ imghost <off> <delta>   # 写 image host IOVA + delta
 
 ## 5. 自研 vs capture 对照
 
-| 项 | capture（hbdk 产物，仅 oracle） | 自研 `gen_vpu_self.py` |
+| 项 | capture（hbdk 产物，仅 oracle） | 自研 |
 |---|---|---|
-| image 布局 | `0xa0000` 低区 + `0xa3b40/0xa5c00/0xa5d00/0xa0b40` | `0x1000/0x3000/0x3100/0x4000`，总长 `0x7000` |
-| 低区 `[0,0xa0000)` | 共享数据，部分 family 依赖 | 全零 |
-| VPU 模板/cmd | 从 capture 提取 | 由 `vpu_tables.py` 的逆向表生成，逐字节 = oracle |
-| ACU text/rodata | capture 提取 | 逆向指令表生成 / 1.0f 常量生成，逐字节 = oracle |
-| blob 头部/section A | hbdk flatbuffer | 自研前向 flatbuffer writer（vtable/table/vector/string） |
+| image 总长 | `0xb0000`（`0xa0000` 低区 + 高区） | `0xC000` |
+| 四块地址 | 随 shape 变化（如 `0xa3b40/0xa5c00/0xa5d00/0xa0b40`） | 固定 `0x1000/0x3000/0x3100/0x4000` |
+| 低区 `[0,0xa0000)` | 共享数据/模板库 | 全零、不用 |
+| VPU 模板 | capture 提取 | `TPL_672` 生成，其余 base 表 + selector 打补丁 |
+| cmd | capture 提取 | 每桶 cmd 表 + 两处 PC 重定位 |
+| ACU text | capture 提取 | 每 shape 类指令表 + cmd 地址重定位 |
+| ACU rodata | capture 提取 | `fill/ro_words/ro_zero_groups` 规则生成 |
+| blob 头部/section A | hbdk flatbuffer | 自写前向 flatbuffer writer |
 | blob section B | hbdk flatbuffer | 固定 wire layout 表 + 自写 GPR 字段 |
-| footer/total/补丁表 | hbdk 值 | 自算（对齐检查 + 自动填所有长度字段） |
+| footer/长度字段/补丁表 | hbdk 值 | 自算（8 字节对齐 + 所有长度字段同步） |
+| 库内数据 | `vpu_data.c` 内嵌压缩 capture image + blob | `vpu_tables.py` 逆向表 → `gen_vpu_self.py --emit-c` 生成 text/cmd/blob/模板/op 表；旧 `gen_vpu.py`、`*.lz4`、`blob_*.bin`、`spec_*.txt`、`vpu_lz4.c`、`vpu_offsets.h` 已删除 |
+| capture 依赖 | 运行期/构建期都要 | 仅 `oracle_check.py`（可选测试）读取 |
 
 ## 6. 验证与已知边界
 
-- `python3 kernels/vpu/oracle_check.py`：5 个 binary op 的模板、cmd、ACU text、
-  ACU rodata 与 capture 逐字节 diff = 0（PASS）。
-- 自研 kernel 上板：`gen_vpu_self.py --op add|mul` 生成 image/blob/spec，
-  板端 add/mul 与 fp32 参考 **逐位一致**（bit-diff = 0，`mk_run` 与带
-  `imgaddr` 的 runner 各验证一次）。
-- **当前自研生成器只覆盖 1x1024 f32 binary（add/max/min/mul/sub）**。
-  2-buffer unary（560/528）、736 混合、f16 仍使用 capture 派生的 image
-  片段；`DETAIL_B[2]` 模板已提取，但还需从对应 capture 提取 `TPL_*`、cmd、
-  ACU 指令表/rodata 与可能的低区常量后才能切换到自研生成。
-- 其他 shape 类（不同长度/布局/更多缓冲）需要各自的：
-  模板表、cmd 表、ACU 指令表、rodata、memspace 顺序与 GPR 表；
-  `DETAIL_B` 也需按 shape 类扩展（固件对该段布局敏感）。
-- 固件对 TaskDetail 布局敏感的具体校验/读取方式尚未从固件反汇编确认；
-  当前以“固定布局表”规避，后续若要泛化其它 family 需带模板一起提取。
+- `python3 kernels/vpu/oracle_check.py`：research repo 的 7 个基准 capture
+  （bin1024/bin64/bin256、un1024 的 560 与 528、div 736、f16un64）＋开发期
+  收录的 19 个额外 shape JSON，逐项比对 ACU text、VPU cmd、VPU template、
+  ACU rodata，**26 组全部 diff=0（PASS）**。
+- 板上测试（`/tmp/so-vpu2`，BPU 2.2.15）：
+  - `bin/tests/test_vpu_f32`、`test_vpu_f16` 全 PASS（默认形状，各 op 精度
+    见 `docs/vpu.md` §3）；
+  - `bin/tests/test_vpu_shapes` PASS：6 个 family × 8 个桶全部通过，含
+    binary 混合槽位（逐位对 CPU）、560/528/736 各 op、f16 binary 逐位对默认
+    kernel、f16 unary ≤64 逐位 + 全部元素对 f32 exp（max_abs 2.34e-3）、
+    非桶请求 n=10/65/1000；耗时 155–172 µs/iter。
+- 已确认的 shape/chunk 行为（板上实测）：
+  - f32 binary/unary/736：N=8/32/64 单 chunk；**N=16 为 2 个 8 元素 chunk**；
+    N≥128 为 64 元素 chunk 轮转 `chunk % 4`。
+  - f16 unary：按 32-bit 字数同理（N=32 → 2×8 字；N=16/64/128 单 chunk；
+    N≥256 → 64 字 = 128 f16 chunk 轮转）。
+  - 小形状缓冲最小 256B；输出前 n 个元素有效。
+- 已知边界 / 未解项：
+  1. **上限 N**：f32 ≤1024、f16 binary ≤2048、f16 unary ≤1024；没有更多
+     ACU shape 类表，超出即 -1/0。
+  2. ACU 指令语义未反汇编；shape 类调度程序以逆向字表形式收录（每类每桶
+     2–5.5KB text + 256B cmd）。
+  3. N=16 的 2×8 拆分等小形状行为来自实测，未从 ACU 语义推导；
+  4. 528/736 的小桶未单独抓 capture，沿用与 560/672 相同的 shape 类表；
+     已验证板上全桶正确。
+  5. 固件对 section B 布局敏感的具体原因未从固件反汇编确认，以固定布局表
+     规避。
