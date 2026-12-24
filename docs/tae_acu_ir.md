@@ -929,3 +929,71 @@ python3 kernels/tae/mm64k.py --self-test
   是外推假设。
 - 生成器不重建 ELF/hbm 元数据（与既有 IR 路径一致，相关区域留 0）；低区用
   L0 且未对任意 n 证明，但 K=896/1024/1152 已实测通过。
+
+## 11. Qwen3 ACU-only int8 kernels（P1）
+
+### 11.1 图与产物差异
+
+开发期 oracle 图由 `kernels/tae/hb_mm_i8.py` 生成：两个输入是 **si8**
+（不是 f32），`qnt.scast` 到 `!qnt.uniform<si8: f32, 1.0>` 后做
+`hbir.matmul`，输出 f32。与 f32 输入图相比：
+
+- outer hbm ELF 只有 `.horizon.acu_elf`，**没有** `.horizon.vpu_elf`；
+  因此 IR 里没有 `block` / VPU text，`vpu_cmd` 为空。
+- 没有 VPU quantize/dequantize；内核直接计算 `A_int8 @ B_int8`，
+  输出 f32（scale 1.0）。用 int8 identity/随机输入验证过：
+  `out = inputs[1] @ inputs[0]`，其中
+  `buf0 = B (K×N int8)`、`buf1 = A (M×K int8)`、`buf2 = out (M×N f32)`。
+- 所有 12 个形状都是 3 个 buffer、26 个 patch、blob 1288B；ACU `.rodata`
+  是 `channels=N` 的 quantInfo 记录 `[0,1,1,0]`（16B/条），ACU `.text`
+  是 8B 指令流。
+- 低区 `[0,0xa0000)` 未被引用。fresh capture 里观察到两类 low 内容
+  （`i8_m1_k1024_n1024` / `i8_m16_k1024_n1024` / `i8_m16_k2048_n1024`
+  的 md5 前缀 `14a6f65e`，其余 `157e3952`），但把 oracle image 的 low
+  全置零后输出与全图逐位一致；`gen_tae_i8.py` 生成的 12 个 image 也全部
+  使用全零 low 并在板上数值通过。因此 ACU-only Qwen kernel **不需要**
+  `shared_low.lz4`；IR 里的 `low_region shared_low.lz4` 仅为格式占位。
+
+### 11.2 12 个形状的布局
+
+`rodata`/`acu_text` 是 image 绝对偏移；`bufs` 是 `B/A/out` 字节数；
+`high LZ4` 是生成器压缩后的大小（rodata 已改为 init 时填充）。
+
+| M | K | N | image_len | rodata @ addr / size | acu_text @ addr / ins | bufs B/A/out | high LZ4 |
+|---|---|---|---|---|---|---|---|
+| 1 | 1024 | 1024 | 0x150000 | 0xa0bc0 / 0x4000 | 0xa4bc0 / 1632 | 1048576/1024/4096 | 6867 |
+| 1 | 1024 | 2048 | 0x150000 | 0xa0bc0 / 0x8000 | 0xa8bc0 / 1818 | 2097152/1024/8192 | 8369 |
+| 1 | 1024 | 3072 | 0x160000 | 0xa0bc0 / 0xc000 | 0xacbc0 / 4048 | 3145728/1024/12288 | 8125 |
+| 1 | 1024 | 151936 | 0x3d0000 | 0xa0c00 / 0x251800 | 0x2f2400 / 25426 | 155582464/1024/607744 | 31738 |
+| 1 | 2048 | 1024 | 0x150000 | 0xa0bc0 / 0x4000 | 0xa4bc0 / 1664 | 2097152/2048/4096 | 6931 |
+| 1 | 3072 | 1024 | 0x150000 | 0xa0bc0 / 0x4000 | 0xa4bc0 / 1664 | 3145728/3072/4096 | 6942 |
+| 16 | 1024 | 1024 | 0x150000 | 0xa0bc0 / 0x4000 | 0xa4bc0 / 1880 | 1048576/16384/65536 | 7727 |
+| 16 | 1024 | 2048 | 0x150000 | 0xa0c00 / 0x8000 | 0xa8c00 / 1880 | 2097152/16384/131072 | 8589 |
+| 16 | 1024 | 3072 | 0x160000 | 0xa0c00 / 0xc000 | 0xacc00 / 4536 | 3145728/16384/196608 | 9129 |
+| 16 | 1024 | 151936 | 0x3d0000 | 0xa0c00 / 0x251800 | 0x2f2400 / 25452 | 155582464/16384/9723904 | 31295 |
+| 16 | 2048 | 1024 | 0x150000 | 0xa0c00 / 0x4000 | 0xa4c00 / 1996 | 2097152/32768/65536 | 8039 |
+| 16 | 3072 | 1024 | 0x150000 | 0xa0c00 / 0x4000 | 0xa4c00 / 1996 | 3145728/49152/65536 | 8067 |
+
+要点：
+
+- `channels = N`；lm_head 的 rodata 是 151936×16B = `0x251800`，
+  ACU text 约 2.5 万条。`extract_ir.py` 原实现对 rodata 的 quantInfo 扫描是
+  O(channels²)，在 151936 上会挂死；现已改为单遍收集 + 连续段统计，并在
+  读取 spec 时使用真实 `img_size`（不再硬编码 0x150000），同时支持无
+  `.horizon.vpu_elf` 的 ACU-only capture。
+- 12 个 kernel 的生成数据合计：静态 image BSS 20.9MB（每 kernel 1.3–4.0MB），
+  高区 LZ4 合计 138.5KB；`src/tae/tae_i8_mm_data.c` 约 1.0MB。
+- 生成流程：
+
+```bash
+python3 kernels/tae/extract_ir.py tae_i8_m1_k1024_n1024 \
+    shapes/i8_m1_k1024_n1024_i.bin shapes/i8_m1_k1024_n1024_before.bin \
+    shapes/i8_m1_k1024_n1024_s3.txt kernels/tae/ir_qwen/i8_m1_k1024_n1024.ir
+python3 kernels/tae/gen_tae_i8.py      # -> src/tae/tae_i8_mm_data.c
+```
+
+  Qwen IR 不写 `shape` 行（使用 capture 的 `rodata q`），因此
+  `gen_tae_i8.py` 按文件名 `i8_m{M}_k{K}_n{N}.ir` 得到 shape；运行时由
+  `tae_mm_f16.c` 的 shape 表选择。
+- 板上数值与耗时汇总见 `docs/tae.md` §6.4；测试程序
+  `tests/test_tae_mm_f16.c`。

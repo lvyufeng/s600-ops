@@ -67,7 +67,8 @@ def find_outer_elf(im):
         if pos < 0:
             raise SystemExit('no outer hbm ELF found')
         secs = parse_elf(im, pos)
-        if secs and '.horizon.acu_elf' in secs and '.horizon.vpu_elf' in secs:
+        # int8-input ACU-only kernels have no .horizon.vpu_elf section.
+        if secs and '.horizon.acu_elf' in secs:
             return pos, secs
         pos += 4
 
@@ -87,6 +88,7 @@ def elf_symbols(im, base, secs):
 
 def parse_spec(path):
     bufs, patches = [], []
+    img_size = None
     for line in open(path):
         p = line.split()
         if not p:
@@ -94,13 +96,15 @@ def parse_spec(path):
         k = p[0]
         if k == 'buf':
             bufs.append((int(p[1]), int(p[2]), int(p[3])))
+        elif k == 'img_size':
+            img_size = int(p[1])
         elif k == 'core':
             patches.append(('core', int(p[1]), 0))
         elif k in ('addr', 'dev', 'host'):
             patches.append((k, int(p[1]), int(p[2])))
         elif k in ('imgdev', 'imghost', 'imgaddr'):
             patches.append((k, int(p[1]), int(p[2])))
-    return bufs, patches
+    return bufs, patches, img_size
 
 
 def main():
@@ -114,14 +118,22 @@ def main():
                  float(sys.argv[9]))
     im = open(img_path, 'rb').read()
     blob = bytearray(open(blob_path, 'rb').read())
-    bufs, patches = parse_spec(spec_path)
+    bufs, patches, img_size = parse_spec(spec_path)
+    if img_size is None:
+        img_size = IMAGE_LEN
 
     outer_base, outer = find_outer_elf(im)
     acu_base = outer['.horizon.acu_elf']['off']
-    vpu_base = outer['.horizon.vpu_elf']['off']
     acu = parse_elf(im, acu_base)
-    vpu = parse_elf(im, vpu_base)
-    vpu_syms = elf_symbols(im, vpu_base, vpu)
+    vpu_present = '.horizon.vpu_elf' in outer
+    if vpu_present:
+        vpu_base = outer['.horizon.vpu_elf']['off']
+        vpu = parse_elf(im, vpu_base)
+        vpu_syms = elf_symbols(im, vpu_base, vpu)
+    else:
+        vpu_base = None
+        vpu = {}
+        vpu_syms = []
 
     # ---- ACU rodata -> parameters ----
     # The .rodata section is a concatenation of zero, one or two all-1.0f
@@ -133,20 +145,29 @@ def main():
     ro = acu['.rodata']
     ro_off, ro_len = ro['off'], ro['size']
     rod = im[ro_off:ro_off + ro_len]
-    best = (0, 0, None)
+    # Collect matching records in one pass, then find the longest contiguous
+    # same-scale run.  (A naive scan re-counting the run at every position is
+    # O(channels^2) and hangs on lm_head-sized rodata: 151936 records.)
+    matches = []
     for pos in range(0, ro_len - 15, 16):
         x = struct.unpack_from('<4f', rod, pos)
-        if not (x[0] == 0.0 and x[2] == 1.0 and x[3] == 0.0 and x[1] > 0.0):
-            continue
-        ch = 1
-        while pos + (ch + 1) * 16 <= ro_len:
-            y = struct.unpack_from('<4f', rod, pos + ch * 16)
-            if y[0] == 0.0 and abs(y[1] - x[1]) < 1e-12 and y[2] == 1.0 and y[3] == 0.0:
-                ch += 1
+        if x[0] == 0.0 and x[2] == 1.0 and x[3] == 0.0 and x[1] > 0.0:
+            matches.append((pos, x))
+    best = (0, 0, None)
+    if matches:
+        run_pos, run_x = matches[0]
+        run_len = 1
+        prev = run_pos
+        for pos, x in matches[1:]:
+            if pos == prev + 16 and abs(x[1] - run_x[1]) < 1e-12:
+                run_len += 1
             else:
-                break
-        if ch > best[0]:
-            best = (ch, pos, x)
+                if run_len > best[0]:
+                    best = (run_len, run_pos, run_x)
+                run_pos, run_x, run_len = pos, x, 1
+            prev = pos
+        if run_len > best[0]:
+            best = (run_len, run_pos, run_x)
     channels, qpos, q = best
     assert channels > 0, 'no quantInfo pattern in .rodata'
     qaddr = ro_off + qpos
@@ -175,16 +196,22 @@ def main():
     # ---- VPU layout from symbols ----
     vpu_cmds = []
     vpu_insts = []
-    for nm, val, size in vpu_syms:
-        if '_vpu_task_command_' in nm:
-            vpu_cmds.append((vpu_base + val, size, nm.rsplit('_', 1)[-1]))
-        elif '_vpu_inst_' in nm:
-            vpu_insts.append((vpu_base + val, size))
+    if vpu_present:
+        for nm, val, size in vpu_syms:
+            if '_vpu_task_command_' in nm:
+                vpu_cmds.append((vpu_base + val, size, nm.rsplit('_', 1)[-1]))
+            elif '_vpu_inst_' in nm:
+                vpu_insts.append((vpu_base + val, size))
     vpu_cmds.sort(key=lambda x: int(x[2]))
-    assert vpu_cmds and vpu_insts, 'missing VPU symbols'
-    vtext_addr = min(a for a, _ in vpu_insts)
-    vtext_end = max(a + s for a, s in vpu_insts)
-    vtext_len = vtext_end - vtext_addr
+    if vpu_present:
+        assert vpu_cmds and vpu_insts, 'missing VPU symbols'
+        vtext_addr = min(a for a, _ in vpu_insts)
+        vtext_end = max(a + s for a, s in vpu_insts)
+        vtext_len = vtext_end - vtext_addr
+    else:
+        vtext_addr = 0
+        vtext_end = 0
+        vtext_len = 0
 
     # ---- token helpers ----
     def tok(v):
@@ -219,7 +246,7 @@ def main():
     w('kernel %s' % name)
     if shape is not None:
         w('shape %d %d %d %g' % shape)
-    w('image_len 0x%x' % IMAGE_LEN)
+    w('image_len 0x%x' % img_size)
     w('outer_elf 0x%x' % outer_base)
     w('low_region shared_low.lz4 0x0')
     roline = ('rodata 0x%x channels=%d q=%.9g,%.9g,%.9g,%.9g'

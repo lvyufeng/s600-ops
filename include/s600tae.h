@@ -62,6 +62,83 @@ int s600_tae_mm128_si8(s600_ctx *ctx, const float *a, const float *b,
 int s600_tae_mm64_f32(s600_ctx *ctx, const float *a, const float *b,
                       float *c, double *time_us);
 
+/* ---- Qwen3 fp16 matmul on TAE (ACU-only int8 hi/lo 3-term) ----
+ *
+ * The device kernels are ACU-only int8 matmuls generated from the structured
+ * IRs in kernels/tae/ir_qwen/ (see docs/tae.md).  With buffer index order the
+ * kernel computes out = inputs[1] @ inputs[0], where inputs[0] is B (K x N
+ * int8) and inputs[1] is A (M x K int8); the f32 output is A_int8 @ B_int8
+ * with scale 1.0.  This file decomposes the fp16 operands into hi/lo int8
+ * (x ~= s*(256*q_hi + q_lo)) and combines three kernel runs:
+ *   C[m,n] = sA[m] * sB[n] * (65536*o1 + 256*(o2 + o3)),
+ * where sA is per-row and sB is per-column (s = max|x|/32512).
+ *
+ * Supported (M,K,N) for M in {1,16}:
+ *   (1024,1024), (1024,2048), (1024,3072), (2048,1024), (3072,1024),
+ *   (1024,151936)   -- i.e. Qwen3-0.6B decode (M=1) and prefill (M=16)
+ *   projections and lm_head.
+ */
+typedef struct s600_tae_mm_f16_weight s600_tae_mm_f16_weight_t;
+
+/* Non-zero if the generated kernel table has this shape. */
+int s600_tae_mm_f16_supported(int M, int K, int N);
+
+/* Preprocess and cache a fp16 weight matrix for repeated matmuls.
+ * b_f16 is a host pointer to K*N or N*K row-major fp16 values, given as
+ * uint16_t bit patterns (same layout as numpy.float16 / torch.float16):
+ *   b_nk == 0: b_f16[k*N + n]   (K x N)
+ *   b_nk != 0: b_f16[n*K + k]   (N x K, PyTorch nn.Linear weight layout)
+ * The hi/lo int8 weights (2*K*N bytes) are written into one BPU device
+ * allocation (host-mapped; usable directly by s600_run_ext_ex); the N
+ * per-column float scales stay on the host.  For small weights
+ * (K*N < 16M elements, i.e. everything except lm_head among the supported
+ * shapes) a host hi/lo copy is also kept for the copy path.  The handle is
+ * independent of M and can be shared by the M=1 and M=16 kernels for the same
+ * (K,N).
+ * Returns 0 on success.  The caller must release the device memory with
+ * s600_tae_mm_f16_weight_free() (alias: s600_tae_mm_f16_free()). */
+int s600_tae_mm_f16_weight_prepare(int K, int N, const uint16_t *b_f16,
+                                   int b_nk,
+                                   s600_tae_mm_f16_weight_t **out);
+void s600_tae_mm_f16_weight_free(s600_tae_mm_f16_weight_t *w);
+/* Alias for s600_tae_mm_f16_weight_free(); frees BPU device memory too. */
+void s600_tae_mm_f16_free(s600_tae_mm_f16_weight_t *w);
+
+/* C[M,N] = A[M,K] @ B[K,N]; A is half (host pointer, uint16_t bit patterns),
+ * B is a prepared weight handle (hi/lo weights stay in BPU device memory).
+ * s600_tae_mm_f16() writes fp16 output, s600_tae_mm_f16_f32out() writes
+ * float output; c_f16/c_f32 may be any host pointer (e.g. a host-mapped
+ * device tensor).  The call splits A, runs three ACU-only int8 kernels and
+ * combines on the host.  Small weights use the s600_run copy path with their
+ * host hi/lo copy; lm_head-sized weights (K*N >= 16M) use s600_run_ext_ex()
+ * with BPU-resident A/output scratch and clean_mask=0 (B is cleaned once in
+ * weight_prepare), avoiding per-call weight copies.  time_us, if non-NULL,
+ * receives the sum of the three hb_bpu_core_process times (device time, not
+ * including host split/combine/session maintenance).
+ *
+ * Accuracy (board-measured, synthetic fp16 Qwen3-like data): f32 output
+ * relL2 <= 3.1e-5; fp16 output relL2 ~2.1e-4 (dominated by fp16 rounding).
+ * Requires finite inputs and, for the fp16-output variant, values in the fp16
+ * range.  Requires M in {1,16} and a supported (K,N) from
+ * s600_tae_mm_f16_supported().  The call is not thread-safe (process-wide
+ * BPU/host scratch); callers should serialize it.  Requires a runtime with
+ * multi-session caching and s600_run_ext_ex().  Returns 0 on success. */
+int s600_tae_mm_f16(s600_ctx *ctx, int M, int K, int N,
+                    const uint16_t *a_f16,
+                    const s600_tae_mm_f16_weight_t *w,
+                    uint16_t *c_f16, double *time_us);
+int s600_tae_mm_f16_f32out(s600_ctx *ctx, int M, int K, int N,
+                           const uint16_t *a_f16,
+                           const s600_tae_mm_f16_weight_t *w,
+                           float *c_f32, double *time_us);
+
+/* One-shot convenience: prepares B (including a temporary BPU device
+ * allocation), runs, and frees it.  Not for repeated calls; use
+ * weight_prepare + s600_tae_mm_f16 when B is reused. */
+int s600_tae_mm_f16_oneshot(s600_ctx *ctx, int M, int K, int N,
+                            const uint16_t *a_f16, const uint16_t *b_f16,
+                            int b_nk, uint16_t *c_f16, double *time_us);
+
 #ifdef __cplusplus
 }
 #endif
