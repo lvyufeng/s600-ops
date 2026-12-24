@@ -84,10 +84,15 @@ typedef struct s600_tae_mm_f16_weight s600_tae_mm_f16_weight_t;
 int s600_tae_mm_f16_supported(int M, int K, int N);
 
 /* Preprocess and cache a fp16 weight matrix for repeated matmuls.
- * b_f16 is a host pointer to K*N or N*K row-major fp16 values, given as
- * uint16_t bit patterns (same layout as numpy.float16 / torch.float16):
+ * b_f16 points to K*N or N*K row-major fp16 values, given as uint16_t bit
+ * patterns (same layout as numpy.float16 / torch.float16).  It may live in
+ * ordinary host memory OR in non-cacheable flag-0 BPU device memory (torch_fl
+ * / flagos tensors): the source is copied in bulk with a parallel memcpy and
+ * is never read element-by-element.  Layouts:
  *   b_nk == 0: b_f16[k*N + n]   (K x N)
  *   b_nk != 0: b_f16[n*K + k]   (N x K, PyTorch nn.Linear weight layout)
+ * Quantization is NEON-vectorized + multi-threaded (S600_TAE_THREADS, default
+ * all online CPUs) and bit-exact with the original scalar implementation.
  * The hi/lo int8 weights (2*K*N bytes) are written into one BPU device
  * allocation (host-mapped; usable directly by s600_run_ext_ex); the N
  * per-column float scales stay on the host.  For small weights
@@ -104,25 +109,30 @@ void s600_tae_mm_f16_weight_free(s600_tae_mm_f16_weight_t *w);
 /* Alias for s600_tae_mm_f16_weight_free(); frees BPU device memory too. */
 void s600_tae_mm_f16_free(s600_tae_mm_f16_weight_t *w);
 
-/* C[M,N] = A[M,K] @ B[K,N]; A is half (host pointer, uint16_t bit patterns),
- * B is a prepared weight handle (hi/lo weights stay in BPU device memory).
+/* C[M,N] = A[M,K] @ B[K,N]; A is half (uint16_t bit patterns), B is a
+ * prepared weight handle whose hi/lo weights stay in BPU device memory.
  * s600_tae_mm_f16() writes fp16 output, s600_tae_mm_f16_f32out() writes
- * float output; c_f16/c_f32 may be any host pointer (e.g. a host-mapped
- * device tensor).  The call splits A, runs three ACU-only int8 kernels and
- * combines on the host.  Small weights use the s600_run copy path with their
- * host hi/lo copy; lm_head-sized weights (K*N >= 16M) use s600_run_ext_ex()
- * with BPU-resident A/output scratch and clean_mask=0 (B is cleaned once in
- * weight_prepare), avoiding per-call weight copies.  time_us, if non-NULL,
- * receives the sum of the three hb_bpu_core_process times (device time, not
- * including host split/combine/session maintenance).
+ * float output.  a_f16, c_f16 and c_f32 may live in ordinary host memory OR
+ * in flag-0 BPU device memory: this module never scalar-reads/writes them
+ * element-by-element; A is memcpy'd to host scratch, all splitting/combining/
+ * scaling is done in host memory, and C is written back with one memcpy.
+ *
+ * Default path is ext: weights are not copied, A_hi/A_lo and the output use
+ * BPU scratch, and three s600_run_ext_ex() calls use clean_mask=0 (B is
+ * cleaned once in weight_prepare) and invalidate only the output.
+ * S600_TAE_MM_MODE=copy selects the s600_run copy path (host hi/lo copy for
+ * small weights), =auto selects the legacy lm_head-only heuristic.
+ * time_us, if non-NULL, receives the sum of the three hb_bpu_core_process
+ * times (device time, not including host split/combine/session maintenance).
  *
  * Accuracy (board-measured, synthetic fp16 Qwen3-like data): f32 output
  * relL2 <= 3.1e-5; fp16 output relL2 ~2.1e-4 (dominated by fp16 rounding).
  * Requires finite inputs and, for the fp16-output variant, values in the fp16
  * range.  Requires M in {1,16} and a supported (K,N) from
  * s600_tae_mm_f16_supported().  The call is not thread-safe (process-wide
- * BPU/host scratch); callers should serialize it.  Requires a runtime with
- * multi-session caching and s600_run_ext_ex().  Returns 0 on success. */
+ * BPU/host scratch and worker pool); callers should serialize it.  Requires a
+ * runtime with multi-session caching and s600_run_ext_ex().  Build with
+ * -pthread.  Returns 0 on success. */
 int s600_tae_mm_f16(s600_ctx *ctx, int M, int K, int N,
                     const uint16_t *a_f16,
                     const s600_tae_mm_f16_weight_t *w,

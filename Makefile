@@ -1,7 +1,7 @@
 # s600-ops — 板端原生 (aarch64) 构建；不依赖 hbdk / hbm / x86。
 CC      ?= gcc
-CFLAGS  ?= -O2 -g -Wall -Wextra -Iinclude
-LDFLAGS ?= -L/usr/hobot/lib -lbpu -Wl,-rpath,/usr/hobot/lib -lm
+CFLAGS  ?= -O2 -g -Wall -Wextra -Iinclude -pthread
+LDFLAGS ?= -L/usr/hobot/lib -lbpu -Wl,-rpath,/usr/hobot/lib -lm -pthread
 
 SRCS := $(wildcard src/*.c) $(wildcard src/*/*.c)
 OBJS := $(SRCS:.c=.o)

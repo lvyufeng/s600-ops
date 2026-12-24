@@ -86,7 +86,7 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `src/tae/tae_i8_mm_data.c` | Qwen3 生成的 C 数据（12 个 kernel；高区 LZ4 + 运行时填 quantInfo） |
 | `src/tae/tae_lz4.c` | LZ4 解码 + 共享 low 缓冲 |
 | `src/tae/tae_kernels.c` | `s600_tae_mm64_si8` / `s600_tae_mm64_f32` 封装 |
-| `src/tae/tae_mm_f16.c` | Qwen3 fp16→hi/lo、BPU 常驻权重与 `s600_tae_mm_f16*` 实现（hybrid：小 shape copy，lm_head `s600_run_ext_ex`） |
+| `src/tae/tae_mm_f16.c` | Qwen3 fp16→hi/lo、BPU 常驻权重与 `s600_tae_mm_f16*`（NEON+线程池 prepare，flag0 安全，默认 `s600_run_ext_ex`） |
 | `src/tae/tae_mm_f16_internal.h` | Qwen3 生成数据表接口（内部） |
 | `include/s600tae.h` | 对外声明 |
 | `tests/test_tae_si8.c` | 64³ si8 板上测试（vs int8 sim / fp64） |
@@ -94,6 +94,7 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `tests/test_tae_hilo.c` | 3-term hi/lo 板上测试（vs fp64） |
 | `tests/test_tae_mm_f16.c` | Qwen3 12 形状 fp16 matmul 板上数值/单 shape 稳态耗时测试 |
 | `tests/test_tae_mm_f16_seq.c` | Qwen3 7 投影 ×28 层混合序列 + lm_head 板端基准（含 shape 切换） |
+| `tests/test_tae_prepare_bench.c` | 模拟 torch_fl（flag0 权重/A/C）的 prepare + mm + 28 层序列基准 |
 | `docs/tae_acu_ir.md` | 逆向细节：image/blob/指令流/字段 |
 
 重新生成：
@@ -275,37 +276,45 @@ C[m,n] = sA[m]*sB[n] * (65536*o1[m,n] + 256*(o2[m,n] + o3[m,n]))
 
 **权重准备（一次）**：
 
-- `s600_tae_mm_f16_weight_prepare(K,N,b_f16,b_nk,&w)`：`b_f16` 是 **host 侧
-  fp16** 数组（`uint16_t` 位模式），支持 `b_nk=0`（K×N row-major）和
-  `b_nk=1`（N×K row-major，PyTorch `nn.Linear` weight 布局）。量化得到的
-  K×N hi/lo int8（`2*K*N` 字节）写入**一块 BPU device 分配并 CLEAN 一次**
-  （`lo` 紧接在 `hi` 后面，即 `b_dev` 偏移 `K*N` 处）；`N` 个 per-column
-  float scale 留在 host。handle 与 M 无关，可被 M=1/M=16 kernel 共用，两种
-  布局的量化结果逐位一致（板上 `b_nk=0` vs `b_nk=1` 对比）。
-- 小权重（`K*N < 16M` 元素，即除 lm_head 外的 Qwen3 形状）另外保留一份
-  host hi/lo 副本，供当前 copy 路径使用；lm_head 只保留 device 副本。
-- `s600_tae_mm_f16_weight_free(w)`（别名 `s600_tae_mm_f16_free(w)`）释放
-  BPU device 权重以及 host 副本/scale。
+- `b_f16` 既可以是普通 host 指针，也可以是 torch_fl/flagos 的 device 内存
+  （`hb_bpu_mem_alloc(K*N*2, 0)`，非 cacheable）。本模块**不对 `b_f16` 做逐元素
+  标量读**：先用批量 `memcpy` **并行**搬到 host 临时 buffer（18 线程时
+  flag0→host 实测 ~12.7 GB/s；单线程仅 ~1.5 GB/s），在 host 上做 NEON 量化，
+  结果先写 host（小权重直接写常驻 `hi_host/lo_host`，lm_head 写临时 buffer），
+  最后一次 `memcpy` 到 BPU device 并 CLEAN 一次（`lo` 紧跟 `hi`，`b_dev + K*N`）。
+- 量化公式与优化前标量实现逐位一致（同样的 `S600_HILO_SMAX`、`inv=1/(256*s)`、
+  `q_i8` 舍入/钳位；`r = x*(inv*256) - qh*256` 使用与旧编译器相同的单次 FMA
+  舍入；K 非 8 倍数走标量尾巴）。板上用旧/新库对 M=1/16、b_nk=0/1 及 lm_head
+  做了 hash 对比，输出 **bit-exact**；12 shape 精度表也逐项相同。
+- 线程数由环境变量 `S600_TAE_THREADS` 控制（默认
+  `sysconf(_SC_NPROCESSORS_ONLN)`，本板 18；`=1` 禁用线程池）。线程池常驻，
+  首次 prepare 时创建（创建开销不计入稳态；全模型首次使用的 ~3.9s 是
+  libbpu/driver 初始化，与本模块无关）。实测全模型 prepare：1 线程 4.23s、
+  4 线程 1.23s、8 线程 0.73s、18 线程约 0.57–0.74s。
+- 小权重（`K*N < 16M` 元素）保留 host hi/lo 副本供 copy 路径；lm_head 只保留
+  device 副本。`s600_tae_mm_f16_weight_free()`（别名
+  `s600_tae_mm_f16_free()`）释放 device 权重、host 副本和 scale。
 
 **每次调用**（`s600_tae_mm_f16()` / `_f32out()`）：
 
-- 激活 A 按行拆 hi/lo；`time_us` 返回 3 次 `hb_bpu_core_process` 的设备时间
-  之和（不含 host 拆分/合并、拷入/拷出、session 维护）。
-- 路径由 `mm_use_ext()` 选择（可用 `S600_TAE_MM_MODE=copy|ext|auto` 覆盖，
-  仅用于 benchmark）：
-  - **ext 路径**（`K*N >= 16M` 元素，当前只有 lm_head）：A_hi/A_lo 与输出放
-    BPU scratch；三次 `s600_run_ext_ex(ctx,k,bufs,3, clean_mask=0,
-    invalidate_mask=1<<2)`。B_hi/B_lo 在 prepare 时已 CLEAN，之后不再逐次
-    CLEAN；A 在拆分后由本模块手动 CLEAN；只 INVALIDATE 输出。权重不拷贝。
-  - **copy 路径**（其余小 shape）：使用 host hi/lo 副本 + host A/输出缓冲，
-    三次 `s600_run()`。runtime 的 copy session 按 kernel 身份缓存且支持多
-    session LRU，因此来回换 shape 不再重建；小 shape 的 3 次 host 拷贝比
-    ext 路径每个 term 重绑指针更便宜（见 §6.4 对比）。
-- 当前实现依赖 `src/runtime.c` 的**多 session 缓存、EXT 指针变化只重 patch
-  不重建、`s600_run_ext_ex()`**；本模块没有修改 runtime。
+- A、C 也可能是 flag0 device 内存：**本模块对 A/C 不做标量逐元素访问**。A
+  先按行 `memcpy` 到 host scratch（M≤16，逐行并行）再量化；所有 combine、
+  per-row/col scale 和 fp16 转换都在 host scratch 做，最后一次 `memcpy` 到
+  `c_f32`/`c_f16`。ext 路径的 BPU 输出 `g_out` 也先 `memcpy` 到 host 再合并。
+- 路径由 `mm_use_ext()` 选择（`S600_TAE_MM_MODE=ext|auto|copy` 覆盖；**默认
+  ext**）：ext 路径 A_hi/A_lo 与输出放 BPU scratch，三次
+  `s600_run_ext_ex(ctx,k,bufs,3, clean_mask=0, invalidate_mask=1<<2)`；B 在
+  prepare 时已 CLEAN，A 手动 CLEAN，只 INVALIDATE 输出。`auto` 是旧启发式
+  （仅 lm_head 走 ext），`copy` 强制 copy 路径（host hi/lo 副本 + `s600_run`）。
+- 依赖 `src/runtime.c` 的多 session 缓存、EXT binding 和
+  `s600_run_ext_ex()`；本模块没有修改 runtime。
+- 注意：真实 Qwen3 同一 kernel 有多个 weight handle（k/v、gate/up 以及 28 层
+  各自权重），ext 每个 handle 需要 3 个 binding；当前 runtime 默认
+  `S600_MAX_BINDINGS=4` 会触发 rebind（见 §6.4/§6.5）。runtime 修复前默认
+  ext 仍比 copy 快，但 binding 足够大时收益更明显。
 
-权重/scratch 是进程级 BPU/全局缓冲，API 非线程安全；应在 `s600_close()`
-之前释放 weight handle。
+权重/scratch 是进程级 BPU/host 全局缓冲，API 非线程安全；应在 `s600_close()`
+之前释放 weight handle。编译需要 `-pthread`（`Makefile` 已加）。
 
 ### 6.3 C API 与 Python 调用
 
@@ -337,7 +346,8 @@ C 侧典型用法：`s600_open()` 后，每块权重加载时调用一次
 `weight_prepare()`（把 hi/lo 写进 BPU device 内存），之后每次
 `s600_tae_mm_f16()`；结束必须用 `weight_free()`（或 `s600_tae_mm_f16_free()`）
 释放 device 内存，再 `s600_close()`。`_oneshot` 每次重做权重量化和 device
-分配，只适合测试。
+分配，只适合测试。`b_f16`/`a_f16`/`c_*` 都可以是 flag0 device 指针（内部用
+`memcpy`，不做标量逐元素访问）；`S600_TAE_THREADS` 控制 prepare 线程数。
 
 Python（ctypes）调用示例，供 s600ops backend / torchfl 接入：
 
@@ -379,97 +389,116 @@ lib.s600_close(ctx)
 - `tests/test_tae_mm_f16.c`：12 个 shape 的数值精度 + 单 shape 稳态耗时
   （同一 shape 连续调用；`make bin/tests/test_tae_mm_f16`，可带 `M K N iters`
   过滤）。
-- `tests/test_tae_mm_f16_seq.c`：混合序列基准（`make
-  bin/tests/test_tae_mm_f16_seq`，参数 `[M] [layers] [include_lm]`）；5 种投影
-  shape 各 prepare 一次，按真实层顺序 `q,k,v,o,gate,up,down` 跑 28 层，再跑
-  一次 lm_head，全程在同一个 `s600_ctx` 上，能把 shape 切换/session
-  复用/重绑都计入。
+- `tests/test_tae_mm_f16_seq.c`：5 个唯一投影 weight handle（k/v、gate/up
+  复用同一 handle）按真实层顺序跑 28 层 + lm_head，同一个 `s600_ctx`；用于
+  对比 ext/auto/copy 和 session 模式。`make bin/tests/test_tae_mm_f16_seq`。
+- `tests/test_tae_prepare_bench.c`：**模拟 torch_fl/flagos**——权重源放在
+  `hb_bpu_mem_alloc(K*N*2, 0)`（flag 0），A/C 也在 flag 0；测 8 个命名权重
+  （q,k,v,o,gate,up,down,lm_head，各自独立 handle）的 prepare 时间、197 个
+  权重的全量 prepare 循环、flag0 A/C 的 mm 时间，以及 28 层混合序列。
+  `make bin/tests/test_tae_prepare_bench`。
 
 测试数据为确定性合成 fp16：B 为 `U(-0.08,0.08)` 乘 per-column 0.25–1.0 的
-scale，A 为 `U(-1,1)` 乘 per-row 0.25–1.0 的 scale；B 以 N×K PyTorch 布局
-生成。参考值从同一份 half 输入用 host float 点积计算。`wall` 为端到端 host
-时间（拆分、拷贝、合并、session 维护都计入；warmup 不计），`dev` 为 3 次
-`hb_bpu_core_process` 时间之和。小 shape 平均 20 次，M=1 lm_head 5 次，M=16
-lm_head 3 次。以下实测使用 **runtime 多 session 缓存 + `s600_run_ext_ex`**
-和本模块 hybrid 路径；板子为共享 S600，dev/wall 会随负载有约 10–30% 波动。
+scale，A 为 `U(-1,1)` 乘 per-row 0.25–1.0 scale；参考值从同一份 half 输入用
+host float 点积计算。`wall` 为端到端 host 时间（拆分/拷贝/合并/session 维护
+都计入；warmup 不计），`dev` 为 3 次 `hb_bpu_core_process` 时间之和。共享板
+负载高，wall/dev 随负载有约 10–30% 波动。**以下 mm 数字默认 `ext`，
+`S600_TAE_THREADS=18`，`S600_MAX_BINDINGS=4`（除非注明）。**
 
-单 shape 稳态（`test_tae_mm_f16`，lm_head 走 ext，小 shape 走 copy）：
+#### 数值
 
-M=1（decode）：
+12 shape 的 f32 relL2 全部 ≤3.1e-5，fp16 relL2 2.05e-4–2.16e-4，与优化前
+**逐项相同**；b_nk=0 与 b_nk=1 结果逐位一致。此外用优化前库与新库做 hash
+对比：M=1/16 × 5 组 (K,N)、b_nk=0/1 及 lm_head 输出全部 **bit-exact**
+（包括 f16/f32 输出）。`test_tae_prepare_bench` 还验证了 A/C 在 flag0 与
+host 两种位置时 f16/f32 输出逐位一致。
 
-| (K,N) | f32 relL2 | f32 maxabs | fp16 relL2 | fp16 maxabs | wall ms | dev ms |
-|---|---|---|---|---|---|---|
-| (1024,1024) | 3.041e-5 | 3.065e-5 | 2.082e-4 | 2.456e-4 | 0.823 | 0.495 |
-| (1024,2048) | 2.682e-5 | 3.439e-5 | 2.054e-4 | 4.903e-4 | 1.131 | 0.494 |
-| (1024,3072) | 2.742e-5 | 6.732e-5 | 2.135e-4 | 9.537e-4 | 1.484 | 0.551 |
-| (1024,151936) | 2.761e-5 | 4.512e-5 | 2.103e-4 | 4.948e-4 | 8.324 | 6.764 |
-| (2048,1024) | 2.678e-5 | 3.994e-5 | 2.082e-4 | 4.537e-4 | 1.134 | 0.492 |
-| (3072,1024) | 2.782e-5 | 3.412e-5 | 2.155e-4 | 3.548e-4 | 1.501 | 0.538 |
+#### weight_prepare（源在 flag0 device 内存，b_nk=1，T=18）
 
-M=16（prefill）：
+| 形状 | 元素数 | 实测 prepare（ms，跨轮次范围） |
+|---|---|---|
+| 1024×1024（k/v） | 1.05M | 0.88–1.72 |
+| 1024×2048（q） | 2.10M | 2.21–2.59 |
+| 2048×1024（o） | 2.10M | 1.83–2.59 |
+| 1024×3072（gate/up） | 3.15M | 3.06–4.70 |
+| 3072×1024（down） | 3.15M | 3.10–5.44 |
+| 1024×151936（lm_head） | 155.6M | 111–152 |
+| **全模型 197 权重循环** | 575M | **0.63–0.76 s** |
 
-| (K,N) | f32 relL2 | f32 maxabs | fp16 relL2 | fp16 maxabs | wall ms | dev ms |
-|---|---|---|---|---|---|---|
-| (1024,1024) | 2.734e-5 | 5.551e-5 | 2.080e-4 | 9.699e-4 | 1.404 | 0.490 |
-| (1024,2048) | 2.794e-5 | 7.072e-5 | 2.092e-4 | 9.689e-4 | 1.880 | 0.498 |
-| (1024,3072) | 2.712e-5 | 7.486e-5 | 2.089e-4 | 8.729e-4 | 2.434 | 0.582 |
-| (1024,151936) | 2.764e-5 | 9.319e-5 | 2.091e-4 | 1.024e-3 | 15.637 | 6.941 |
-| (2048,1024) | 2.788e-5 | 9.835e-5 | 2.100e-4 | 9.809e-4 | 2.167 | 0.511 |
-| (3072,1024) | 2.767e-5 | 1.173e-4 | 2.116e-4 | 1.020e-3 | 2.957 | 0.560 |
+- 目标：1024×1024 ≤3–5ms、全模型 ≤1.5s，均满足；优化前全模型首次 prepare
+  约 168s（其中 ~3.9s 是 libbpu/driver 首次 `hb_bpu_mem_alloc` 的一次性
+  初始化，独立于本模块）。
+- 线程数影响（全模型估算）：`S600_TAE_THREADS=1` 4.23s、`4` 1.23s、`8`
+  0.73s、`18` 0.57–0.76s。flag0→host 单线程 memcpy 仅 1.5GB/s，18 线程
+  12.7GB/s；权重源必须并行批量搬运，不能逐元素标量读。
 
-- f32 输出 relL2 全部 ≤3.1e-5（远优于 1e-3 目标）；fp16 输出 relL2
-  2.05e-4–2.16e-4，基本是 fp16 输出本身的取整噪声。
-- 每次 `core_process` 约 0.17–0.19ms 的固定提交开销；小 shape 3 次 dev 约
-  0.49–0.58ms；lm_head 的 dev 约 4.5–6.9ms（不同轮次/负载有波动）。
+#### 12 shape 单 shape 稳态（`test_tae_mm_f16`，ext，A/C 为 host）
 
-**混合序列**（`test_tae_mm_f16_seq`，28 层 × 7 投影 + lm_head 一次）：
+| (K,N) | M=1 wall/dev (ms) | M=16 wall/dev (ms) |
+|---|---|---|
+| (1024,1024) | 0.502 / 0.488 | 0.765 / 0.491 |
+| (1024,2048) | 0.509 / 0.491 | 1.024 / 0.492 |
+| (1024,3072) | 0.573 / 0.550 | 1.116 / 0.554 |
+| (2048,1024) | 0.520 / 0.502 | 0.779 / 0.502 |
+| (3072,1024) | 0.548 / 0.527 | 0.812 / 0.539 |
+| (1024,151936) | 7.391 / 6.783 | 11.430 / 6.931 |
 
-| 场景 | 投影 wall / dev（28 层） | lm_head（down 之后首次）wall / dev | 合计 wall / dev |
-|---|---|---|---|
-| M=1 decode | 240.987 / 102.741 ms | 6.217 / 4.510 ms | **247.204 / 107.251 ms** |
-| M=16（16 token 批） | 327.524 / 104.153 ms | 13.781 / 4.709 ms | **341.306 / 108.861 ms** |
+汇总（单 shape 稳态、同 shape 连续调用）：M=1 7 投影×28 层 wall 104.3ms /
+dev 100.7ms，lm_head 7.4/6.8ms，合计 111.7/107.4ms；M=16 合计
+190.0/108.4ms。
 
-- M=1 decode：投影 196 次 = 240.987ms（8.607ms/层，1.230ms/次），dev
-  102.741ms（3.669ms/层）。lm_head 从原来的 **55.043ms** 降到
-  **6.217ms**（dev 4.510ms，原 7.135ms）；合计 **247.204ms wall /
-  107.251ms dev**。对照纯 CPU fallback decode 0.84s/token，TAE mm 部分约占
-  29% wall / 13% device（注意这还只是矩阵乘部分，不是完整模型 token 时间）。
-- M=16：投影 327.524ms（11.697ms/层），dev 104.153ms；lm_head 13.781ms
-  （输出 9.7MB 的 3 次 host 合并占大头），dev 4.709ms；合计 341.306ms /
-  108.861ms。
-- 作为对比，同一新 runtime 下把 `S600_TAE_MM_MODE=ext` 全走 ext：M=1 合计
-  320.099ms / 107.837ms，M=16 合计 380.361ms / 111.423ms；即**小 shape 保留
-  copy 路径（hybrid）比全 ext 快约 73ms（M=1）/ 39ms（M=16）**。原因是 ext
-  路径每个 term 都改变 B/A 指针，需要 runtime 重绑（re-patch blob +
-  `hb_bpu_task_pt_config`）；小 shape 的 B 只有 1–3MB，3 次 host 拷贝比 3 次
-  重绑便宜；lm_head 有 155MB 权重，常驻收益远大于重绑成本。
-- **修正之前口径**：此前写的“7 投影×28 层 = wall 8.543ms / dev 3.681ms”
-  实际是**单层 7 次投影**（测试汇总漏乘 28）。旧 copy-only 每 shape 稳态的
-  ×28 值是 239.2ms / 103.1ms，但旧 runtime 单 session 下真实混合序列还会因
-  每次切 shape 重建 session 慢得多（旧 runtime + hybrid 实测为 425.574ms）。
-  本节的 247.204 / 107.251ms 才是带多 session 缓存的混合序列值。
-  `test_tae_mm_f16` 的汇总现在同时打印 per-layer 和 ×28 两行，避免再混淆。
+#### 混合序列（`test_tae_mm_f16_seq`，5 个唯一 weight handle，28 层 + lm_head）
+
+| 模式 | M=1 wall / dev | M=16 wall / dev |
+|---|---|---|
+| **ext（默认）** | **130.3–135.0 / 104.3–108.5 ms** | **215.4–217.4 / 108.8–109.1 ms** |
+| auto（仅 lm_head ext） | 262.9 / 108.0 ms | 382.3 / 110.0 ms |
+| copy | 316.4 / 109.8 ms | 497.5 / 115.3 ms |
+
+ext 在 5-handle 场景下比 auto 快约 2 倍（小 shape 不再每次拷 3 份 B）。
+
+#### flag0 A/C 与多 handle（`test_tae_prepare_bench`，8 个独立 handle）
+
+- 目标场景 A/C 均为 flag0 device 内存，所有 shape 的 f16/f32 输出与 host
+  A/C 逐位一致；无逐元素标量访问（否则 M=16 lm_head 会到秒级）。
+- 每 shape（ext，flag0 A/C）：M=1 小 shape 0.55–0.69ms、lm_head 5.2–7.5ms；
+  M=16 小 shape 0.86–1.23ms、lm_head 9.3–11.5ms。
+- 28 层 + lm_head 序列（当前 `S600_MAX_BINDINGS=4`）：
+
+| 模式 | M=1 wall / dev | M=16 wall / dev |
+|---|---|---|
+| ext（默认） | 273.5–275.6 / 109.6–111.3 ms | 366.8–372.0 / 111.9–113.8 ms |
+| auto | 265.6 / 107.1 ms | 384.7 / 110.0 ms |
+| copy | 311.6 / 109.6 ms | 447.4 / 113.4 ms |
+
+- **binding 限制**：ext 每个 weight handle 需要 3 个 binding（Bhi/Ahi、Blo/Ahi、
+  Bhi/Alo）。真实 Qwen3 同一 kernel 有 k/v、gate/up 及 28 层各自权重，共
+  56 个 handle（168 个 binding）；prefill + decode 合计约 591 个。当前
+  `S600_MAX_BINDINGS=4` 下，8-handle bench 的序列出现 ~1030 次 rebind
+  （stats 可见），把 ext 拉到和 auto 接近。用 `-DS600_MAX_BINDINGS=128`
+  重编 runtime 后（不改代码）rebind=0，同 bench 的 ext 降到 M=1
+  **127.4ms / 106.6ms dev**、M=16 **210.1ms / 108.7ms dev**。因此 runtime
+  子代理正在实现动态 binding/全局 task 预算；本模块默认保持 ext，并可用
+  `S600_TAE_MM_MODE=auto|copy` 回退。
 
 ### 6.5 限制与后续
 
 - 只支持 `M∈{1,16}` 和上述 6 组 `(K,N)`；其它 T/形状需要新增 oracle
   capture/IR，或由调用方回退。`s600_tae_mm_f16_supported()` 可查询。
-- 设备 kernel 是 per-shape IR，不是由 (M,N,K) 闭式合成；12 份 IR 在
-  `kernels/tae/ir_qwen/`。
-- 权重常驻 BPU device；小权重为 copy 路径另留 host hi/lo 副本（28 层投影
-  约 0.88GB host + 0.88GB device；lm_head 仅 device 311MB）。若后续所有
-  shape 都走 ext（需要进一步降低重绑开销或合并 3 term），可以去掉 host 副本。
-- 当前小 shape 走 copy 路径，单次约 1.23ms（M=1）/ 1.67ms（M=16），其中
-  设备仅约 0.52ms / 0.51ms；剩余是 host 拆分/合并和 runtime 拷贝/提交。
-  下一步可以把 B 拷贝和提交进一步融合，或让 ext 重绑成本低于小拷贝，从而
-  全 shape 用 ext，把投影 wall 向 device 的约 103ms / 28 层靠拢。
-- lm_head 的 M=16 wall（≈14ms）仍高于 dev（≈4.7ms），主要花在 9.7MB 输出的
-  3 次 host 读取/合并；后续可做融合合并/NEON 或把 3 次输出合并到设备端。
-- M=1 lm_head dev 在 4.5–6.9ms 之间波动（共享板负载），wall 6–8ms；lm_head
-  权重 `prepare` 需要读 311MB fp16 并写 311MB int8 到 device，是一次性的。
-- API 非线程安全（进程级 BPU scratch 与 host A/输出缓冲）；应在
-  `s600_close()` 之前释放所有 weight handle。
-- 本表用合成 fp16 分布验证；真实 Qwen3 权重/端到端 decode 由 torchfl 接入
-  后验证。`python/` 侧本次未改；上面给出 ctypes 调用方式。
-- 依赖 runtime 的 `s600_run_ext_ex()`、多 session LRU 和 EXT 指针重绑；本模块
-  没有修改 `src/runtime.c`。
+- `K` 需为 8 的倍数（全部支持形状满足）；`b_nk=0` 路径也做了向量化，但
+  Qwen3/torch_fl 主路径是 `b_nk=1`（PyTorch Linear 布局）。
+- 权重常驻 BPU device；小权重另留 host hi/lo 副本供 copy 路径（28 层投影约
+  0.88GB host + 0.88GB device；lm_head 仅 device 311MB）。prepare 的 lm_head
+  峰值 host 额外 ~622MB（源拷贝 + hi/lo 临时）。
+- A/C 若来自 flag0 device 内存，所有访问都通过 `memcpy`；调用方不要在
+  别的代码里对大块 flag0 内存做 `volatile` 标量读（板子实测会拖垮/打崩）。
+- `S600_TAE_THREADS` 在首次 prepare/默认线程数时读取一次；线程池常驻进程。
+  API 非线程安全（进程级 BPU/host scratch 与共享线程池）；应在 `s600_close()`
+  之前释放所有 weight handle。
+- 默认 ext 依赖 runtime 的 `s600_run_ext_ex()` 和多 session/binding；当前
+  `S600_MAX_BINDINGS=4` 在多 weight handle 场景会 rebind，等待 runtime 的
+  动态 binding 修复后复测；`S600_TAE_MM_MODE=auto` 可规避 binding 抖动。
+- 本表用合成 fp16 分布验证；真实 Qwen3 权重/端到端 decode/prefill 由 torchfl
+  接入后验证。`python/` 侧本次未改；上面给出 ctypes 调用方式。
+- 构建：`Makefile` 的 `CFLAGS`/`LDFLAGS` 增加 `-pthread`（本模块使用持久化
+  pthread 线程池做 prepare 并行和 mm 的 host combine/finalize 并行）。
