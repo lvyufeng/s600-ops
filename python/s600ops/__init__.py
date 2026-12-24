@@ -97,6 +97,8 @@ class CacheStats(ctypes.Structure):
         ("builds", ctypes.c_uint64),
         ("binding_builds", ctypes.c_uint64),
         ("rebinds", ctypes.c_uint64),
+        ("task_evictions", ctypes.c_uint64),
+        ("ntasks", ctypes.c_uint64),
         ("nsessions", ctypes.c_uint32),
     ]
 
@@ -516,6 +518,8 @@ class Context:
             "misses": int(st.misses),
             "evictions": int(st.evictions),
             "rebinds": int(st.rebinds),
+            "task_evictions": int(st.task_evictions),
+            "ntasks": int(st.ntasks),
             "builds": int(st.builds),
             "binding_builds": int(st.binding_builds),
             "nsessions": int(st.nsessions),

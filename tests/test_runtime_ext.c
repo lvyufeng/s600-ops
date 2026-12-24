@@ -504,10 +504,12 @@ int main(int argc, char **argv)
     /* ============================================================ */
     /* 2b. rebind path: more pointer sets than binding slots         */
     /* ============================================================ */
-    {
+    if (S600_MAX_BINDINGS > 14) {
+        printf("[rebind] skipped (S600_MAX_BINDINGS=%d > 14; forced-rebind "
+               "coverage is in test_runtime_capacity)\n",
+               S600_MAX_BINDINGS);
+    } else {
         int nbind = S600_MAX_BINDINGS;
-        if (nbind > 14)
-            nbind = 14;
         int nsets = nbind + 2;
         void *sets[16][4];
         CHECK(nbuf <= 4, "test assumes <=4 buffers");

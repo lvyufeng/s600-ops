@@ -10,7 +10,7 @@
  * Resource reuse (ctx cache):
  *   - the BPU core handle is opened lazily once per ctx and kept until
  *     s600_close() (core_open is the expensive part: seconds on the board);
- *   - a bounded LRU cache (S600_MAX_SESSIONS slots, default 64) of prepared
+ *   - a bounded LRU cache (S600_MAX_SESSIONS slots, default 256) of prepared
  *     sessions keyed by (mode, kernel identity) is kept in ctx.  Alternating
  *     kernels (Qwen3 projections, torchfl ops) hit cached sessions instead of
  *     rebuilding.
@@ -31,6 +31,14 @@
  *     task-only rebuild fallback if pt_config fails).  This makes TAE's
  *     3-term hi/lo pattern (3 fixed pointer sets per kernel) zero-rebind
  *     after warmup while still supporting dynamic pointers.
+ *   - A context-wide task budget (S600_MAX_TASKS, default 900, below the
+ *     measured ~1010 hb_bpu_task_alloc process limit) bounds the total number
+ *     of live task handles.  When the budget is full, a new binding first
+ *     retargets its own session's LRU binding; if that session has no binding
+ *     to give up, the global LRU binding is detached from its session and
+ *     retargeted to the new kernel (freeing/rebuilding the blob and task if
+ *     needed).  A session that loses its last binding is removed from the
+ *     session cache.
  *   - s600_reset() drops all cached sessions; s600_close() drops both the
  *     sessions and the core.
  *   - the kernel bytes/blobs are treated as immutable while cached: if the
@@ -50,6 +58,10 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
+
 #define S600_CTX_MAGIC 0x53363030u /* "S600" */
 
 #if S600_MAX_SESSIONS < 1
@@ -57,6 +69,9 @@
 #endif
 #if S600_MAX_BINDINGS < 1
 #error "S600_MAX_BINDINGS must be >= 1"
+#endif
+#if S600_MAX_TASKS < 1
+#error "S600_MAX_TASKS must be >= 1"
 #endif
 
 enum {
@@ -72,11 +87,13 @@ typedef struct {
 } kinfo_t;
 
 typedef struct {
-    void **ext_ptrs;   /* EXT: snapshot of caller pointers by idx; COPY: NULL */
+    void **ext_ptrs;    /* EXT: snapshot of caller pointers by idx; COPY: NULL */
     uint8_t *blob_copy;
     hb_bpu_task_t task;
     int task_ok;
-    uint64_t last_used; /* LRU stamp within session */
+    uint64_t last_used; /* LRU stamp within session/ctx */
+    uint32_t blob_cap;  /* allocated bytes in blob_copy */
+    uint32_t ext_cap;   /* allocated entries in ext_ptrs */
 } s600_binding;
 
 typedef struct s600_session {
@@ -113,6 +130,7 @@ struct s600_ctx {
     int core_ok;
     s600_session *sessions[S600_MAX_SESSIONS];
     uint32_t nsessions;
+    uint32_t ntasks; /* live task handles across all sessions */
     uint64_t clock;
     s600_cache_stats_t stats;
 };
@@ -314,19 +332,99 @@ static void **binding_ptrs(s600_session *s, s600_binding *b)
     return s->mode == SESSION_EXT ? b->ext_ptrs : s->ptrs;
 }
 
-static void binding_free(s600_binding *b)
+static void binding_task_free(s600_ctx *ctx, s600_binding *b)
+{
+    if (!b || !b->task_ok)
+        return;
+    hb_bpu_task_free(b->task);
+    b->task_ok = 0;
+    memset(&b->task, 0, sizeof(b->task));
+    if (ctx->ntasks)
+        ctx->ntasks--;
+}
+
+static int binding_task_alloc(s600_ctx *ctx, s600_binding *b, const char *who)
+{
+    if (ctx->ntasks >= S600_MAX_TASKS) {
+        fprintf(stderr, "%s: internal error: task budget exceeded (%u/%u)\n",
+                who, ctx->ntasks, (unsigned)S600_MAX_TASKS);
+        return -1;
+    }
+    hb_bpu_err_t rc = hb_bpu_task_alloc(&b->task, TASK_TYPE_SYNC);
+    if (rc != BPU_OK) {
+        fprintf(stderr, "%s: hb_bpu_task_alloc failed rc=%d (ntasks=%u)\n",
+                who, (int)rc, ctx->ntasks);
+        return -1;
+    }
+    b->task_ok = 1;
+    ctx->ntasks++;
+    return 0;
+}
+
+static void binding_free(s600_ctx *ctx, s600_binding *b)
 {
     if (!b)
         return;
-    if (b->task_ok)
-        hb_bpu_task_free(b->task);
-    free(b->blob_copy);
+    binding_task_free(ctx, b);
+    if (b->blob_copy)
+        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)b->blob_copy);
     free(b->ext_ptrs);
     memset(b, 0, sizeof(*b));
 }
 
+/* The blob copy must live in BPU-accessible memory: when pt_config gets a
+ * BPU-resident blob, hbdk_task_parse references it directly instead of
+ * allocating a per-core task-data buffer for every task (which costs 4 fds and
+ * 4 IOMMU mappings per task, exhausting the process around ~250-500 tasks).
+ * With a BPU blob 900+ tasks fit comfortably and only one BPU handle is used
+ * per binding. */
+static int binding_ensure_blob(s600_binding *b, size_t n, const char *who)
+{
+    if (n > UINT32_MAX) {
+        fprintf(stderr, "%s: blob_len %zu too large\n", who, n);
+        return -1;
+    }
+    size_t need = n ? n : 1;
+    if (b->blob_copy && b->blob_cap >= need)
+        return 0;
+    if (b->blob_copy) {
+        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)b->blob_copy);
+        b->blob_copy = NULL;
+        b->blob_cap = 0;
+    }
+    bpu_addr_t a = hb_bpu_mem_alloc((uint64_t)need, BPU_CACHEABLE);
+    if (!a) {
+        fprintf(stderr, "%s: hb_bpu_mem_alloc(%zu, BPU_CACHEABLE) failed for blob\n",
+                who, need);
+        return -1;
+    }
+    b->blob_copy = (uint8_t *)(uintptr_t)a;
+    b->blob_cap = (uint32_t)need;
+    return 0;
+}
+
+static int binding_ensure_ext(s600_binding *b, size_t n, const char *who)
+{
+    if (n > UINT32_MAX) {
+        fprintf(stderr, "%s: too many ext pointers (%zu)\n", who, n);
+        return -1;
+    }
+    size_t need = n ? n : 1;
+    if (b->ext_ptrs && b->ext_cap >= need)
+        return 0;
+    void **p = realloc(b->ext_ptrs, need * sizeof(*p));
+    if (!p) {
+        fprintf(stderr, "%s: out of memory allocating ext pointers (%zu)\n",
+                who, n);
+        return -1;
+    }
+    b->ext_ptrs = p;
+    b->ext_cap = (uint32_t)need;
+    return 0;
+}
+
 /* Write all patches into b->blob_copy from the binding's buffer pointers and
- * the session image. */
+ * the process-wide shared image. */
 static void patch_binding_blob(s600_session *s, s600_binding *b,
                                const s600_kernel_t *k)
 {
@@ -366,92 +464,96 @@ static void patch_binding_blob(s600_session *s, s600_binding *b,
     }
 }
 
-/* Build a new binding (blob copy + task + pt_config).  No image work.
- * `ext_bufs` is only used for SESSION_EXT.  On failure the binding is left
- * zeroed (cleaned up). */
-static int binding_build(s600_session *s, s600_binding *b,
-                         const s600_kernel_t *k, const kinfo_t *ki,
-                         void *const *ext_bufs, const char *who)
+/* Prepare dst's binding data (blob copy + patches + ext pointer snapshot)
+ * without touching the task handle.  `ext_bufs` is only used for EXT. */
+static int binding_prepare(s600_session *dst, s600_binding *b,
+                           const s600_kernel_t *k, const kinfo_t *ki,
+                           void *const *ext_bufs, const char *who)
 {
-    size_t nalloc = ki->nbuf ? ki->nbuf : 1;
-    memset(b, 0, sizeof(*b));
-
-    if (s->mode == SESSION_EXT) {
-        b->ext_ptrs = calloc(nalloc, sizeof(*b->ext_ptrs));
-        if (!b->ext_ptrs) {
-            fprintf(stderr, "%s: out of memory allocating ext pointers\n", who);
+    if (dst->mode == SESSION_EXT) {
+        size_t nalloc = ki->nbuf ? ki->nbuf : 1;
+        if (!ext_bufs) {
+            fprintf(stderr, "%s: internal error: EXT binding without bufs\n", who);
             return -1;
         }
+        if (binding_ensure_ext(b, nalloc, who) != 0)
+            return -1;
+        memset(b->ext_ptrs, 0, nalloc * sizeof(*b->ext_ptrs));
         for (size_t i = 0; i < k->nbufs; ++i) {
             uint32_t idx = k->bufs[i].idx;
             b->ext_ptrs[idx] = (void *)ext_bufs[idx];
         }
+    } else if (b->ext_ptrs) {
+        free(b->ext_ptrs);
+        b->ext_ptrs = NULL;
+        b->ext_cap = 0;
     }
 
-    b->blob_copy = malloc(k->blob_len);
-    if (!b->blob_copy) {
-        fprintf(stderr, "%s: out of memory for blob copy (%zu bytes)\n",
-                who, k->blob_len);
-        binding_free(b);
+    if (binding_ensure_blob(b, k->blob_len, who) != 0)
         return -1;
-    }
     memcpy(b->blob_copy, k->blob, k->blob_len);
-    patch_binding_blob(s, b, k);
+    patch_binding_blob(dst, b, k);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)b->blob_copy, k->blob_len,
+                           BPU_MEM_CLEAN);
+    return 0;
+}
 
-    hb_bpu_err_t rc = hb_bpu_task_alloc(&b->task, TASK_TYPE_SYNC);
-    if (rc != BPU_OK) {
-        fprintf(stderr, "%s: hb_bpu_task_alloc failed rc=%d\n", who, (int)rc);
-        binding_free(b);
+/* Build a brand-new binding (blob copy + task + pt_config).  No image work.
+ * On failure the slot is left zeroed. */
+static int binding_build_fresh(s600_ctx *ctx, s600_session *s,
+                               s600_binding *b, const s600_kernel_t *k,
+                               const kinfo_t *ki, void *const *ext_bufs,
+                               const char *who)
+{
+    memset(b, 0, sizeof(*b));
+    if (binding_prepare(s, b, k, ki, ext_bufs, who) != 0) {
+        binding_free(ctx, b);
         return -1;
     }
-    b->task_ok = 1;
-    rc = hb_bpu_task_pt_config(b->task, b->blob_copy, (uint32_t)k->blob_len);
+    if (binding_task_alloc(ctx, b, who) != 0) {
+        binding_free(ctx, b);
+        return -1;
+    }
+    hb_bpu_err_t rc = hb_bpu_task_pt_config(b->task, b->blob_copy,
+                                            (uint32_t)k->blob_len);
     if (rc != BPU_OK) {
         fprintf(stderr, "%s: hb_bpu_task_pt_config failed rc=%d\n",
                 who, (int)rc);
-        binding_free(b);
+        binding_free(ctx, b);
         return -1;
     }
     return 0;
 }
 
-/* Retarget an existing EXT binding to new caller pointers: re-patch the
- * existing blob copy (addr/dev/host change, img* unchanged) and call
- * hb_bpu_task_pt_config() on the existing task.  If pt_config fails, fall
- * back to recreating only the task (no image alloc/copy). */
-static int binding_rebind_ext(s600_session *s, s600_binding *b,
-                              const s600_kernel_t *k,
-                              void *const *ext_bufs, const char *who)
+/* Retarget an existing binding to a (possibly different) destination session's
+ * kernel and pointer set.  Reuses the task if pt_config succeeds; frees and
+ * rebuilds the task if pt_config fails or no task exists. */
+static int binding_retarget(s600_ctx *ctx, s600_session *dst,
+                            s600_binding *b, const s600_kernel_t *k,
+                            const kinfo_t *ki, void *const *ext_bufs,
+                            const char *who)
 {
-    for (size_t i = 0; i < k->nbufs; ++i) {
-        uint32_t idx = k->bufs[i].idx;
-        if (s->present[idx])
-            b->ext_ptrs[idx] = (void *)ext_bufs[idx];
-    }
-    patch_binding_blob(s, b, k);
+    if (binding_prepare(dst, b, k, ki, ext_bufs, who) != 0)
+        return -1;
 
+    if (b->task_ok) {
+        hb_bpu_err_t rc = hb_bpu_task_pt_config(b->task, b->blob_copy,
+                                                (uint32_t)k->blob_len);
+        if (rc == BPU_OK)
+            return 0;
+        fprintf(stderr, "%s: pt_config on existing task failed rc=%d; "
+                        "rebuilding task only\n", who, (int)rc);
+        binding_task_free(ctx, b);
+    }
+    if (binding_task_alloc(ctx, b, who) != 0)
+        return -1;
     hb_bpu_err_t rc = hb_bpu_task_pt_config(b->task, b->blob_copy,
                                             (uint32_t)k->blob_len);
     if (rc != BPU_OK) {
-        fprintf(stderr, "%s: pt_config on existing task failed rc=%d; "
-                        "rebuilding task only\n", who, (int)rc);
-        hb_bpu_task_free(b->task);
-        b->task_ok = 0;
-        memset(&b->task, 0, sizeof(b->task));
-        rc = hb_bpu_task_alloc(&b->task, TASK_TYPE_SYNC);
-        if (rc != BPU_OK) {
-            fprintf(stderr, "%s: task_alloc (rebind fallback) failed rc=%d\n",
-                    who, (int)rc);
-            return -1;
-        }
-        b->task_ok = 1;
-        rc = hb_bpu_task_pt_config(b->task, b->blob_copy,
-                                   (uint32_t)k->blob_len);
-        if (rc != BPU_OK) {
-            fprintf(stderr, "%s: pt_config (rebind fallback) failed rc=%d\n",
-                    who, (int)rc);
-            return -1;
-        }
+        fprintf(stderr, "%s: pt_config (retarget fallback) failed rc=%d\n",
+                who, (int)rc);
+        binding_task_free(ctx, b);
+        return -1;
     }
     return 0;
 }
@@ -460,12 +562,12 @@ static int binding_rebind_ext(s600_session *s, s600_binding *b,
 /* sessions                                                            */
 /* ------------------------------------------------------------------ */
 
-static void session_free(s600_session *s)
+static void session_free(s600_ctx *ctx, s600_session *s)
 {
     if (!s)
         return;
     for (size_t i = 0; i < s->nbindings && i < S600_MAX_BINDINGS; ++i)
-        binding_free(&s->bindings[i]);
+        binding_free(ctx, &s->bindings[i]);
     if (s->mode == SESSION_COPY && s->ptrs) {
         for (size_t j = 0; j < s->nbuf; ++j) {
             if (s->present && s->present[j] && s->ptrs[j])
@@ -488,8 +590,8 @@ static int same_kernel_fields(const s600_session *s, const s600_kernel_t *k)
            s->patches == k->patches && s->npatches_k == k->npatches;
 }
 
-/* Build the shared per-kernel part of a session: buffer metadata, image, and
- * (for COPY) owned BPU data buffers.  Bindings are built separately. */
+/* Build the shared per-kernel part of a session: buffer metadata and (for
+ * COPY) owned BPU data buffers.  Bindings are built separately. */
 static int session_build_shared(s600_session *s, const s600_kernel_t *k,
                                 const kinfo_t *ki, int mode, const char *who)
 {
@@ -536,10 +638,6 @@ static int session_build_shared(s600_session *s, const s600_kernel_t *k,
             s->alloc_sz[d->idx] = d->size;
         }
     }
-
-    /* The BPU image itself is process-wide (g_shared_image) and is copied in
-     * by shared_image_activate() before each run. */
-    (void)who;
     return 0;
 }
 
@@ -558,7 +656,7 @@ static int ensure_core(s600_ctx *ctx, const char *who)
 }
 
 /* ------------------------------------------------------------------ */
-/* session cache (bounded LRU)                                         */
+/* session cache (bounded LRU + global task budget)                    */
 /* ------------------------------------------------------------------ */
 
 static s600_session *session_find(s600_ctx *ctx, int mode,
@@ -577,27 +675,41 @@ static s600_session *session_find(s600_ctx *ctx, int mode,
     return NULL;
 }
 
+static void session_unlink(s600_ctx *ctx, s600_session *victim)
+{
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        if (ctx->sessions[i] == victim) {
+            ctx->sessions[i] = NULL;
+            if (ctx->nsessions)
+                ctx->nsessions--;
+            return;
+        }
+    }
+}
+
+static void session_evict_specific(s600_ctx *ctx, s600_session *victim)
+{
+    if (!victim)
+        return;
+    session_unlink(ctx, victim);
+    session_free(ctx, victim);
+    ctx->stats.evictions++;
+}
+
 /* Free the least-recently-used session.  Returns 1 if one was evicted. */
 static int session_evict_lru(s600_ctx *ctx)
 {
-    size_t best = 0;
     s600_session *victim = NULL;
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         s600_session *s = ctx->sessions[i];
         if (!s)
             continue;
-        if (!victim || s->last_used < victim->last_used) {
+        if (!victim || s->last_used < victim->last_used)
             victim = s;
-            best = i;
-        }
     }
     if (!victim)
         return 0;
-    ctx->sessions[best] = NULL;
-    if (ctx->nsessions)
-        ctx->nsessions--;
-    session_free(victim);
-    ctx->stats.evictions++;
+    session_evict_specific(ctx, victim);
     return 1;
 }
 
@@ -605,25 +717,180 @@ static int session_evict_lru(s600_ctx *ctx)
  * task/memory pressure).  Returns 1 if a session was evicted. */
 static int session_evict_other_lru(s600_ctx *ctx, s600_session *exclude)
 {
-    size_t best = 0;
     s600_session *victim = NULL;
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         s600_session *s = ctx->sessions[i];
         if (!s || s == exclude)
             continue;
-        if (!victim || s->last_used < victim->last_used) {
+        if (!victim || s->last_used < victim->last_used)
             victim = s;
-            best = i;
-        }
     }
     if (!victim)
         return 0;
-    ctx->sessions[best] = NULL;
-    if (ctx->nsessions)
-        ctx->nsessions--;
-    session_free(victim);
-    ctx->stats.evictions++;
+    session_evict_specific(ctx, victim);
     return 1;
+}
+
+static size_t binding_lru_index(const s600_session *s)
+{
+    size_t victim = 0;
+    for (size_t i = 1; i < s->nbindings; ++i) {
+        if (s->bindings[i].last_used < s->bindings[victim].last_used)
+            victim = i;
+    }
+    return victim;
+}
+
+/* Detach binding `idx` from s, swapping the last binding into its slot.  The
+ * caller receives ownership of the returned binding (task included). */
+static s600_binding session_take_binding(s600_session *s, size_t idx)
+{
+    s600_binding b = s->bindings[idx];
+    s->nbindings--;
+    if (idx != s->nbindings)
+        s->bindings[idx] = s->bindings[s->nbindings];
+    memset(&s->bindings[s->nbindings], 0, sizeof(s600_binding));
+    return b;
+}
+
+static int find_global_lru_binding(s600_ctx *ctx, const s600_session *exclude,
+                                   s600_session **out_s, size_t *out_i)
+{
+    s600_session *vs = NULL;
+    size_t vi = 0;
+    uint64_t best = 0;
+    int found = 0;
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        s600_session *s = ctx->sessions[i];
+        if (!s || s == exclude)
+            continue;
+        for (size_t j = 0; j < s->nbindings; ++j) {
+            if (!s->bindings[j].task_ok)
+                continue;
+            uint64_t lu = s->bindings[j].last_used;
+            if (!found || lu < best) {
+                found = 1;
+                best = lu;
+                vs = s;
+                vi = j;
+            }
+        }
+    }
+    if (!found)
+        return 0;
+    *out_s = vs;
+    *out_i = vi;
+    return 1;
+}
+
+/* Acquire a binding for pointer set `ext_bufs` in session s.  The exact-match
+ * lookup has already been done by the caller for EXT.  Handles the per-session
+ * binding cap and the ctx-wide S600_MAX_TASKS budget.
+ *
+ * Budget policy: this session's LRU binding is always considered first; when
+ * the global LRU binding of another session is strictly older, that binding is
+ * reclaimed instead so a newly-used session cannot be starved down to one
+ * binding (pure own-session-first thrashing under a mixed M=1/M=16 workload).
+ * Ties prefer the requesting session. */
+static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
+                                             const s600_kernel_t *k,
+                                             const kinfo_t *ki,
+                                             void *const *ext_bufs,
+                                             const char *who)
+{
+    unsigned max_tries = (unsigned)S600_MAX_SESSIONS +
+                         (unsigned)S600_MAX_TASKS + 8u;
+    for (unsigned tries = 0; tries < max_tries; ++tries) {
+        int has_room = s->nbindings < S600_MAX_BINDINGS;
+        int has_budget = ctx->ntasks < S600_MAX_TASKS;
+
+        if (has_room && has_budget) {
+            s600_binding *b = &s->bindings[s->nbindings];
+            if (binding_build_fresh(ctx, s, b, k, ki, ext_bufs, who) == 0) {
+                b->last_used = ++ctx->clock;
+                s->nbindings++;
+                ctx->stats.binding_builds++;
+                return b;
+            }
+            if (s->nbindings == 0) {
+                if (session_evict_other_lru(ctx, s))
+                    continue;
+                return NULL;
+            }
+            /* Build failed: retarget one of this session's existing bindings. */
+            size_t oi = binding_lru_index(s);
+            if (binding_retarget(ctx, s, &s->bindings[oi], k, ki, ext_bufs,
+                                 who) == 0) {
+                s->bindings[oi].last_used = ++ctx->clock;
+                ctx->stats.rebinds++;
+                return &s->bindings[oi];
+            }
+            s600_binding dead = session_take_binding(s, oi);
+            binding_free(ctx, &dead);
+            continue;
+        }
+
+        if (!has_room) {
+            /* Per-session binding cap: retarget this session's LRU binding. */
+            size_t oi = binding_lru_index(s);
+            int budget_full = ctx->ntasks >= S600_MAX_TASKS;
+            if (binding_retarget(ctx, s, &s->bindings[oi], k, ki, ext_bufs,
+                                 who) == 0) {
+                s->bindings[oi].last_used = ++ctx->clock;
+                ctx->stats.rebinds++;
+                if (budget_full)
+                    ctx->stats.task_evictions++;
+                return &s->bindings[oi];
+            }
+            s600_binding dead = session_take_binding(s, oi);
+            binding_free(ctx, &dead);
+            continue;
+        }
+
+        /* Global budget is full and this session has room: pick the LRU
+         * between this session's own binding and other sessions' bindings. */
+        s600_session *vs = NULL;
+        size_t vi = 0;
+        int have_glob = find_global_lru_binding(ctx, s, &vs, &vi);
+        if (s->nbindings > 0) {
+            size_t oi = binding_lru_index(s);
+            if (!have_glob ||
+                s->bindings[oi].last_used <= vs->bindings[vi].last_used) {
+                if (binding_retarget(ctx, s, &s->bindings[oi], k, ki,
+                                     ext_bufs, who) == 0) {
+                    s->bindings[oi].last_used = ++ctx->clock;
+                    ctx->stats.rebinds++;
+                    ctx->stats.task_evictions++;
+                    return &s->bindings[oi];
+                }
+                s600_binding dead = session_take_binding(s, oi);
+                binding_free(ctx, &dead);
+                continue;
+            }
+        }
+        if (!have_glob)
+            return NULL;
+        s600_binding moved;
+        if (vs->nbindings == 1) {
+            moved = session_take_binding(vs, 0);
+            session_unlink(ctx, vs);
+            session_free(ctx, vs); /* nbindings == 0: only shared resources */
+            ctx->stats.evictions++;
+        } else {
+            moved = session_take_binding(vs, vi);
+        }
+        if (binding_retarget(ctx, s, &moved, k, ki, ext_bufs, who) == 0) {
+            moved.last_used = ++ctx->clock;
+            s->bindings[s->nbindings++] = moved;
+            ctx->stats.task_evictions++;
+            return &s->bindings[s->nbindings - 1];
+        }
+        binding_free(ctx, &moved);
+        /* The failed retarget may have freed a task; loop and retry. */
+    }
+    fprintf(stderr, "%s: binding acquisition failed after %u attempts\n",
+            who, max_tries);
+    return NULL;
 }
 
 /* Build and insert a new session (shared resources + first binding).  If the
@@ -652,24 +919,23 @@ static s600_session *session_create(s600_ctx *ctx, const s600_kernel_t *k,
             return NULL;
         }
         if (session_build_shared(s, k, ki, mode, who) != 0) {
-            session_free(s);
+            session_free(ctx, s);
             if (session_evict_lru(ctx))
                 continue;
             return NULL;
         }
-        if (binding_build(s, &s->bindings[0], k, ki, ext_bufs, who) != 0) {
-            session_free(s);
+        s600_binding *b = session_acquire_binding(ctx, s, k, ki, ext_bufs, who);
+        if (!b) {
+            session_free(ctx, s);
             if (session_evict_lru(ctx))
                 continue;
             return NULL;
         }
-        s->nbindings = 1;
-        s->bindings[0].last_used = ++ctx->clock;
+        (void)b;
         s->last_used = ++ctx->clock;
         ctx->sessions[slot] = s;
         ctx->nsessions++;
         ctx->stats.builds++;
-        ctx->stats.binding_builds++;
         return s;
     }
 }
@@ -687,7 +953,7 @@ static s600_session *get_session_copy(s600_ctx *ctx, const s600_kernel_t *k,
 static int binding_ptrs_match(const s600_session *s, const s600_binding *b,
                               const kinfo_t *ki, void *const *ext_bufs)
 {
-    if (s->nbuf != ki->nbuf)
+    if (s->nbuf != ki->nbuf || !b->ext_ptrs)
         return 0;
     for (size_t j = 0; j < ki->nbuf; ++j) {
         if (!s->present[j])
@@ -711,47 +977,8 @@ static s600_binding *get_ext_binding(s600_ctx *ctx, s600_session *s,
             return b;
         }
     }
-
-    /* 2) free binding slot: build a new binding (no image alloc/copy) */
-    while (s->nbindings < S600_MAX_BINDINGS) {
-        s600_binding *b = &s->bindings[s->nbindings];
-        if (binding_build(s, b, k, ki, ext_bufs, who) == 0) {
-            b->last_used = ++ctx->clock;
-            s->nbindings++;
-            ctx->stats.binding_builds++;
-            return b;
-        }
-        /* binding_build cleaned the slot; maybe task/memory pressure */
-        if (!session_evict_other_lru(ctx, s))
-            return NULL;
-    }
-
-    /* 3) all bindings in use: retarget the LRU binding in place */
-    size_t victim = 0;
-    for (size_t i = 1; i < s->nbindings; ++i) {
-        if (s->bindings[i].last_used < s->bindings[victim].last_used)
-            victim = i;
-    }
-    s600_binding *b = &s->bindings[victim];
-    if (binding_rebind_ext(s, b, k, ext_bufs, who) == 0) {
-        b->last_used = ++ctx->clock;
-        ctx->stats.rebinds++;
-        return b;
-    }
-
-    /* rebind failed: drop the victim and try a fresh binding in its place */
-    binding_free(b);
-    for (size_t i = victim + 1; i < s->nbindings; ++i)
-        s->bindings[i - 1] = s->bindings[i];
-    s->nbindings--;
-    memset(&s->bindings[s->nbindings], 0, sizeof(s600_binding));
-    b = &s->bindings[s->nbindings];
-    if (binding_build(s, b, k, ki, ext_bufs, who) != 0)
-        return NULL;
-    b->last_used = ++ctx->clock;
-    s->nbindings++;
-    ctx->stats.binding_builds++;
-    return b;
+    /* 2) build a new binding, or retarget under binding/task budget */
+    return session_acquire_binding(ctx, s, k, ki, ext_bufs, who);
 }
 
 /* ------------------------------------------------------------------ */
@@ -874,6 +1101,34 @@ static void invalidate_mask(s600_session *s, s600_binding *b, uint64_t mask)
 /* public API                                                          */
 /* ------------------------------------------------------------------ */
 
+/* Each configured BPU task holds one task-data buffer per core (4 fds on
+ * S600), so a 900-task budget needs a larger RLIMIT_NOFILE than the common
+ * 1024 default.  Raise the soft limit once per process (never above the hard
+ * limit); failure is non-fatal, the budget still protects hb_bpu_task_alloc. */
+static void runtime_raise_nofile(void)
+{
+#if defined(RLIMIT_NOFILE)
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
+        return;
+    rlim_t want = (rlim_t)S600_MAX_TASKS * 4u + 1024u;
+    if (rl.rlim_cur >= want)
+        return;
+    rlim_t target = want;
+    if (rl.rlim_max != RLIM_INFINITY && target > rl.rlim_max)
+        target = rl.rlim_max;
+    if (target <= rl.rlim_cur)
+        return;
+    rl.rlim_cur = target;
+    if (setrlimit(RLIMIT_NOFILE, &rl) != 0) {
+        fprintf(stderr, "s600: warning: setrlimit(RLIMIT_NOFILE, %llu) failed; "
+                        "the per-task fd usage (4/task) may limit the effective "
+                        "task budget below %d\n",
+                (unsigned long long)target, S600_MAX_TASKS);
+    }
+#endif
+}
+
 s600_ctx *s600_open(void)
 {
     s600_ctx *ctx = calloc(1, sizeof(*ctx));
@@ -881,6 +1136,7 @@ s600_ctx *s600_open(void)
         fprintf(stderr, "s600_open: out of memory\n");
         return NULL;
     }
+    runtime_raise_nofile();
     ctx->magic = S600_CTX_MAGIC;
     return ctx;
 }
@@ -891,7 +1147,7 @@ void s600_reset(s600_ctx *ctx)
         return;
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         if (ctx->sessions[i]) {
-            session_free(ctx->sessions[i]);
+            session_free(ctx, ctx->sessions[i]);
             ctx->sessions[i] = NULL;
         }
     }
@@ -909,7 +1165,7 @@ void s600_close(s600_ctx *ctx)
     if (ctx->magic == S600_CTX_MAGIC) {
         for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
             if (ctx->sessions[i]) {
-                session_free(ctx->sessions[i]);
+                session_free(ctx, ctx->sessions[i]);
                 ctx->sessions[i] = NULL;
             }
         }
@@ -940,6 +1196,7 @@ int s600_get_cache_stats(s600_ctx *ctx, s600_cache_stats_t *stats)
     }
     *stats = ctx->stats;
     stats->nsessions = ctx->nsessions;
+    stats->ntasks = ctx->ntasks;
     return 0;
 }
 

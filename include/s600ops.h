@@ -12,12 +12,23 @@ extern "C" {
  * LRU cache of S600_MAX_SESSIONS prepared sessions; each EXT session keeps up
  * to S600_MAX_BINDINGS task/blob bindings for different caller pointer sets
  * (sharing one image).  S600_MAX_BINDINGS=1 gives the pure "rebind one task
- * on every pointer change" behavior. */
+ * on every pointer change" behavior.
+ *
+ * S600_MAX_TASKS is a per-ctx cap on the total number of live BPU task
+ * handles across all sessions.  When a new binding would exceed it, the
+ * runtime first retargets the LRU binding of the requesting session, else it
+ * evicts the global LRU binding (retargeting that task to the new kernel, or
+ * freeing and rebuilding it if the blob/task cannot be reused).  The default
+ * 900 leaves headroom below the measured per-process hb_bpu_task_alloc limit
+ * (~1010). */
 #ifndef S600_MAX_SESSIONS
-#define S600_MAX_SESSIONS 64
+#define S600_MAX_SESSIONS 256
 #endif
 #ifndef S600_MAX_BINDINGS
-#define S600_MAX_BINDINGS 4
+#define S600_MAX_BINDINGS 640
+#endif
+#ifndef S600_MAX_TASKS
+#define S600_MAX_TASKS 900
 #endif
 /* Process-wide shared BPU image allocation.  All sessions/tasks must point at
  * one image address (the firmware effectively latches the first task's image
@@ -80,10 +91,12 @@ typedef struct s600_ctx s600_ctx;
 typedef struct {
     uint64_t hits;           /* session lookups served from cache */
     uint64_t misses;         /* lookups that had to build a new session */
-    uint64_t evictions;      /* sessions freed to make room (LRU) */
+    uint64_t evictions;      /* sessions freed to make room (session LRU/budget) */
     uint64_t builds;         /* full session builds (buffers + 1st binding) */
     uint64_t binding_builds; /* binding (blob copy + task) builds, incl. 1st */
-    uint64_t rebinds;        /* bindings retargeted to new pointers (re-patch + pt_config) */
+    uint64_t rebinds;        /* same-session binding retargets (re-patch + pt_config) */
+    uint64_t task_evictions; /* tasks reclaimed by the S600_MAX_TASKS budget */
+    uint64_t ntasks;         /* current live BPU task handles across all sessions */
     uint32_t nsessions;      /* current cached sessions */
 } s600_cache_stats_t;
 

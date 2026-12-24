@@ -9,8 +9,9 @@
 - **库本身不读任何文件**（`libs600ops` 里没有 `fopen`）：blob / image / buffer 表 / 补丁表都由调用方以内存指针传入；kernel 字节由自研生成器产出，hbdk capture 只当测试 oracle；
 - 提供 C API（`include/s600ops.h`）和 Python ctypes 绑定（`python/s600ops/__init__.py`）；
 - 除了拷贝版 `s600_run`，还提供**调用方提供缓冲区指针的零拷贝接口 `s600_run_ext` / `s600_run_ext_ex`**（给 TAE / torch_fl 的 host-mapped tensor 用）；
-- `s600_ctx` 里缓存 BPU core、多个按 kernel 缓存的 session（LRU），以及 EXT 模式下每个 kernel 的多个指针绑定（binding），避免重复 `hb_bpu_core_open`、`task_alloc` 和 `task_pt_config`；
+- `s600_ctx` 里缓存 BPU core、最多 256 个按 kernel 缓存的 session（LRU）、EXT 模式下每个 kernel 最多 640 个指针绑定（binding），以及一个 ctx 级 **task 预算（默认 900）**，避免重复 `hb_bpu_core_open`、`task_alloc` 和 `task_pt_config`；超出预算时按 LRU 重绑定/淘汰，task 数不会泄漏；
 - **整个进程共享一个 BPU image 分配**（`S600_SHARED_IMAGE_SIZE`，默认 8 MiB）：BPU firmware/libbpu 实际上只认进程里第一个被配置 task 的 image 地址，后续 task 换 image 基址会执行错代码；因此所有 session 的补丁都指向同一个 image 地址，每次运行前把当前 kernel 的 image 字节拷进去并 CLEAN（详见 3.3 / 3.6 / 8.5）。
+- **每个 binding 的 blob 副本也放在 BPU 内存里**（`hb_bpu_mem_alloc(..., BPU_CACHEABLE)`）：`hb_bpu_task_pt_config` 对 BPU-resident blob 直接引用，不再为每个 task 分配 4 个 per-core task-data buffer（那会消耗 4 个 fd + 4 个 IOMMU mapping/task，约 250–500 个 task 就把进程 fd/IOMMU 耗尽）；改后 900 个 task 实测可用（详见 3.6 / 8.6）。
 
 核心流程与上级研究仓的 `tools/mk_run.cpp` 一一对应（见第 6 节）。
 
@@ -22,6 +23,7 @@
 make                              # -> libs600ops.a + libs600ops.so
 make bin/tests/test_runtime       # 拷贝版 + mk_run oracle 对比
 make bin/tests/test_runtime_ext   # 零拷贝 ext + 多 session/绑定/掩码/多 OUT 测试
+make bin/tests/test_runtime_capacity  # 容量/预算/LRU 淘汰/Qwen3 56-handle 模拟
 make bin/examples/runtime_demo    # C demo
 ```
 
@@ -44,10 +46,13 @@ $SSH 'cd /tmp/so-runtime && make'
 缓存容量可在编译期覆盖（`include/s600ops.h`）：
 
 ```c
--DS600_MAX_SESSIONS=64   /* ctx 内 session 槽位数，默认 64（LRU 替换） */
--DS600_MAX_BINDINGS=4    /* 每个 EXT session 的 task/blob 绑定数，默认 4 */
+-DS600_MAX_SESSIONS=256  /* ctx 内 session 槽位数，默认 256（LRU 替换） */
+-DS600_MAX_BINDINGS=640  /* 每个 EXT session 的 task/blob 绑定数，默认 640 */
+-DS600_MAX_TASKS=900     /* ctx 内所有 session 的 task 总数上限，默认 900（低于实测 ~1010 的硬上限） */
 -DS600_SHARED_IMAGE_SIZE=8388608  /* 进程级共享 image 字节数，默认 8 MiB（必须 >= 最大 kernel image） */
 ```
+
+`s600_open` 会把进程的 `RLIMIT_NOFILE` 软限制提高到至少 `4 * S600_MAX_TASKS + 1024`（不超过硬限制；失败只告警）。默认 4624：每个 task 即使走非 BPU blob 路径也最多占 4 个 fd，另留 1024 给 BPU buffer/共享 image/普通文件；若需要更多 fd，调用方可在 `s600_open` 之前自行 `setrlimit`。
 
 > 板端 BPU 必须串行使用：本次所有 BPU 命令都套在 `/tmp/bpu_lock.sh` 里。
 
@@ -103,24 +108,38 @@ runtime 在构建 binding 时对 blob 做**深拷贝**再回填，调用方的�
 - `s600_run_ext` / `s600_run_ext_ex`：`time_us` 为单次 `core_process` 耗时。
 - 失败时向 `stderr` 打印原因并返回 `-1`（`s600_open` 失败返回 `NULL`）。
 
-### 3.6 多 session 缓存与 EXT 指针绑定
+### 3.6 多 session 缓存、EXT 指针绑定与 task 预算
 
 板端实测固定开销：`hb_bpu_core_open` 约 0.9–4 s（打开 `/dev/bpu_core0..3` 等），`hb_bpu_task_pt_config` 约 **0.35 ms**，一次 task 构建（含 blob 拷贝/回填/`task_alloc`/`pt_config`）约 **0.4–0.6 ms**，而一次 `core_process` 只需约 160 µs；切换一次 1.4MB 共享 image 的 `memcpy`+`CLEAN` 约 **0.09–0.13 ms**。因此 `s600_ctx` 做了三层缓存：
 
 1. **BPU core 句柄**：首次调用时懒打开，之后一直复用，直到 `s600_close`。
-2. **session LRU 缓存**（`S600_MAX_SESSIONS`，默认 64 槽）：key 为 `(mode, kernel identity)`，其中 `mode` 是 COPY/EXT，kernel identity 是 `blob/blob_len/image/image_len/bufs/nbufs/patches/npatches` 的指针与长度。每个 session 持有 buffer 元数据，以及：
+2. **session LRU 缓存**（`S600_MAX_SESSIONS`，默认 256 槽）：key 为 `(mode, kernel identity)`，其中 `mode` 是 COPY/EXT，kernel identity 是 `blob/blob_len/image/image_len/bufs/nbufs/patches/npatches` 的指针与长度。每个 session 持有 buffer 元数据，以及：
    - COPY session：自己拥有的 BPU 数据 buffer + 1 个 binding；
-   - EXT session：**不拥有**数据 buffer，可以有最多 `S600_MAX_BINDINGS`（默认 4）个 binding。
-3. **binding**：`blob_copy`（已回填补丁）+ `task` + 调用方指针快照 `ext_ptrs`。session 构建/查询顺序：
+   - EXT session：**不拥有**数据 buffer，可以有最多 `S600_MAX_BINDINGS`（默认 640）个 binding。
+3. **binding**：`blob_copy`（已回填补丁，**BPU 内存**）+ `task` + 调用方指针快照 `ext_ptrs`。session 构建/查询顺序：
    - 先按 `(mode, kernel)` 查 session（命中计数 `hits`，未命中 `misses` 并新建）；
    - EXT 模式下按**完整 ext 指针集**查 binding：命中直接提交，**不做 `pt_config`**；
-   - 未命中但 binding 槽未满：新建一个 binding（只拷贝/回填 blob + `task_alloc` + `pt_config`，不碰其他 binding；image 是进程共享的，不随 binding 复制）；
-   - 槽已满：选 LRU binding 做**原地重绑定**——在已有 `blob_copy` 上重新回填 `addr/dev/host`（`img*` 不变），再对同一个 task 调 `hb_bpu_task_pt_config`；若 `pt_config` 报错则退化为只重建 task（blob、其余 binding 均保留）；仍失败则丢弃该 binding 新建。重绑定成功计入 `rebinds`。
+   - 未命中且 `nbindings < S600_MAX_BINDINGS` 且 `ctx->ntasks < S600_MAX_TASKS`：新建一个 binding（拷贝/回填 blob + `task_alloc` + `pt_config`，`binding_builds++`）；
+   - 否则需要回收已有 task（`rebinds` / `task_evictions` 的计数规则见下）。
 
-这套设计直接针对两类真实负载：
+**全局 task 预算与淘汰策略**（`S600_MAX_TASKS`，默认 900）：
 
-- **Qwen3 decode**：每层 7 个投影（5 个不同 shape）× 28 层交替 → 5 个 session 常驻，缓存命中率 100%；
-- **TAE hi/lo 3-term**：同一个 kernel 每次 matmul 固定用 3 组不同指针（`B_hi/B_lo` × `A_hi/A_lo`）→ 3 个 binding 常驻，steady state 下**零重绑定**；只有指针集变化超过 binding 数时才走重绑定（约 0.38 ms/次，主要就是 `pt_config`）。
+- `struct s600_ctx` 维护 `ntasks`（所有 session 的 live task 数）和 `clock`（单调 LRU 时间戳）。只有创建/释放 task 时改变 `ntasks`；重绑定复用 task 不改变；任何时刻 `ntasks <= S600_MAX_TASKS`。
+- 当新 binding 会超过 `S600_MAX_BINDINGS`（本 session 满）时：选择本 session 的 LRU binding **原地重绑定**（re-patch + `pt_config`，失败则只重建 task，再失败就丢弃该 binding 重来）；`rebinds++`；若同时 `ntasks >= S600_MAX_TASKS`，`task_evictions++`。
+- 当本 session 还有槽位但 `ntasks >= S600_MAX_TASKS`（全局预算满）时：在「本 session 的 LRU binding」和「其它 session 的全局 LRU binding」之间取 `last_used` 更旧者（**并列优先本 session**，先检查本 session）：
+  - 若选本 session：原地重绑定，`rebinds++`、`task_evictions++`；
+  - 若选其它 session：把该 binding 从原 session **摘除并移动**到当前 session，按当前 session 的 kernel 重新 patch blob（`blob_cap` 不足时重新 `hb_bpu_mem_alloc`；`pt_config` 失败则 free 旧 task 重建 task），`task_evictions++`（不计入 `rebinds`，因为跨 kernel）；如果原 session 因此失去最后一个 binding，则整个 session 从缓存移除（`evictions++`）；其 COPY 数据 buffer 一并释放。
+  - 说明：严格「无条件先淘汰本 session」会让 Qwen3 的 M=16 新 session 在预算满后永远只有 1 个 binding、每次调用都重绑定（饥饿）；上面按 `last_used` 取全局最旧并在并列时优先本 session，既满足 LRU 语义又避免抖动。
+- 若 `pt_config` 在已有 task 上失败：释放旧 task、重新 `task_alloc` 并再次 `pt_config`；若仍失败则释放该 binding（`ntasks` 正确回退），调用方看到失败或重试路径继续。
+- task/blob 构建失败时也会尝试淘汰其它 session 后重试；所有错误路径都保证 `ntasks` 不泄漏。
+
+**为什么 blob 副本也放在 BPU 内存**：`hb_bpu_task_pt_config` 对普通 host `malloc` 的 blob 会调用 `hbdk_task_parse` 为每个 core 分配一个 task-data buffer（S600 上 4 个/core，即每个 task 4 个 fd + 4 个 IOMMU mapping）。实测这会在约 250–500 个 task 时耗尽 fd/IOMMU（`hbdk task size is too large` / `Set BPU Core0 IOMMU MAP failed`）。把 `blob_copy` 改为 `hb_bpu_mem_alloc(blob_len, BPU_CACHEABLE)`（`memcpy` + 回填 + `CLEAN` 后传给 `pt_config`）后，`hbdk_task_parse` 直接引用该 BPU blob，**不再为每个 task 分配 task-data buffer**（900 个 task 只需每个 binding 1 个 BPU blob handle）；这是 900 task 预算可行的前提。`blob_copy` 在 binding 释放时 `hb_bpu_mem_free`；跨 kernel 重绑时若 `blob_len` 超过 `blob_cap` 则重新分配。
+
+这套设计直接针对真实负载：
+
+- **Qwen3 decode**：每层 7 个投影（5 个不同 shape）× 28 层交替 → 5–6 个 session 常驻，缓存命中率 100%；
+- **Qwen3 TAE 权重**：6 个 TAE kernel、8/56 个权重 handle × 3 组 hi/lo 指针集（M=1 需 591 binding，M=16 再需 591）；默认 `S600_MAX_BINDINGS=640` 让每个 kernel 的 168 个集合全部常驻、`rebinds=0`；总 task 预算 900 让 M=1+M=16 同进程（1182>900）自动在 kernel 间按 LRU 淘汰，数值仍正确（见 8.6 的 Qwen3 模拟）；
+- **TAE hi/lo 3-term**：同一个 kernel 的 3 个指针集常驻 binding，steady state 零重绑定。
 
 **image 活动内容**：共享 image 只保存「最近一次被 `s600_run*` 使用的 kernel image」。在多个 kernel 间交替时（如 Qwen3 每层 7 个 shape），每次切换都会把对应 `k->image` 重新拷入并 CLEAN；同一 kernel 连续调用（TAE 一次 matmul 的 3 个 term、`s600_bench` 的 iters）只拷贝一次。
 
@@ -132,10 +151,12 @@ runtime 在构建 binding 时对 blob 做**深拷贝**再回填，调用方的�
 typedef struct {
     uint64_t hits;           /* session 命中次数 */
     uint64_t misses;         /* session 未命中、新建次数 */
-    uint64_t evictions;      /* LRU 淘汰的 session 数 */
+    uint64_t evictions;      /* 被移除的 session 数（session LRU 或失去全部 binding） */
     uint64_t builds;         /* 完整 session 构建次数（buffers + 首个 binding） */
-    uint64_t binding_builds; /* binding 构建次数（blob+task，含首个） */
-    uint64_t rebinds;        /* 现有 binding 重绑定次数（re-patch + pt_config） */
+    uint64_t binding_builds; /* 新建 binding 次数（blob+task，含首个） */
+    uint64_t rebinds;        /* 同 session 内现有 binding 重绑定次数（re-patch + pt_config） */
+    uint64_t task_evictions; /* 因 S600_MAX_TASKS 预算被回收/重用的 task 次数（含跨 session） */
+    uint64_t ntasks;         /* 当前 ctx 内 live task 数（与 ctx->ntasks 一致） */
     uint32_t nsessions;      /* 当前缓存的 session 数 */
 } s600_cache_stats_t;
 ```
@@ -179,8 +200,9 @@ s600_run_ext_ex(rt, &kern, bufs, 3,
                 (1ull << 2),    /* invalidate_mask：只 invalidate 输出 */
                 &t_us);
 
-/* 若之后 buffer 指针变了（超过 S600_MAX_BINDINGS 个集合），库会自动
-   重绑定 LRU binding（不重建 image）；也可以 s600_reset(rt) 强制清空。 */
+/* 若之后 buffer 指针变了（超过 S600_MAX_BINDINGS 个集合，或超过
+   S600_MAX_TASKS 的 ctx 级 task 预算），库会自动按 LRU 重绑定/跨 session
+   淘汰（不重建 image）；也可以 s600_reset(rt) 强制清空。 */
 s600_close(rt);
 ```
 
@@ -237,14 +259,14 @@ with s600ops.open() as ctx:
     t_ext = ctx.run_ext(k, [bpu_addr0, bpu_addr1, bpu_addr2])
     t_ext2 = ctx.run_ext_ex(k, [bpu_addr0, bpu_addr1, bpu_addr2],
                             clean_mask=0, invalidate_mask=1 << 2)
-    print(ctx.cache_stats())   # dict: hits/misses/evictions/builds/binding_builds/rebinds/nsessions
+    print(ctx.cache_stats())   # dict: hits/misses/evictions/builds/binding_builds/rebinds/task_evictions/ntasks/nsessions
     ctx.reset()
 ```
 
 - `s600ops.open()` 返回 `Context` 并设为模块默认上下文；`Context` 支持 `with`。
 - 模块级提供 `run` / `bench` / `reset` / `close`；`Context` 上提供 `run` / `bench` / `run_ext` / `run_ext_ex` / `cache_stats` / `reset` / `close`。
 - `Kernel` 可由 `(blob, image, bufs, patches)` 直接构造，或用 `Kernel.from_spec(blob, image, spec_text)` / `Kernel.from_files(...)`（只有这层会读文件）。
-- `Kernel` 持有 ctypes 数组，保证 C 调用期间指针有效；结构体布局与 `include/s600ops.h` 一致（`BufDesc` 24 B、`PatchDesc` 24 B、`KernelStruct` 72 B、`CacheStats` 56 B）。
+- `Kernel` 持有 ctypes 数组，保证 C 调用期间指针有效；结构体布局与 `include/s600ops.h` 一致（`BufDesc` 24 B、`PatchDesc` 24 B、`KernelStruct` 72 B、`CacheStats` 72 B）。
 - 可运行 demo：`python3 examples/py_demo.py`。
 
 ## 6. 与 `tools/mk_run.cpp` 的对应
@@ -255,22 +277,23 @@ with s600ops.open() as ctx:
 | 填输入 | 全量 `memset` 0；usage=1 按序读文件 | 拷贝版每次清零并按 `idx` 升序 `memcpy` 调用方输入（NULL 则保持 0）；ext 版不拷贝 |
 | image | `hb_bpu_mem_alloc(img_size, 513)` + `memcpy` | 进程级共享 image（`S600_SHARED_IMAGE_SIZE`，默认 8MiB）分配一次；每次切换活动 kernel 时 `memcpy` + CLEAN（同一 kernel 连续调用不重复拷贝） |
 | flush | 每个 buffer + image：`BPU_MEM_CLEAN` | 拷贝版每次对数据 buffer；ext 默认对全部 buffer，`ext_ex` 按 `clean_mask`；image 在拷入共享 image 后 CLEAN（切换 kernel 时） |
-| 回填 | 遍历字段表写 core/addr/dev/host/imgdev/imghost | 同（写 binding 的 blob 副本，用 `memcpy`；支持 IMGADDR） |
-| 建任务 | `task_alloc(TASK_TYPE_SYNC)` → `task_pt_config(blob)` | 每个 binding 一次并缓存；指针变化优先复用 binding，槽满才 re-patch + `pt_config` |
+| 回填 | 遍历字段表写 core/addr/dev/host/imgdev/imghost | 同（写 binding 的 BPU 内存 blob 副本，用 `memcpy` + CLEAN；支持 IMGADDR） |
+| 建任务 | `task_alloc(TASK_TYPE_SYNC)` → `task_pt_config(blob)` | 每个 binding 一次并缓存；指针变化优先复用 binding；binding 槽满或超过 `S600_MAX_TASKS` 预算时按 LRU 重绑定/跨 session 淘汰 |
 | 开核/执行 | `core_open(0xffffffff, CHOOSE_BY_CAP)` → `core_process` | core 在 ctx 里缓存；每次调用 `core_process` |
 | 读输出 | 输出 buffer `BPU_MEM_INVALIDATE` 后写文件 | 拷贝版 invalidate 首个 OUT 并拷回；ext 默认 invalidate 全部 OUT，`ext_ex` 按 `invalidate_mask` |
 | 释放 | 未显式释放（进程退出回收） | `s600_reset` 释放全部 session；`s600_close` 释放 session + `core_close`；所有错误路径清理部分构造对象 |
 
 ## 7. 资源管理
 
-- `s600_ctx` 持有：懒打开的 BPU core、最多 `S600_MAX_SESSIONS` 个 session（LRU 替换）、累计统计。
+- `s600_ctx` 持有：懒打开的 BPU core、最多 `S600_MAX_SESSIONS`（默认 256）个 session（LRU 替换）、`ntasks`（当前 live task 数，上限 `S600_MAX_TASKS` 默认 900）、累计统计。
 - 进程级：**一块共享 image**（`S600_SHARED_IMAGE_SIZE`，默认 8 MiB），首次运行分配，直到进程退出才释放（`s600_reset`/`s600_close` 都不释放，以保证 firmware 侧 image 地址不变）；所有 `s600_ctx` 共享它。
-- 每个 session 持有：buffer 元数据；COPY session 还持有自己的 BPU 数据 buffer；每个 binding 持有 blob 副本 + task。
-- 构建失败时在内部释放已分配部分；session 满时按 LRU 释放；binding 满时按 LRU 重绑定（不触碰共享 image）；若构建/绑定创建因资源不足失败，会尝试淘汰其它 session 重试。
-- `s600_reset(ctx)`：释放全部 session（task/COPY buffer），保留 core、共享 image 与统计；同时清空活动 image 标记，下次运行重新拷贝 kernel image。
+- 每个 session 持有：buffer 元数据；COPY session 还持有自己的 BPU 数据 buffer；每个 binding 持有 **BPU 内存 blob 副本** + task（+ EXT 指针快照）。因此默认配置下最多 900 个 task/blob 对（约 900 个 BPU blob handle，最小按页分配，约 3.6 MiB；加上 task 自身开销）。
+- 构建失败时在内部释放已分配部分（含 `ntasks` 回退）；session 满时按 LRU 释放（释放其全部 binding/task）；binding 满或 task 预算满时按 LRU 重绑定/跨 session 淘汰（不触碰共享 image）；若原 session 因此失去最后一个 binding，则移除该 session；若构建/绑定创建因资源不足失败，会尝试淘汰其它 session 重试。
+- `s600_reset(ctx)`：释放全部 session（全部 binding/task + COPY buffer），`ntasks` 归零，保留 core、共享 image 与统计；同时清空活动 image 标记，下次运行重新拷贝 kernel image。
 - `s600_close(ctx)`：释放全部 session 并关闭 core；共享 image 保留到进程退出（若进程还会创建新 ctx，直接复用同一地址）。
+- `s600_open` 会尝试把进程 `RLIMIT_NOFILE` 软限制提高到 `4 * S600_MAX_TASKS + 1024`（不超过硬限制）；若失败只打印告警。
 - `s600_run_ext`/`s600_run_ext_ex` 的调用方 buffer 不归库管理：库只读写其地址，绝不 `free`/`hb_bpu_mem_free`；调用方需在 `s600_reset`/`s600_close` 之后才能释放这些内存（或使用 `s600_reset` 后再释放）。
-- 内存/任务数上限：默认 64 session × 4 binding 是上限；若 BPU task 或内存紧张，可编译期调小 `S600_MAX_SESSIONS` / `S600_MAX_BINDINGS`（`S600_MAX_BINDINGS=1` 即退化为「每次指针变化原地重绑定」）。
+- 内存/任务数上限：默认 256 session × 640 binding，同时受 ctx 级 `S600_MAX_TASKS=900` 约束（`ntasks` 永不超限、无泄漏）；若 BPU task/内存紧张可编译期调小 `S600_MAX_SESSIONS` / `S600_MAX_BINDINGS` / `S600_MAX_TASKS`（`S600_MAX_BINDINGS=1` 即退化为「每次指针变化原地重绑定」）。
 - 非线程安全；并发访问需要外部串行（本仓库用 `/tmp/bpu_lock.sh`）。多个 `s600_ctx` 各自打开 core 和自己的 session 缓存，但共享同一进程级 image（所以跨 ctx 交替 kernel 也能正确工作）；因此同一进程里不要并行跑两个 ctx。
 - 跨进程互不影响；每个进程首次运行都会分配自己的 8 MiB 共享 image。
 
@@ -310,6 +333,8 @@ $ ./bin/tests/test_runtime_ext      # 多 session / 绑定 / 重绑定 / 不同 
 [multi-out] mask bit3 invalidate: out3 vs CPU err=2.37579e-07
 RESULT: PASS
 ```
+
+> 注：8.1 中 `[rebind] ... binding slots` 段落在编译期 `S600_MAX_BINDINGS <= 14` 时运行；默认 `S600_MAX_BINDINGS=640` 会跳过该段并打印 `[rebind] skipped`，相应的强制重绑/预算淘汰由 `test_runtime_capacity`（8.6）覆盖。以下为 8.1 在旧默认值下记录的输出，其余断言在默认值下同样通过。
 
 要点：
 
@@ -391,12 +416,78 @@ Python 绑定（`Context.run_ext` / `run_ext_ex` / `cache_stats` / `reset`）在
 
 **新增回归测试**：`tests/test_runtime_ext.c` 增加 5 个同 shape、不同 image 的 VPU kernel（add/sub/mul/max/min）28 轮数值校验、copy 路径数值校验、双 `s600_ctx` 交替不同 image 校验；`test_tae_shapes` 也纳入必跑测试。修复后 `test_tae_shapes`、`test_tae_mm_f16`、`test_tae_mm_f16_seq`、`test_runtime`、`test_runtime_ext`、`test_tae_hilo`、`test_tae_si8` 以及 `test_vpu_f32/f16/ops/shapes/large` 全部 PASS。
 
+### 8.6 容量上限、task 预算与 Qwen3 56-handle 模拟
+
+背景：真实 Qwen3 每层 7 个投影对应 6 个 TAE kernel；k/v 各 28 个权重、gate/up 各 28 个、q/o/down 各 28 个、lm_head 1 个，每个权重 3 组 hi/lo 指针集 → M=1 共 **591** 个 binding，M=16 再需 **591**，合计 1182 个 task，超过 `hb_bpu_task_alloc` 的同进程 ~1010 上限。默认 `S600_MAX_SESSIONS=256`、`S600_MAX_BINDINGS=640`、`S600_MAX_TASKS=900` 下的板测结果：
+
+`./bin/tests/test_runtime_capacity`（默认编译选项）：
+
+```
+capacity config: S600_MAX_SESSIONS=256 S600_MAX_BINDINGS=640 S600_MAX_TASKS=900
+
+== a) single kernel x 200 pointer sets ==
+  [stats after-200       ] hits=199 misses=1 builds=1 binding_builds=200 rebinds=0 task_evictions=0 evictions=0 nsessions=1 ntasks=200
+  [stats after-rerun-200 ] hits=399 misses=1 builds=1 binding_builds=200 rebinds=0 task_evictions=0 evictions=0 nsessions=1 ntasks=200
+  [stats after-reset     ] hits=399 misses=1 builds=1 binding_builds=200 rebinds=0 task_evictions=0 evictions=0 nsessions=0 ntasks=0
+
+== b1) single kernel x 1500 pointer sets ==
+  [stats after-1500      ] hits=1499 misses=1 builds=1 binding_builds=640 rebinds=860 task_evictions=0 evictions=0 nsessions=1 ntasks=640
+
+== b2) two kernels x 600 pointer sets (global task budget) ==
+  [stats after-1200      ] hits=1198 misses=2 builds=2 binding_builds=900 rebinds=0 task_evictions=300 evictions=0 nsessions=2 ntasks=900
+
+== c) Qwen3-like: 6 kernels x 591 sets, M=1 + M=16 ==
+  [stats after-round0    ] hits=1170 misses=12 builds=12 binding_builds=900 rebinds=0 task_evictions=282 evictions=1 nsessions=11 ntasks=900
+  [stats after-round1    ] hits=2340 misses=24 builds=24 binding_builds=900 rebinds=0 task_evictions=1464 evictions=13 nsessions=11 ntasks=900
+
+== d) 100 distinct kernel sessions ==
+  [stats after-100       ] hits=0 misses=100 builds=100 binding_builds=100 rebinds=0 task_evictions=0 evictions=0 nsessions=100 ntasks=100
+  [stats after-200       ] hits=100 misses=100 builds=100 binding_builds=100 rebinds=0 task_evictions=0 evictions=0 nsessions=100 ntasks=100
+
+PASS (failures=0)
+```
+
+要点：
+
+- **a**：单 kernel 200 指针集全部常驻；重跑 200 次全是 session/binding 命中（`rebinds=0`、`ntasks=200`）。
+- **b1**：单 session 1500 指针集超过每 session 上限 640 后，原地 LRU 重绑定 860 次（`task_evictions=0`，因为 640 < 900 task 预算），数值全对、`ntasks=640`、reset 归零。
+- **b2**：两个 kernel 各 600 指针集（600<640，但合计 1200>900）→ 全局预算满后跨 session 淘汰 300 次，`ntasks=900`、`rebinds=0`、无 session 被清空、数值全对；`task_evictions=300`。
+- **c**：按真实 Qwen3 的 6 kernel × (56/56/28/28/28/1) 权重 × 3 指针集、M=1(n=1024) 与 M=16(n=2048) 两组共 1182 个指针集交替两轮（2364 次调用），每次输出都与 CPU 参考比对；`ntasks` 恒 ≤900，两轮中预算满后发生 1464 次 task 回收/重用（`task_evictions`）、session 因失去最后一个 binding 被移除 13 次（`evictions`）、所有调用数值正确；`rebinds=0`。`hits+misses=2340+24=2364`，统计自洽；reset 后 `ntasks=0`、`nsessions=0`。
+- **d**：100 个不同 kernel session（> 旧默认 64）全部缓存，`evictions=0`、`builds=100`；第二轮 100 次全部 session 命中。
+
+**TAE prepare bench**（当前树 `f8ab819` + 本 runtime；`tests/test_tae_prepare_bench --mm-only`，`S600_TAE_MM_MODE=ext`，8 个权重 handle、flag-0 A/C）：
+
+| 运行 | M=1 per-token wall / dev | M=16 per-token wall / dev | M=1 stats (before→after seq) | 说明 |
+|---|---|---|---|---|
+| 1 | **127.760 ms** / 106.657 ms | **208.164 ms** / 108.828 ms | hits 525→2298, misses 6, builds 6, binding_builds 45, rebinds 0, task_evictions 0, evictions 0, nsessions 6, ntasks 45 | 未改 bench 原生输出 |
+| 2 | 129.189 ms / 108.159 ms | 210.945 ms / 111.223 ms | 同上 | 板端噪声约 ±1.5 ms |
+| 3（临时打印新字段） | 128.397 ms / 107.220 ms | 209.465 ms / 109.230 ms | M=1: hits 525→2298, ntasks 45, task_evictions 0；M=16: hits 2817→4590, misses 12, builds 12, binding_builds 90, rebinds 0, task_evictions 0, evictions 0, nsessions 12, ntasks 90 | 在 board 上临时改 `print_cache_stats` 打印 `ntasks/task_evictions`；未改仓库 bench 文件 |
+
+- bench 用 8 个权重 handle，每个 M 组 45 个 binding 集，所以 `ntasks` 只到 45/90、未触发 900 预算；真实 56-handle 的 591/组 ×2 情形由上面的 c 测试覆盖（`ntasks` 顶到 900、`task_evictions` 增长、数值全对）。
+- 与 `S600_MAX_BINDINGS=4`（旧默认）相比：旧默认下每个 kernel 的 8 组指针集只能留 4 组，混合 28 层序列会产生大量 rebind；默认 640 下 `rebinds=0`，M=1 ext 从 ~273 ms 回到 ~128 ms、M=16 从 ~368 ms 回到 ~208–210 ms（目标 ~127 / ~210 ms，板端波动范围内）。
+
+**回归结果**（当前树 + 本 runtime，全部套 `/tmp/bpu_lock.sh`）：
+
+| 测试 | 结果 |
+|---|---|
+| `test_runtime`（需 `/tmp/mk_run`） | `RESULT: PASS` |
+| `test_runtime_ext` | `RESULT: PASS`（默认配置下 `[rebind] skipped`，其余全过） |
+| `test_runtime_capacity` | `PASS (failures=0)` |
+| `test_tae_shapes` | `PASS`（mm32/mm64/mm128 顺序均正确） |
+| `test_tae_mm_f16_seq 1 28 0`（M=1，默认 auto） | rc=0，projections wall **123.081 ms** / dev 103.052 ms |
+| `test_vpu_ops` | `vpu ops: PASS (failures=0)` |
+| `test_vpu_reduce` | `reduce: PASS` / `softmax: PASS` / `REDUCE_TEST_PASS cases=64` |
+
+**踩坑记录（fd / IOMMU）**：改容量时最初仍把 blob 副本放 `malloc`，当 task 数超过 ~250–500 时 `hb_bpu_task_pt_config` 在内部为每个 task 分配 4 个 per-core task-data buffer，先触发 `RLIMIT_NOFILE`（默认软限制 1024）再触发 `Set BPU Core0 IOMMU MAP failed`。逐步验证后确认：① `hb_bpu_task_alloc` + `pt_config`（malloc blob）每 task 占 4 个 fd，`task_free` 会归还；② 把 blob 换成 `hb_bpu_mem_alloc(..., BPU_CACHEABLE)` 后，800 个 task 的 `pt_config` 不再增加 fd、也不消耗 IOMMU mapping；③ 同时 `s600_open` 主动把 `RLIMIT_NOFILE` 软限制提到 4624，为每 binding 的 BPU blob handle 和用户 buffer 留余量。两者合起来 900 task 预算才在板上真正可用。
+
 ## 9. 限制与后续
 
 - 拷贝版 `s600_run` 仍只返回首个 OUT buffer；多 OUT 目前只在 ext 路径全部 invalidate（应由调用方直接读各 OUT buffer）。
 - 只支持 `TASK_TYPE_SYNC` 同步任务；未做异步/流水线/多核并行。
 - 缓存 key 基于 kernel 字段指针/长度与 ext 指针值，不做内容哈希：缓存期间原地修改 kernel 字节需 `s600_reset`；若调用方每次都分配全新的 ext 指针（不复用），binding 槽满后会持续重绑定（每次约 0.38 ms），此时可考虑调大 `S600_MAX_BINDINGS` 或复用 buffer。
-- 默认 `S600_MAX_SESSIONS=64`、`S600_MAX_BINDINGS=4` 是为了覆盖 Qwen3 + torchfl 40+ op；极端情况下会额外占用 task 资源，可用编译宏调小（`S600_MAX_BINDINGS=1` 即严格的一次绑定/重绑定模型）。
+- 默认 `S600_MAX_SESSIONS=256`、`S600_MAX_BINDINGS=640`、`S600_MAX_TASKS=900` 是为了覆盖 Qwen3（6 个 TAE kernel × 56 权重 × 3 指针集 = 591 binding/M，M=1+M=16 共 1182）+ torchfl 40+ op（~100 sessions）；默认每 binding 多一个 BPU blob handle，900 个最小按页约 3.6 MiB。可用编译宏调小（`S600_MAX_BINDINGS=1` 即严格的一次绑定/重绑定模型）。
+- `S600_MAX_TASKS` 是 **每个 `s600_ctx`** 的预算，不是进程级全局上限；同一进程创建多个 `s600_ctx` 时各自最多 900 task，硬件 `hb_bpu_task_alloc` 的 ~1010 上限和 fd 可能被多个 ctx 合计超过。torchfl/TAE 单 ctx 使用即可；多 ctx 场景需自行降低 `S600_MAX_TASKS`。
+- 只要 `S600_MAX_TASKS` 设得接近 ~1010，就需要依赖 BPU-resident blob 路径（当前实现）和 `RLIMIT_NOFILE` 足够大；若把 `S600_MAX_TASKS` 调得超过硬件 task 上限，失败会打印 `hb_bpu_task_alloc failed` 并返回 -1，不会泄漏计数。
 - 共享 image 默认 8 MiB（当前最大 kernel image 3,997,696 B）；若 kernel image 更大需用 `-DS600_SHARED_IMAGE_SIZE=...` 重新编译，否则调用时返回 -1 并打印错误。共享 image 每个进程一份，进程退出前不会归还 BPU 内存。
 - 由于共享 image 需要按活动 kernel 切换，多个 kernel 交替时每次切换有一次 `memcpy`+CLEAN（1.4MB 约 0.09–0.13 ms）；同一 kernel 连续调用无此项开销。
 - `s600_run_ext_ex` 的掩码是 64 位，只能控制 idx 0..63；idx>=64 的 buffer 需要走 `s600_run_ext` 的全量 CLEAN/OUT-INVALIDATE 或调用方自行维护 cache。
