@@ -30,6 +30,7 @@ __all__ = [
     "BufDesc",
     "PatchDesc",
     "KernelStruct",
+    "CacheStats",
     "Kernel",
     "Context",
     "open",
@@ -85,6 +86,18 @@ class KernelStruct(ctypes.Structure):
         ("nbufs", ctypes.c_size_t),
         ("patches", ctypes.POINTER(PatchDesc)),
         ("npatches", ctypes.c_size_t),
+    ]
+
+
+class CacheStats(ctypes.Structure):
+    _fields_ = [
+        ("hits", ctypes.c_uint64),
+        ("misses", ctypes.c_uint64),
+        ("evictions", ctypes.c_uint64),
+        ("builds", ctypes.c_uint64),
+        ("binding_builds", ctypes.c_uint64),
+        ("rebinds", ctypes.c_uint64),
+        ("nsessions", ctypes.c_uint32),
     ]
 
 
@@ -158,6 +171,21 @@ def _load_lib(path=None):
                 ctypes.POINTER(ctypes.c_double),
             ]
             lib.s600_run_ext.restype = ctypes.c_int
+            lib.s600_run_ext_ex.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(KernelStruct),
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.c_size_t,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.s600_run_ext_ex.restype = ctypes.c_int
+            lib.s600_get_cache_stats.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(CacheStats),
+            ]
+            lib.s600_get_cache_stats.restype = ctypes.c_int
             _lib_cache[key] = lib
         return lib
     raise OSError(
@@ -438,6 +466,60 @@ class Context:
         if rc != 0:
             raise S600Error("s600_run_ext failed (rc=%d)" % rc)
         return float(t.value)
+
+    def run_ext_ex(self, kernel, bufs, clean_mask, invalidate_mask):
+        """Zero-copy run with explicit CLEAN / INVALIDATE bitmasks.
+
+        ``bufs`` is a sequence indexed by buffer idx.  Returns time_us.
+        """
+        if not isinstance(kernel, Kernel):
+            raise TypeError("kernel must be an s600ops.Kernel")
+        ctx = self._require()
+        addrs = []
+        for b in bufs:
+            if b is None:
+                addrs.append(None)
+            elif isinstance(b, int):
+                addrs.append(b)
+            else:
+                try:
+                    addrs.append(ctypes.cast(b, ctypes.c_void_p).value)
+                except Exception:
+                    addrs.append(int(b))
+        if addrs:
+            bufs_arr = (ctypes.c_void_p * len(addrs))(*addrs)
+        else:
+            bufs_arr = None
+        t = ctypes.c_double(0.0)
+        rc = self._lib.s600_run_ext_ex(
+            ctx,
+            ctypes.byref(kernel.struct),
+            bufs_arr,
+            len(addrs),
+            ctypes.c_uint64(int(clean_mask)),
+            ctypes.c_uint64(int(invalidate_mask)),
+            ctypes.byref(t),
+        )
+        if rc != 0:
+            raise S600Error("s600_run_ext_ex failed (rc=%d)" % rc)
+        return float(t.value)
+
+    def cache_stats(self):
+        """Return cache counters as a dict (cumulative since s600_open)."""
+        ctx = self._require()
+        st = CacheStats()
+        rc = self._lib.s600_get_cache_stats(ctx, ctypes.byref(st))
+        if rc != 0:
+            raise S600Error("s600_get_cache_stats failed (rc=%d)" % rc)
+        return {
+            "hits": int(st.hits),
+            "misses": int(st.misses),
+            "evictions": int(st.evictions),
+            "rebinds": int(st.rebinds),
+            "builds": int(st.builds),
+            "binding_builds": int(st.binding_builds),
+            "nsessions": int(st.nsessions),
+        }
 
     def _exec(self, kernel, inputs, out_size, iters, is_bench):
         if not isinstance(kernel, Kernel):

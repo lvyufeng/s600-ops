@@ -9,12 +9,30 @@
  *
  * Resource reuse (ctx cache):
  *   - the BPU core handle is opened lazily once per ctx and kept until
- *     s600_close() (core_open is the expensive part: ~6 s on the board);
- *   - the last prepared session (task, patched blob copy, image, and for the
- *     copy API the BPU data buffers) is cached in ctx and reused when the
- *     kernel description and, for s600_run_ext(), the caller buffer pointers
- *     are unchanged.  s600_reset() drops the session; s600_close() drops both
- *     the session and the core.
+ *     s600_close() (core_open is the expensive part: seconds on the board);
+ *   - a bounded LRU cache (S600_MAX_SESSIONS slots, default 64) of prepared
+ *     sessions keyed by (mode, kernel identity) is kept in ctx.  Alternating
+ *     kernels (Qwen3 projections, torchfl ops) hit cached sessions instead of
+ *     rebuilding.
+ *   - all sessions in the process share ONE image allocation
+ *     (S600_SHARED_IMAGE_SIZE, default 8 MiB).  The BPU firmware/libbpu only
+ *     honours the image address of the first task configured in the process;
+ *     later tasks execute with a different image base fail.  Sharing one image
+ *     address and copying the active kernel's image bytes into it before each
+ *     run keeps every task on the same image mapping.  The shared image is
+ *     allocated once and kept until process exit (address stability).
+ *   - SESSION_COPY owns BPU data buffers and has exactly one task binding.
+ *   - SESSION_EXT does not own data buffers.  Each EXT session keeps up to
+ *     S600_MAX_BINDINGS task bindings (blob copy + task) sharing the image.
+ *     A binding is selected by exact caller pointer set.  A new pointer set
+ *     allocates only a binding (no image alloc/copy).  When all bindings are
+ *     in use the LRU binding is retargeted in place: re-patch the existing
+ *     blob_copy and call hb_bpu_task_pt_config() on the existing task (with a
+ *     task-only rebuild fallback if pt_config fails).  This makes TAE's
+ *     3-term hi/lo pattern (3 fixed pointer sets per kernel) zero-rebind
+ *     after warmup while still supporting dynamic pointers.
+ *   - s600_reset() drops all cached sessions; s600_close() drops both the
+ *     sessions and the core.
  *   - the kernel bytes/blobs are treated as immutable while cached: if the
  *     caller mutates a blob/image/tables in place behind the same pointers
  *     it must call s600_reset() (or pass a new kernel).
@@ -34,9 +52,16 @@
 
 #define S600_CTX_MAGIC 0x53363030u /* "S600" */
 
+#if S600_MAX_SESSIONS < 1
+#error "S600_MAX_SESSIONS must be >= 1"
+#endif
+#if S600_MAX_BINDINGS < 1
+#error "S600_MAX_BINDINGS must be >= 1"
+#endif
+
 enum {
     SESSION_COPY = 1, /* s600_run/s600_bench: runtime owns BPU data buffers */
-    SESSION_EXT  = 2, /* s600_run_ext: caller provides BPU data buffers */
+    SESSION_EXT  = 2, /* s600_run_ext: caller provides them */
 };
 
 typedef struct {
@@ -46,10 +71,18 @@ typedef struct {
     uint64_t out_size;
 } kinfo_t;
 
+typedef struct {
+    void **ext_ptrs;   /* EXT: snapshot of caller pointers by idx; COPY: NULL */
+    uint8_t *blob_copy;
+    hb_bpu_task_t task;
+    int task_ok;
+    uint64_t last_used; /* LRU stamp within session */
+} s600_binding;
+
 typedef struct s600_session {
     int mode;
 
-    /* Kernel identity used for cache invalidation (shallow key). */
+    /* Kernel identity used for cache lookup (shallow key). */
     const uint8_t *blob;
     size_t blob_len;
     const uint8_t *kimage;
@@ -58,32 +91,95 @@ typedef struct s600_session {
     size_t nbufs_k;
     const s600_patch_t *patches;
     size_t npatches_k;
-    void **ext_ptrs;   /* SESSION_EXT: snapshot of caller pointers by idx */
-    size_t ext_nbufs;  /* length of ext_ptrs */
+    uint64_t last_used; /* LRU stamp within ctx */
 
     size_t nbuf;
     size_t nin;
     int out_idx;
 
-    void **ptrs;       /* SESSION_COPY: owned BPU allocations; EXT: caller ptrs */
+    void **ptrs;       /* SESSION_COPY: owned BPU allocations; EXT: NULL */
     uint64_t *buf_sz;  /* descriptor sizes */
-    uint64_t *alloc_sz;/* BPU allocation / cache-flush sizes */
+    uint64_t *alloc_sz;/* COPY allocation / cache-flush sizes; EXT descriptor size */
     int *usage;
     unsigned char *present;
 
-    uint8_t *blob_copy;
-    void *image;
-    uint64_t img_alloc;
-    hb_bpu_task_t task;
-    int task_ok;
+    size_t nbindings;
+    s600_binding bindings[S600_MAX_BINDINGS];
 } s600_session;
 
 struct s600_ctx {
     uint32_t magic;
     hb_bpu_core_t core;
     int core_ok;
-    s600_session *session;
+    s600_session *sessions[S600_MAX_SESSIONS];
+    uint32_t nsessions;
+    uint64_t clock;
+    s600_cache_stats_t stats;
 };
+
+/* Process-wide image buffer.  The BPU image mapping is effectively latched by
+ * the first task configured in the process, so every session's task data must
+ * point at this one allocation; the active kernel's image bytes are copied in
+ * before the task runs (and CLEANed). */
+typedef struct {
+    int state; /* 0 = uninitialised, 1 = ready, -1 = failed */
+    void *base;
+    uint64_t dev;
+    uint64_t host;
+    size_t size;
+    const uint8_t *active_src;
+    size_t active_len;
+} s600_shared_image_t;
+
+static s600_shared_image_t g_shared_image;
+
+static int shared_image_acquire(const s600_kernel_t *k, const char *who)
+{
+    if (k->image_len > S600_SHARED_IMAGE_SIZE) {
+        fprintf(stderr, "%s: kernel image %zu bytes exceeds shared image size "
+                        "%u (compile with -DS600_SHARED_IMAGE_SIZE=...)\n",
+                who, k->image_len, (unsigned)S600_SHARED_IMAGE_SIZE);
+        return -1;
+    }
+    if (g_shared_image.state > 0)
+        return 0;
+    if (g_shared_image.state < 0) {
+        fprintf(stderr, "%s: shared image allocation previously failed\n", who);
+        return -1;
+    }
+    uint64_t a = hb_bpu_mem_alloc(S600_SHARED_IMAGE_SIZE, 513);
+    if (!a) {
+        g_shared_image.state = -1;
+        fprintf(stderr, "%s: hb_bpu_mem_alloc(%u, 513) failed for shared image\n",
+                who, (unsigned)S600_SHARED_IMAGE_SIZE);
+        return -1;
+    }
+    g_shared_image.base = (void *)(uintptr_t)a;
+    g_shared_image.dev = hb_bpu_mem_device_iova(a, 0);
+    g_shared_image.host = hb_bpu_mem_host_iova(a, 0);
+    g_shared_image.size = S600_SHARED_IMAGE_SIZE;
+    g_shared_image.state = 1;
+    return 0;
+}
+
+static int shared_image_activate(const s600_kernel_t *k, const char *who)
+{
+    if (shared_image_acquire(k, who) != 0)
+        return -1;
+    if (g_shared_image.active_src == k->image &&
+        g_shared_image.active_len == k->image_len)
+        return 0;
+    size_t n = k->image_len ? k->image_len : 4096u;
+    if (k->image_len)
+        memcpy(g_shared_image.base, k->image, k->image_len);
+    else
+        memset(g_shared_image.base, 0, 4096u);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_shared_image.base, n,
+                           BPU_MEM_CLEAN);
+    g_shared_image.active_src = k->image;
+    g_shared_image.active_len = k->image_len;
+    return 0;
+}
 
 static int ctx_valid(const s600_ctx *ctx)
 {
@@ -210,25 +306,172 @@ static int scan_kernel(const s600_kernel_t *k, kinfo_t *ki, const char *who)
 }
 
 /* ------------------------------------------------------------------ */
-/* session lifecycle                                                   */
+/* bindings (blob copy + task)                                         */
+/* ------------------------------------------------------------------ */
+
+static void **binding_ptrs(s600_session *s, s600_binding *b)
+{
+    return s->mode == SESSION_EXT ? b->ext_ptrs : s->ptrs;
+}
+
+static void binding_free(s600_binding *b)
+{
+    if (!b)
+        return;
+    if (b->task_ok)
+        hb_bpu_task_free(b->task);
+    free(b->blob_copy);
+    free(b->ext_ptrs);
+    memset(b, 0, sizeof(*b));
+}
+
+/* Write all patches into b->blob_copy from the binding's buffer pointers and
+ * the session image. */
+static void patch_binding_blob(s600_session *s, s600_binding *b,
+                               const s600_kernel_t *k)
+{
+    void **ptrs = binding_ptrs(s, b);
+    for (size_t i = 0; i < k->npatches; ++i) {
+        const s600_patch_t *p = &k->patches[i];
+        uint8_t *dst = b->blob_copy + p->off;
+        if (p->kind == S600_PATCH_CORE) {
+            uint32_t v = 0;
+            memcpy(dst, &v, 4);
+        } else {
+            uint64_t v = 0;
+            switch (p->kind) {
+            case S600_PATCH_ADDR:
+                v = (uint64_t)(uintptr_t)ptrs[p->buf];
+                break;
+            case S600_PATCH_DEV:
+                v = hb_bpu_mem_device_iova((bpu_addr_t)(uintptr_t)ptrs[p->buf], 0);
+                break;
+            case S600_PATCH_HOST:
+                v = hb_bpu_mem_host_iova((bpu_addr_t)(uintptr_t)ptrs[p->buf], 0);
+                break;
+            case S600_PATCH_IMGDEV:
+                v = g_shared_image.dev + p->delta;
+                break;
+            case S600_PATCH_IMGHOST:
+                v = g_shared_image.host + p->delta;
+                break;
+            case S600_PATCH_IMGADDR:
+                v = (uint64_t)(uintptr_t)g_shared_image.base + p->delta;
+                break;
+            default:
+                break; /* validated by scan_kernel */
+            }
+            memcpy(dst, &v, 8);
+        }
+    }
+}
+
+/* Build a new binding (blob copy + task + pt_config).  No image work.
+ * `ext_bufs` is only used for SESSION_EXT.  On failure the binding is left
+ * zeroed (cleaned up). */
+static int binding_build(s600_session *s, s600_binding *b,
+                         const s600_kernel_t *k, const kinfo_t *ki,
+                         void *const *ext_bufs, const char *who)
+{
+    size_t nalloc = ki->nbuf ? ki->nbuf : 1;
+    memset(b, 0, sizeof(*b));
+
+    if (s->mode == SESSION_EXT) {
+        b->ext_ptrs = calloc(nalloc, sizeof(*b->ext_ptrs));
+        if (!b->ext_ptrs) {
+            fprintf(stderr, "%s: out of memory allocating ext pointers\n", who);
+            return -1;
+        }
+        for (size_t i = 0; i < k->nbufs; ++i) {
+            uint32_t idx = k->bufs[i].idx;
+            b->ext_ptrs[idx] = (void *)ext_bufs[idx];
+        }
+    }
+
+    b->blob_copy = malloc(k->blob_len);
+    if (!b->blob_copy) {
+        fprintf(stderr, "%s: out of memory for blob copy (%zu bytes)\n",
+                who, k->blob_len);
+        binding_free(b);
+        return -1;
+    }
+    memcpy(b->blob_copy, k->blob, k->blob_len);
+    patch_binding_blob(s, b, k);
+
+    hb_bpu_err_t rc = hb_bpu_task_alloc(&b->task, TASK_TYPE_SYNC);
+    if (rc != BPU_OK) {
+        fprintf(stderr, "%s: hb_bpu_task_alloc failed rc=%d\n", who, (int)rc);
+        binding_free(b);
+        return -1;
+    }
+    b->task_ok = 1;
+    rc = hb_bpu_task_pt_config(b->task, b->blob_copy, (uint32_t)k->blob_len);
+    if (rc != BPU_OK) {
+        fprintf(stderr, "%s: hb_bpu_task_pt_config failed rc=%d\n",
+                who, (int)rc);
+        binding_free(b);
+        return -1;
+    }
+    return 0;
+}
+
+/* Retarget an existing EXT binding to new caller pointers: re-patch the
+ * existing blob copy (addr/dev/host change, img* unchanged) and call
+ * hb_bpu_task_pt_config() on the existing task.  If pt_config fails, fall
+ * back to recreating only the task (no image alloc/copy). */
+static int binding_rebind_ext(s600_session *s, s600_binding *b,
+                              const s600_kernel_t *k,
+                              void *const *ext_bufs, const char *who)
+{
+    for (size_t i = 0; i < k->nbufs; ++i) {
+        uint32_t idx = k->bufs[i].idx;
+        if (s->present[idx])
+            b->ext_ptrs[idx] = (void *)ext_bufs[idx];
+    }
+    patch_binding_blob(s, b, k);
+
+    hb_bpu_err_t rc = hb_bpu_task_pt_config(b->task, b->blob_copy,
+                                            (uint32_t)k->blob_len);
+    if (rc != BPU_OK) {
+        fprintf(stderr, "%s: pt_config on existing task failed rc=%d; "
+                        "rebuilding task only\n", who, (int)rc);
+        hb_bpu_task_free(b->task);
+        b->task_ok = 0;
+        memset(&b->task, 0, sizeof(b->task));
+        rc = hb_bpu_task_alloc(&b->task, TASK_TYPE_SYNC);
+        if (rc != BPU_OK) {
+            fprintf(stderr, "%s: task_alloc (rebind fallback) failed rc=%d\n",
+                    who, (int)rc);
+            return -1;
+        }
+        b->task_ok = 1;
+        rc = hb_bpu_task_pt_config(b->task, b->blob_copy,
+                                   (uint32_t)k->blob_len);
+        if (rc != BPU_OK) {
+            fprintf(stderr, "%s: pt_config (rebind fallback) failed rc=%d\n",
+                    who, (int)rc);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* sessions                                                            */
 /* ------------------------------------------------------------------ */
 
 static void session_free(s600_session *s)
 {
     if (!s)
         return;
-    if (s->task_ok)
-        hb_bpu_task_free(s->task);
-    free(s->blob_copy);
-    if (s->image)
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)s->image);
+    for (size_t i = 0; i < s->nbindings && i < S600_MAX_BINDINGS; ++i)
+        binding_free(&s->bindings[i]);
     if (s->mode == SESSION_COPY && s->ptrs) {
         for (size_t j = 0; j < s->nbuf; ++j) {
             if (s->present && s->present[j] && s->ptrs[j])
                 hb_bpu_mem_free((bpu_addr_t)(uintptr_t)s->ptrs[j]);
         }
     }
-    free(s->ext_ptrs);
     free(s->present);
     free(s->usage);
     free(s->alloc_sz);
@@ -245,14 +488,12 @@ static int same_kernel_fields(const s600_session *s, const s600_kernel_t *k)
            s->patches == k->patches && s->npatches_k == k->npatches;
 }
 
-/* Build a fresh session.  On failure returns -1 (caller frees `s`).
- * `ext_bufs` is only used when mode == SESSION_EXT. */
-static int session_build(s600_session *s, const s600_kernel_t *k,
-                         const kinfo_t *ki, int mode,
-                         void *const *ext_bufs, const char *who)
+/* Build the shared per-kernel part of a session: buffer metadata, image, and
+ * (for COPY) owned BPU data buffers.  Bindings are built separately. */
+static int session_build_shared(s600_session *s, const s600_kernel_t *k,
+                                const kinfo_t *ki, int mode, const char *who)
 {
     size_t nalloc = ki->nbuf ? ki->nbuf : 1;
-    uint64_t img_dev = 0, img_host = 0;
 
     s->mode = mode;
     s->blob = k->blob;
@@ -276,14 +517,6 @@ static int session_build(s600_session *s, const s600_kernel_t *k,
         fprintf(stderr, "%s: out of memory allocating buffer tables\n", who);
         return -1;
     }
-    if (mode == SESSION_EXT) {
-        s->ext_ptrs = calloc(nalloc, sizeof(*s->ext_ptrs));
-        if (!s->ext_ptrs) {
-            fprintf(stderr, "%s: out of memory allocating ext pointers\n", who);
-            return -1;
-        }
-        s->ext_nbufs = ki->nbuf;
-    }
 
     for (size_t i = 0; i < k->nbufs; ++i) {
         const s600_buf_desc_t *d = &k->bufs[i];
@@ -301,91 +534,12 @@ static int session_build(s600_session *s, const s600_kernel_t *k,
             s->ptrs[d->idx] = (void *)(uintptr_t)a;
         } else {
             s->alloc_sz[d->idx] = d->size;
-            s->ext_ptrs[d->idx] = (void *)ext_bufs[d->idx];
-            s->ptrs[d->idx] = (void *)ext_bufs[d->idx];
         }
     }
 
-    s->blob_copy = malloc(k->blob_len);
-    if (!s->blob_copy) {
-        fprintf(stderr, "%s: out of memory for blob copy (%zu bytes)\n",
-                who, k->blob_len);
-        return -1;
-    }
-    memcpy(s->blob_copy, k->blob, k->blob_len);
-
-    /* Image: flag 513 = BPU_SHARED | BPU_CACHEABLE (as mk_run). */
-    s->img_alloc = k->image_len ? k->image_len : 4096u;
-    {
-        uint64_t a = hb_bpu_mem_alloc(s->img_alloc, 513);
-        if (!a) {
-            fprintf(stderr, "%s: hb_bpu_mem_alloc(%llu, 513) failed for image\n",
-                    who, (unsigned long long)s->img_alloc);
-            return -1;
-        }
-        s->image = (void *)(uintptr_t)a;
-    }
-    if (k->image_len)
-        memcpy(s->image, k->image, k->image_len);
-    else
-        memset(s->image, 0, s->img_alloc);
-    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)s->image, s->img_alloc,
-                           BPU_MEM_CLEAN);
-
-    /* Patch the blob copy. */
-    img_dev = hb_bpu_mem_device_iova((bpu_addr_t)(uintptr_t)s->image, 0);
-    img_host = hb_bpu_mem_host_iova((bpu_addr_t)(uintptr_t)s->image, 0);
-    for (size_t i = 0; i < k->npatches; ++i) {
-        const s600_patch_t *p = &k->patches[i];
-        uint8_t *dst = s->blob_copy + p->off;
-        if (p->kind == S600_PATCH_CORE) {
-            uint32_t v = 0;
-            memcpy(dst, &v, 4);
-        } else {
-            uint64_t v = 0;
-            switch (p->kind) {
-            case S600_PATCH_ADDR:
-                v = (uint64_t)(uintptr_t)s->ptrs[p->buf];
-                break;
-            case S600_PATCH_DEV:
-                v = hb_bpu_mem_device_iova((bpu_addr_t)(uintptr_t)s->ptrs[p->buf], 0);
-                break;
-            case S600_PATCH_HOST:
-                v = hb_bpu_mem_host_iova((bpu_addr_t)(uintptr_t)s->ptrs[p->buf], 0);
-                break;
-            case S600_PATCH_IMGDEV:
-                v = img_dev + p->delta;
-                break;
-            case S600_PATCH_IMGHOST:
-                v = img_host + p->delta;
-                break;
-            case S600_PATCH_IMGADDR:
-                v = (uint64_t)(uintptr_t)s->image + p->delta;
-                break;
-            default:
-                break; /* validated by scan_kernel */
-            }
-            memcpy(dst, &v, 8);
-        }
-    }
-
-    {
-        hb_bpu_err_t rc = hb_bpu_task_alloc(&s->task, TASK_TYPE_SYNC);
-        if (rc != BPU_OK) {
-            fprintf(stderr, "%s: hb_bpu_task_alloc failed rc=%d\n", who, (int)rc);
-            return -1;
-        }
-        s->task_ok = 1;
-    }
-    {
-        hb_bpu_err_t rc = hb_bpu_task_pt_config(s->task, s->blob_copy,
-                                                (uint32_t)k->blob_len);
-        if (rc != BPU_OK) {
-            fprintf(stderr, "%s: hb_bpu_task_pt_config failed rc=%d\n",
-                    who, (int)rc);
-            return -1;
-        }
-    }
+    /* The BPU image itself is process-wide (g_shared_image) and is copied in
+     * by shared_image_activate() before each run. */
+    (void)who;
     return 0;
 }
 
@@ -403,67 +557,201 @@ static int ensure_core(s600_ctx *ctx, const char *who)
     return 0;
 }
 
-static int session_matches_ext(const s600_session *s, const s600_kernel_t *k,
-                               const kinfo_t *ki, void *const *ext_bufs)
+/* ------------------------------------------------------------------ */
+/* session cache (bounded LRU)                                         */
+/* ------------------------------------------------------------------ */
+
+static s600_session *session_find(s600_ctx *ctx, int mode,
+                                  const s600_kernel_t *k, const kinfo_t *ki)
 {
-    if (s->mode != SESSION_EXT || s->nbuf != ki->nbuf ||
-        !same_kernel_fields(s, k))
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        s600_session *s = ctx->sessions[i];
+        if (!s)
+            continue;
+        if (s->mode == mode && s->nbuf == ki->nbuf && same_kernel_fields(s, k)) {
+            s->last_used = ++ctx->clock;
+            ctx->stats.hits++;
+            return s;
+        }
+    }
+    return NULL;
+}
+
+/* Free the least-recently-used session.  Returns 1 if one was evicted. */
+static int session_evict_lru(s600_ctx *ctx)
+{
+    size_t best = 0;
+    s600_session *victim = NULL;
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        s600_session *s = ctx->sessions[i];
+        if (!s)
+            continue;
+        if (!victim || s->last_used < victim->last_used) {
+            victim = s;
+            best = i;
+        }
+    }
+    if (!victim)
+        return 0;
+    ctx->sessions[best] = NULL;
+    if (ctx->nsessions)
+        ctx->nsessions--;
+    session_free(victim);
+    ctx->stats.evictions++;
+    return 1;
+}
+
+/* Evict the LRU session other than `exclude` (used when a binding build hits
+ * task/memory pressure).  Returns 1 if a session was evicted. */
+static int session_evict_other_lru(s600_ctx *ctx, s600_session *exclude)
+{
+    size_t best = 0;
+    s600_session *victim = NULL;
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        s600_session *s = ctx->sessions[i];
+        if (!s || s == exclude)
+            continue;
+        if (!victim || s->last_used < victim->last_used) {
+            victim = s;
+            best = i;
+        }
+    }
+    if (!victim)
+        return 0;
+    ctx->sessions[best] = NULL;
+    if (ctx->nsessions)
+        ctx->nsessions--;
+    session_free(victim);
+    ctx->stats.evictions++;
+    return 1;
+}
+
+/* Build and insert a new session (shared resources + first binding).  If the
+ * cache is full or a build fails while older sessions exist (e.g. BPU task /
+ * memory pressure), evict LRU and retry. */
+static s600_session *session_create(s600_ctx *ctx, const s600_kernel_t *k,
+                                    const kinfo_t *ki, int mode,
+                                    void *const *ext_bufs, const char *who)
+{
+    for (;;) {
+        size_t slot = S600_MAX_SESSIONS;
+        for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+            if (!ctx->sessions[i]) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot == S600_MAX_SESSIONS) {
+            if (!session_evict_lru(ctx))
+                return NULL;
+            continue;
+        }
+        s600_session *s = calloc(1, sizeof(*s));
+        if (!s) {
+            fprintf(stderr, "%s: out of memory allocating session\n", who);
+            return NULL;
+        }
+        if (session_build_shared(s, k, ki, mode, who) != 0) {
+            session_free(s);
+            if (session_evict_lru(ctx))
+                continue;
+            return NULL;
+        }
+        if (binding_build(s, &s->bindings[0], k, ki, ext_bufs, who) != 0) {
+            session_free(s);
+            if (session_evict_lru(ctx))
+                continue;
+            return NULL;
+        }
+        s->nbindings = 1;
+        s->bindings[0].last_used = ++ctx->clock;
+        s->last_used = ++ctx->clock;
+        ctx->sessions[slot] = s;
+        ctx->nsessions++;
+        ctx->stats.builds++;
+        ctx->stats.binding_builds++;
+        return s;
+    }
+}
+
+static s600_session *get_session_copy(s600_ctx *ctx, const s600_kernel_t *k,
+                                      const kinfo_t *ki, const char *who)
+{
+    s600_session *s = session_find(ctx, SESSION_COPY, k, ki);
+    if (s)
+        return s;
+    ctx->stats.misses++;
+    return session_create(ctx, k, ki, SESSION_COPY, NULL, who);
+}
+
+static int binding_ptrs_match(const s600_session *s, const s600_binding *b,
+                              const kinfo_t *ki, void *const *ext_bufs)
+{
+    if (s->nbuf != ki->nbuf)
         return 0;
     for (size_t j = 0; j < ki->nbuf; ++j) {
         if (!s->present[j])
             continue;
-        if (s->ext_ptrs[j] != (void *)ext_bufs[j])
+        if (b->ext_ptrs[j] != (void *)ext_bufs[j])
             return 0;
     }
     return 1;
 }
 
-static s600_session *ensure_session_copy(s600_ctx *ctx, const s600_kernel_t *k,
-                                         const kinfo_t *ki, const char *who)
+/* Find (or create/rebind) the EXT binding matching ext_bufs for session s. */
+static s600_binding *get_ext_binding(s600_ctx *ctx, s600_session *s,
+                                     const s600_kernel_t *k, const kinfo_t *ki,
+                                     void *const *ext_bufs, const char *who)
 {
-    s600_session *s = ctx->session;
-    if (s && s->mode == SESSION_COPY && s->nbuf == ki->nbuf &&
-        same_kernel_fields(s, k))
-        return s;
-    if (ctx->session) {
-        session_free(ctx->session);
-        ctx->session = NULL;
+    /* 1) exact pointer-set hit */
+    for (size_t i = 0; i < s->nbindings; ++i) {
+        s600_binding *b = &s->bindings[i];
+        if (binding_ptrs_match(s, b, ki, ext_bufs)) {
+            b->last_used = ++ctx->clock;
+            return b;
+        }
     }
-    s = calloc(1, sizeof(*s));
-    if (!s) {
-        fprintf(stderr, "%s: out of memory allocating session\n", who);
-        return NULL;
-    }
-    if (session_build(s, k, ki, SESSION_COPY, NULL, who) != 0) {
-        session_free(s);
-        return NULL;
-    }
-    ctx->session = s;
-    return s;
-}
 
-static s600_session *ensure_session_ext(s600_ctx *ctx, const s600_kernel_t *k,
-                                        const kinfo_t *ki,
-                                        void *const *ext_bufs, const char *who)
-{
-    s600_session *s = ctx->session;
-    if (s && session_matches_ext(s, k, ki, ext_bufs))
-        return s;
-    if (ctx->session) {
-        session_free(ctx->session);
-        ctx->session = NULL;
+    /* 2) free binding slot: build a new binding (no image alloc/copy) */
+    while (s->nbindings < S600_MAX_BINDINGS) {
+        s600_binding *b = &s->bindings[s->nbindings];
+        if (binding_build(s, b, k, ki, ext_bufs, who) == 0) {
+            b->last_used = ++ctx->clock;
+            s->nbindings++;
+            ctx->stats.binding_builds++;
+            return b;
+        }
+        /* binding_build cleaned the slot; maybe task/memory pressure */
+        if (!session_evict_other_lru(ctx, s))
+            return NULL;
     }
-    s = calloc(1, sizeof(*s));
-    if (!s) {
-        fprintf(stderr, "%s: out of memory allocating session\n", who);
+
+    /* 3) all bindings in use: retarget the LRU binding in place */
+    size_t victim = 0;
+    for (size_t i = 1; i < s->nbindings; ++i) {
+        if (s->bindings[i].last_used < s->bindings[victim].last_used)
+            victim = i;
+    }
+    s600_binding *b = &s->bindings[victim];
+    if (binding_rebind_ext(s, b, k, ext_bufs, who) == 0) {
+        b->last_used = ++ctx->clock;
+        ctx->stats.rebinds++;
+        return b;
+    }
+
+    /* rebind failed: drop the victim and try a fresh binding in its place */
+    binding_free(b);
+    for (size_t i = victim + 1; i < s->nbindings; ++i)
+        s->bindings[i - 1] = s->bindings[i];
+    s->nbindings--;
+    memset(&s->bindings[s->nbindings], 0, sizeof(s600_binding));
+    b = &s->bindings[s->nbindings];
+    if (binding_build(s, b, k, ki, ext_bufs, who) != 0)
         return NULL;
-    }
-    if (session_build(s, k, ki, SESSION_EXT, ext_bufs, who) != 0) {
-        session_free(s);
-        return NULL;
-    }
-    ctx->session = s;
-    return s;
+    b->last_used = ++ctx->clock;
+    s->nbindings++;
+    ctx->stats.binding_builds++;
+    return b;
 }
 
 /* ------------------------------------------------------------------ */
@@ -500,24 +788,38 @@ static int upload_copy_inputs(s600_session *s, const void *const *inputs,
     return 0;
 }
 
-/* CLEAN all caller-provided buffers for SESSION_EXT. */
-static void flush_ext_buffers(s600_session *s)
+static void clean_ext_all(s600_session *s, s600_binding *b)
 {
+    void **ptrs = binding_ptrs(s, b);
     for (size_t j = 0; j < s->nbuf; ++j) {
         if (!s->present[j] || !s->alloc_sz[j])
             continue;
-        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)s->ptrs[j],
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
                                s->alloc_sz[j], BPU_MEM_CLEAN);
     }
 }
 
-static int process_loop(s600_ctx *ctx, s600_session *s, int iters,
+static void clean_ext_mask(s600_session *s, s600_binding *b, uint64_t mask)
+{
+    void **ptrs = binding_ptrs(s, b);
+    size_t lim = s->nbuf < 64 ? s->nbuf : 64;
+    for (size_t j = 0; j < lim; ++j) {
+        if (!s->present[j] || !s->alloc_sz[j])
+            continue;
+        if (!((mask >> j) & 1ull))
+            continue;
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
+                               s->alloc_sz[j], BPU_MEM_CLEAN);
+    }
+}
+
+static int process_loop(s600_ctx *ctx, hb_bpu_task_t task, int iters,
                         double *out_us, const char *who)
 {
     hb_bpu_err_t rc = BPU_OK;
     uint64_t t0 = mono_ns();
     for (int it = 0; it < iters; ++it) {
-        rc = hb_bpu_core_process(ctx->core, s->task);
+        rc = hb_bpu_core_process(ctx->core, task);
         if (rc != BPU_OK) {
             fprintf(stderr, "%s: hb_bpu_core_process failed rc=%d (iter %d/%d)\n",
                     who, (int)rc, it + 1, iters);
@@ -530,7 +832,8 @@ static int process_loop(s600_ctx *ctx, s600_session *s, int iters,
     return 0;
 }
 
-static void invalidate_output(s600_session *s)
+/* Copy path: invalidate the first OUT buffer (existing semantics). */
+static void invalidate_first_out(s600_session *s)
 {
     if (s->out_idx < 0)
         return;
@@ -539,6 +842,32 @@ static void invalidate_output(s600_session *s)
         return;
     hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)s->ptrs[s->out_idx], sz,
                            BPU_MEM_INVALIDATE);
+}
+
+/* EXT default: invalidate every OUT-type buffer (multi-output correctness). */
+static void invalidate_all_out(s600_session *s, s600_binding *b)
+{
+    void **ptrs = binding_ptrs(s, b);
+    for (size_t j = 0; j < s->nbuf; ++j) {
+        if (!s->present[j] || s->usage[j] != S600_USAGE_OUT || !s->alloc_sz[j])
+            continue;
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
+                               s->alloc_sz[j], BPU_MEM_INVALIDATE);
+    }
+}
+
+static void invalidate_mask(s600_session *s, s600_binding *b, uint64_t mask)
+{
+    void **ptrs = binding_ptrs(s, b);
+    size_t lim = s->nbuf < 64 ? s->nbuf : 64;
+    for (size_t j = 0; j < lim; ++j) {
+        if (!s->present[j] || !s->alloc_sz[j])
+            continue;
+        if (!((mask >> j) & 1ull))
+            continue;
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
+                               s->alloc_sz[j], BPU_MEM_INVALIDATE);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -560,10 +889,17 @@ void s600_reset(s600_ctx *ctx)
 {
     if (!ctx_valid(ctx))
         return;
-    if (ctx->session) {
-        session_free(ctx->session);
-        ctx->session = NULL;
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        if (ctx->sessions[i]) {
+            session_free(ctx->sessions[i]);
+            ctx->sessions[i] = NULL;
+        }
     }
+    ctx->nsessions = 0;
+    /* Force the next run to re-copy the active kernel image, in case the
+     * caller changed kernel image bytes in place and called reset(). */
+    g_shared_image.active_src = NULL;
+    g_shared_image.active_len = 0;
 }
 
 void s600_close(s600_ctx *ctx)
@@ -571,17 +907,40 @@ void s600_close(s600_ctx *ctx)
     if (!ctx)
         return;
     if (ctx->magic == S600_CTX_MAGIC) {
-        if (ctx->session) {
-            session_free(ctx->session);
-            ctx->session = NULL;
+        for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+            if (ctx->sessions[i]) {
+                session_free(ctx->sessions[i]);
+                ctx->sessions[i] = NULL;
+            }
         }
+        ctx->nsessions = 0;
         if (ctx->core_ok) {
             hb_bpu_core_close(ctx->core);
             ctx->core_ok = 0;
         }
+        /* Shared image is process-wide and intentionally kept until process
+         * exit; clearing the active marker only forces a recopy next run. */
+        g_shared_image.active_src = NULL;
+        g_shared_image.active_len = 0;
         ctx->magic = 0;
     }
     free(ctx);
+}
+
+int s600_get_cache_stats(s600_ctx *ctx, s600_cache_stats_t *stats)
+{
+    if (!stats) {
+        fprintf(stderr, "s600_get_cache_stats: stats is NULL\n");
+        return -1;
+    }
+    memset(stats, 0, sizeof(*stats));
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_get_cache_stats: invalid context (NULL or closed)\n");
+        return -1;
+    }
+    *stats = ctx->stats;
+    stats->nsessions = ctx->nsessions;
+    return 0;
 }
 
 static int run_copy_impl(s600_ctx *ctx, const s600_kernel_t *k,
@@ -626,14 +985,20 @@ static int run_copy_impl(s600_ctx *ctx, const s600_kernel_t *k,
     }
     if (ensure_core(ctx, who) != 0)
         return -1;
-    s600_session *s = ensure_session_copy(ctx, k, &ki, who);
+    if (shared_image_activate(k, who) != 0)
+        return -1;
+    s600_session *s = get_session_copy(ctx, k, &ki, who);
     if (!s)
         return -1;
+    if (s->nbindings < 1) {
+        fprintf(stderr, "%s: internal error: copy session has no binding\n", who);
+        return -1;
+    }
     if (upload_copy_inputs(s, inputs, ninputs, who) != 0)
         return -1;
-    if (process_loop(ctx, s, iters, out_us, who) != 0)
+    if (process_loop(ctx, s->bindings[0].task, iters, out_us, who) != 0)
         return -1;
-    invalidate_output(s);
+    invalidate_first_out(s);
     if (s->out_idx >= 0 && s->buf_sz[s->out_idx])
         memcpy(output, s->ptrs[s->out_idx], (size_t)s->buf_sz[s->out_idx]);
     return 0;
@@ -663,10 +1028,36 @@ int s600_bench(s600_ctx *ctx, const s600_kernel_t *k,
                          iters, avg_us, "s600_bench");
 }
 
-int s600_run_ext(s600_ctx *ctx, const s600_kernel_t *k,
-                 void *const *bufs, size_t nbufs, double *time_us)
+static int validate_ext_args(const s600_kernel_t *k, const kinfo_t *ki,
+                             void *const *bufs, size_t nbufs, const char *who)
 {
-    const char *who = "s600_run_ext";
+    if (!ki->nbuf)
+        return 0;
+    if (!bufs) {
+        fprintf(stderr, "%s: bufs is NULL with %zu buffers\n", who, ki->nbuf);
+        return -1;
+    }
+    if (nbufs < ki->nbuf) {
+        fprintf(stderr, "%s: nbufs %zu smaller than needed %zu\n",
+                who, nbufs, ki->nbuf);
+        return -1;
+    }
+    for (size_t i = 0; i < k->nbufs; ++i) {
+        uint32_t idx = k->bufs[i].idx;
+        if (!bufs[idx]) {
+            fprintf(stderr, "%s: bufs[%u] is NULL\n", who, idx);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int run_ext_impl(s600_ctx *ctx, const s600_kernel_t *k,
+                        void *const *bufs, size_t nbufs,
+                        int use_masks, uint64_t clean_mask,
+                        uint64_t invalidate_mask_bits,
+                        double *time_us, const char *who)
+{
     kinfo_t ki;
 
     if (time_us)
@@ -677,34 +1068,50 @@ int s600_run_ext(s600_ctx *ctx, const s600_kernel_t *k,
     }
     if (scan_kernel(k, &ki, who) != 0)
         return -1;
-    if (ki.nbuf) {
-        if (!bufs) {
-            fprintf(stderr, "%s: bufs is NULL with %zu buffers\n",
-                    who, ki.nbuf);
-            return -1;
-        }
-        if (nbufs < ki.nbuf) {
-            fprintf(stderr, "%s: nbufs %zu smaller than needed %zu\n",
-                    who, nbufs, ki.nbuf);
-            return -1;
-        }
-        for (size_t i = 0; i < k->nbufs; ++i) {
-            uint32_t idx = k->bufs[i].idx;
-            if (!bufs[idx]) {
-                fprintf(stderr, "%s: bufs[%u] is NULL\n", who, idx);
-                return -1;
-            }
-        }
-    }
+    if (validate_ext_args(k, &ki, bufs, nbufs, who) != 0)
+        return -1;
     if (ensure_core(ctx, who) != 0)
         return -1;
-    s600_session *s = ensure_session_ext(ctx, k, &ki, bufs, who);
-    if (!s)
+    if (shared_image_activate(k, who) != 0)
+        return -1;
+    s600_session *s = session_find(ctx, SESSION_EXT, k, &ki);
+    if (!s) {
+        ctx->stats.misses++;
+        s = session_create(ctx, k, &ki, SESSION_EXT, bufs, who);
+        if (!s)
+            return -1;
+    }
+    s600_binding *b = get_ext_binding(ctx, s, k, &ki, bufs, who);
+    if (!b)
         return -1;
 
-    flush_ext_buffers(s);
-    if (process_loop(ctx, s, 1, time_us, who) != 0)
+    if (use_masks)
+        clean_ext_mask(s, b, clean_mask);
+    else
+        clean_ext_all(s, b);
+
+    if (process_loop(ctx, b->task, 1, time_us, who) != 0)
         return -1;
-    invalidate_output(s);
+
+    if (use_masks)
+        invalidate_mask(s, b, invalidate_mask_bits);
+    else
+        invalidate_all_out(s, b);
     return 0;
+}
+
+int s600_run_ext(s600_ctx *ctx, const s600_kernel_t *k,
+                 void *const *bufs, size_t nbufs, double *time_us)
+{
+    return run_ext_impl(ctx, k, bufs, nbufs, 0, 0, 0, time_us,
+                        "s600_run_ext");
+}
+
+int s600_run_ext_ex(s600_ctx *ctx, const s600_kernel_t *k,
+                    void *const *bufs, size_t nbufs,
+                    uint64_t clean_mask, uint64_t invalidate_mask_bits,
+                    double *time_us)
+{
+    return run_ext_impl(ctx, k, bufs, nbufs, 1, clean_mask,
+                        invalidate_mask_bits, time_us, "s600_run_ext_ex");
 }
