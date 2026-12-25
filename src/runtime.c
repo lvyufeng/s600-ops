@@ -2770,3 +2770,13 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
     }
     return 0;
 }
+
+uint32_t s600_abi_version(void)
+{
+    return S600_OPS_ABI_VERSION;
+}
+
+const char *s600_version(void)
+{
+    return S600_OPS_VERSION;
+}

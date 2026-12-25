@@ -182,6 +182,15 @@ int       s600_open_multi(uint32_t ncores, s600_ctx **out);
 uint32_t  s600_ctx_core(const s600_ctx *ctx);
 void      s600_close(s600_ctx *ctx);
 
+/* Library version / ABI (for SDK packaging and runtime compatibility checks).
+ * S600_OPS_VERSION is the SDK version string; s600_abi_version() returns
+ * (major << 16) | minor and only changes when the exported C ABI breaks
+ * compatibility. */
+#define S600_OPS_VERSION "0.2.0"
+#define S600_OPS_ABI_VERSION 0x000200u
+uint32_t s600_abi_version(void);
+const char *s600_version(void);
+
 /* Drop all cached sessions in ctx (the open BPU core and the process-wide
  * image arena are kept; statistics are not cleared).  Arena slots stay
  * resident; the next session miss re-validates the image content fingerprint

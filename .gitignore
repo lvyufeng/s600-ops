@@ -3,3 +3,4 @@ bin/
 *.a
 __pycache__/
 *.pyc
+dist/
