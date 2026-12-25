@@ -215,7 +215,11 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
 
 - **runtime**：\`s600_open/close/run/bench/run_ext/run_ext_ex/reset\`；异步流
   \`s600_stream_*\` / \`s600_run_async\` / \`s600_run_ext_async\`；多核 ctx
-  \`s600_open_multi\` / \`s600_open_on_core\`；共享 image arena 与 task/binding 缓存。
+  \`s600_open_multi\` / \`s600_open_on_core\` / \`s600_ctx_sync_multi\`；
+  event（\`s600_event_*\`、\`s600_stream_wait_event\`）、graph capture/launch
+  （\`s600_graph_*\`）、内存池（\`s600_mem_*\`）、arena（\`s600_arena_*\`）、
+  copy/gather（\`s600_copy*\`、\`s600_gather_rows*\`）、\`s600_purge_bindings\`、
+  \`s600_kernel_invalidate\`；共享 image arena 与 task/binding 缓存。
 - **VPU**：
   - f32/f16 binary（add/max/min/mul/sub）、unary560（exp/sin/cos/sqrt/rec/exp2/sinpi/cospi）、
     unary528（id/relu/min0/zero/neg）、736（div）；
@@ -223,13 +227,30 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
     elu gelu softplus erf sinh cosh sign reciprocal ceil floor round tan；
   - f16 silu（16..49152，共 17 个 shape 桶）；
   - reduce（sum/mean/max）、row softmax（f32）、bmm（f32，含 Qwen3 形状）。
-- **TAE**：si8 mm32/mm64/mm128（f32 IO）、hi/lo 3-term f32 mm64；fp16 matmul
-  （Qwen3 形状，M∈{1,16}，K/N 覆盖 1024/2048/3072/151936 等）；bmm f32 / fp16 QK / fp16 PV；
-  多核 bmm（\`s600_tae_bmm_f32_multi\`）。
+- **TAE**：si8 mm32/mm64/mm128（f32 IO）、hi/lo 3-term f32 mm64；w8 单投影
+  （\`s600_tae_mm_w8_*\`，含 f16 权重准备/绑定、device A 量化与 scale）；
+  fp16 matmul（Qwen3 形状，M∈{1,16}，K/N 覆盖 1024/2048/3072/151936 等）；
+  bmm f32 / fp16 QK / fp16 PV，token-major（\`*_tm\`）/GQA（\`*_gqa*\`）/
+  多核 bmm（\`s600_tae_bmm_f32_multi\`）与动态 shape 注册（\`s600_tae_i8_register_shape\`）。
 - **own（融合 VPU 程序）**：silu_mul、rmsnorm f16（d/rows 组合）、rope f16/f32、
-  qknorm(+rope) f16、qknorm_big（rows 32/64/128/256，D=128）、多行 f16 residual add
-  （rows 1/2/4/8/16/32，D=1024）、fused add+RMSNorm（rows 1/2/4/8/16，D=1024）。
+  qknorm(+rope) f16、qknorm_big（rows 32/64/128/256，D=128）、
+  qknorm_compact（D=128，紧凑 token 表）、多行 f16 residual add
+  （rows 1/2/4/8/16/32，D=1024）、fused add+RMSNorm（rows 1/2/4/8/16，D=1024）
+  及分离指针版 add_rmsnorm（\`s600_own_add_rmsnorm_sep_*\`）；
+  causal-masked f32 softmax（\`s600_own_softmax_*\`）与 head-batched softmax
+  （\`s600_own_softmax_heads_*\`）；f16 device argmax（\`s600_own_argmax_*\`）；
+  f16→int8 device quant（\`s600_own_quant_*\`）；embedding lookup（\`s600_own_embed_*\`）；
+  KV write（\`s600_own_kv_write_*\`）；causal mask（\`s600_own_causal_mask_*\` /
+  \`s600_own_mask_tri_*\`）。
 - **静态内核表**：58 个 \`const s600_kernel_t\`（55 VPU + 3 TAE）以 \`s600_kernel_*\` 导出。
+
+## 公开头清单（ABI 来源，私有仓；不随 SDK 发布）
+
+\`s600ops.h\`、\`s600vpu.h\`、\`s600tae.h\`、\`s600own.h\`、\`s600own_multiadd.h\`、
+\`s600own_qknorm_big.h\`、\`s600own_embed.h\`、\`s600own_mask.h\`、
+\`s600own_kvwrite.h\`、\`s600own_qknorm_compact.h\`、\`s600own_add_rmsnorm.h\`、
+\`s600own_softmax.h\`、\`s600own_argmax.h\`、\`s600own_quant.h\`。
+SDK 只发布 stripped \`libs600ops.so\`、\`ABI.txt\`、\`VERSION\`、\`README.txt\`。
 
 ## 模型/数值验证摘要
 
@@ -241,10 +262,14 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
   - ABI smoke：$NORMAL_ABI_COUNT/$NORMAL_ABI_COUNT 符号 \`dlsym\` 成功，
     \`s600_abi_version()==$ABI\`，\`s600_version()=="$VER"\`，
     \`s600_open()\`/\`s600_close()\` 通过（普通版与混淆版均通过）；
-  - \`tests/test_own_multiadd\`（普通版与混淆版 SDK 均测）：ALL OK，add_rows 全部
-    \`bit_mismatch=0\`，add_rmsnorm \`maxulp=0.50\`；
-  - \`tests/test_own_qknorm_big\`（链接混淆版 SDK）：ALL OK，rows 32/64/128/256
-    与 rows=16 切分逐位一致（\`bit_diff=0\`）。
+  - 以下测试分别链接普通版与混淆版 SDK \`.so\` 运行，均通过：
+    \`tests/test_own_softmax\`（ALL OK，relL2 ~1e-7）、
+    \`tests/test_own_quant\`（ALL OK，\`max_scale_err=0\`）、
+    \`tests/test_own_argmax\`（ALL OK，vocab 17/1000/151936）、
+    \`tests/test_tae_w8_proj_quant\`（TAE w8 + own_quant 端到端 PASS，
+    relL2=5.431e-3）、\`tests/test_tae_mm_f16_reuse\`（PASS，reuse/mixed/
+    batch/4 线程均 OK）；另 \`tests/test_own_softmax_heads\`（普通版）ALL OK，
+    relL2 ~7e-8。
 - Torch-FL \`sdk_loader.py\` 已在板上用 \`S600OPS_SDK_URL=file://…\` +
   \`S600OPS_SDK_SHA256=<普通版 sha>\` 验证：下载→sha256 校验→解压到缓存→
   ABI/版本校验通过（缓存含 \`libs600ops.so\`、\`ABI.txt\`、\`VERSION\`、\`README.txt\`）。
@@ -256,7 +281,7 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
 - 启用方式：\`S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh\`。
 - 做法：构建期在 \`.rodata\` 定位内嵌 kernel 数据段并原地 XOR，同时在库内链接一个
   高优先级构造函数，在加载时用 64 KiB 页对齐 mprotect + xorshift64* 还原。
-- 覆盖（本次）：2789 段 / 4,773,150 字节（含新增 own 核）；普通版 tarball 约
+- 覆盖（本次）：3019 段 / 6,834,021 字节（含新增 own 核）；普通版 tarball 约
   ${NORMAL_SIZE} B，混淆版约 ${OBF_SIZE:-—} B（高熵数据使压缩率下降）。
 - 局限：种子与算法在二进制内，root/调试器可直接 dump 解密后的内存；只能提高
   静态提取门槛，不能替代私有仓隔离与访问控制。
@@ -266,8 +291,8 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
 - 有 root 即可 dump 内存/镜像；混淆不是加密。
 - 本 SDK 不带 C 头文件；C/C++ 调用方需按 \`ABI.txt\` 自备原型或使用脱敏公开头。
 - 仅支持本板 aarch64 + \`libbpu\`；x86 无法运行 kernel。
-- 不支持 conv2d/layernorm/argmax；TAE 参数化覆盖范围、VPU 大桶与 reduce 形状网格
-  以 \`tests/\` 与内部文档为准。
+- 不支持 conv2d/layernorm；argmax 为 own f16 设备实现（见 \`s600own_argmax.h\`）；
+  TAE 参数化覆盖范围、VPU 大桶与 reduce 形状网格以 \`tests/\` 与内部文档为准。
 - tarball sha256 每次重建可能变化（时间戳/链接布局）；发布时必须使用本目录内的
   \`.sha256\` 并 pin 住。
 EOF
