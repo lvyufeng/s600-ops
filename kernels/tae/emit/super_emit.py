@@ -894,13 +894,19 @@ class SuperEmitter:
                     add_binding(reg, "buf", bi, size)
         gprs.append((3, 2, 0xFFFF))
 
-        # ---- buffer table ----------------------------------------------------
+        # ---- buffer table (merge: max size, usage 2 if any producer) ------
         bufs = {}
         for ld in loaded:
             sp = ld["spec"]
             for role, bi in sp.get("buf", {}).items():
-                bufs[bi] = (bi, ld["buf_sizes"][role],
-                            2 if role in ("C", "b2") else 1)
+                size = ld["buf_sizes"][role]
+                usage = 2 if role in ("C", "b2") else 1
+                if bi in bufs:
+                    bi0, sz0, us0 = bufs[bi]
+                    bufs[bi] = (bi0, max(sz0, size),
+                                max(us0, usage))
+                else:
+                    bufs[bi] = (bi, size, usage)
         buflist = [bufs[k] for k in sorted(bufs)]
 
         # ---- blob ------------------------------------------------------------

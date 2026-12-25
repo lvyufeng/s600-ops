@@ -53,12 +53,13 @@ typedef struct {
     size_t nrelocs;
 } meta_t;
 
-enum { SEG_TAE = 0, SEG_VADD = 1, SEG_SILU = 2, SEG_RMS = 3 };
+enum { SEG_TAE = 0, SEG_VADD = 1, SEG_SILU = 2, SEG_RMS = 3, SEG_QUANT = 4 };
 
 typedef struct {
     int kind;
     int M, K, N;
     int a, b, c;
+    float scale;          /* quant fixed scale */
 } seg_t;
 
 static int parse_meta(const char *path, meta_t *m)
@@ -164,6 +165,21 @@ static int parse_segs(const char *path, const meta_t *m, seg_t *segs, int *nseg)
                 s->a = a;
                 s->b = b;
                 s->c = c;
+            }
+        } else if (!strcmp(tag, "quant")) {
+            int N;
+            float sc = 0.0f;
+            if (sscanf(line, "%*s %d %d %d %d %f", &N, &a, &b, &c,
+                       &sc) == 5 && *nseg < MAX_SEGS) {
+                seg_t *s = &segs[(*nseg)++];
+                s->kind = SEG_QUANT;
+                s->M = 1;
+                s->K = N;
+                s->N = N;
+                s->a = a;
+                s->b = b;
+                s->c = c;
+                s->scale = sc;
             }
         } else if (!strcmp(tag, "vadd") || !strcmp(tag, "silu") ||
                    !strcmp(tag, "rms")) {
@@ -301,16 +317,41 @@ int main(int argc, char **argv)
         uint8_t *b = (uint8_t *)devs[segs[s].b];
         size_t na = (size_t)segs[s].M * segs[s].K;
         size_t nb = (size_t)segs[s].K * segs[s].N;
-        for (size_t i = 0; i < na; ++i)
-            a[i] = (uint8_t)val_a((int)i);
-        for (size_t i = 0; i < nb; ++i)
-            b[i] = (uint8_t)val_b((int)i);
-        filled |= 1ull << segs[s].a;
-        filled |= 1ull << segs[s].b;
+        if (!((produced >> segs[s].a) & 1u) &&
+            !((filled >> segs[s].a) & 1u)) {
+            for (size_t i = 0; i < na; ++i)
+                a[i] = (uint8_t)val_a((int)i);
+            filled |= 1ull << segs[s].a;
+        }
+        if (!((produced >> segs[s].b) & 1u) &&
+            !((filled >> segs[s].b) & 1u)) {
+            for (size_t i = 0; i < nb; ++i)
+                b[i] = (uint8_t)val_b((int)i);
+            filled |= 1ull << segs[s].b;
+        }
+    }
+    /* quant segment: B (scale) buffer = zeroed with word63 = 1/scale */
+    for (int s = 0; s < nseg; ++s) {
+        if (segs[s].kind != SEG_QUANT)
+            continue;
+        if (!((produced >> segs[s].a) & 1u) &&
+            !((filled >> segs[s].a) & 1u)) {
+            uint16_t *p = (uint16_t *)devs[segs[s].a];
+            for (int i = 0; i < segs[s].N; ++i)
+                p[i] = f16val(i, segs[s].a);
+            filled |= 1ull << segs[s].a;
+        }
+        {
+            float *p = (float *)devs[segs[s].b];
+            size_t nb = 2048;
+            memset(p, 0, nb);
+            p[63] = 1.0f / segs[s].scale;
+            filled |= 1ull << segs[s].b;
+        }
     }
     /* fill VPU inputs not produced by an earlier segment */
     for (int s = 0; s < nseg; ++s) {
-        if (segs[s].kind == SEG_TAE)
+        if (segs[s].kind == SEG_TAE || segs[s].kind == SEG_QUANT)
             continue;
         int ins[2];
         ins[0] = segs[s].a;
@@ -398,6 +439,29 @@ int main(int argc, char **argv)
                     ++nbad;
                 e += d * d;
                 ssum += ref * ref;
+            }
+        } else if (segs[s].kind == SEG_QUANT) {
+            tag = "qnt ";
+            const uint16_t *x = (const uint16_t *)devs[segs[s].a];
+            const int8_t *g = (const int8_t *)out;
+            float inv = 1.0f / segs[s].scale;
+            got = (float *)malloc(N * sizeof(float));
+            for (size_t i = 0; i < N; ++i) {
+                float xf = (float)f16_to_f64(x[i]);
+                float prod = xf * inv;
+                double r = (double)nearbyintf(prod);
+                if (r > 127.0)
+                    r = 127.0;
+                if (r < -127.0)
+                    r = -127.0;
+                double d = (double)g[i] - r;
+                if (fabs(d) > maxd)
+                    maxd = fabs(d);
+                if (d != 0.0)
+                    ++nbad;
+                e += d * d;
+                ssum += r * r;
+                got[i] = (float)g[i];
             }
         } else if (segs[s].kind == SEG_SILU || segs[s].kind == SEG_RMS) {
             tag = segs[s].kind == SEG_SILU ? "silu" : "rms ";

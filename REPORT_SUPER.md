@@ -101,7 +101,8 @@ usage: 输入=1，输出=2（若无生产该 buf 则为 1）。
 | relabel | 单段改 GPR 号 | — | 7..31 PASS（见 §2.4）|
 | vpuadd | 单个 own VPU f32 add | 24576/1520 | PASS，0.181 ms |
 | sandwich | TAE mm → own VPU f32 add → TAE mm | 69632/2768 | **PASS，0.202 ms/task** |
-| layer | 7 个 TAE mm + silu + rmsnorm（VPU）在 1 task | ~283K/5.2K | 见 §4 |
+| layer | 7 个 TAE mm + silu + rmsnorm（VPU）在 1 task | 282,624/5,264 | **PASS 0.471 ms** |
+| layer2 | layer + quant（VPU f16→i8）→ gate/up | 299,008/5,424 | **PASS 0.502 ms** |
 
 板测命令（clean 副本可复现）：
 
@@ -158,21 +159,46 @@ rmsnorm(VPU)`。
 |---|---|---|---|
 | layer | 9（7 TAE + 2 VPU）| **0.471 ms** | 7 个 TAE 全部 relL2=0 bit-exact；silu relL2=2.94e-4；rms relL2=1.12e-4；全 PASS |
 | layer_no_vpu | 7 TAE | 0.394 ms | 7 个 TAE 全 PASS |
+| **layer2** | 10（7 TAE + silu + rms + **quant**）| **0.502 ms** | 全 PASS，见下 |
 
-⇒ 2 个 VPU 段 + 拼接总增量仅 **0.077 ms**（~0.04 ms/VPU 段）。
-**外推**：0.471 ms × 28 层 = **13.2 ms**（< 19 ms 目标，未含 attention 与量化）。
-加上 attention（QK/softmax/PV 小 GEMV/VPU 段）与 f32→f16 / f16→i8 量化段
-（每段实测 ~0.04 ms，约 4–6 段 ≈ 0.2 ms）→ ~0.6–0.7 ms/层，28 层 ~17–19 ms；
-最终数字待接完 attention/量化段后重测。
+### 4.1 layer2：VPU→quant→TAE 连通链（同 task）
 
-**当前简化点（下一步替换）**：
-1. attention 未接：`A_attn`、`A_h2`、`A_act` 是占位 int8 buffer（O/gate/up/down
-   的 A 不来自上一段输出；`silu` 的 gate16/up16 也是独立填充的 f16 buffer）。
-2. TAE 输出是 f32，own VPU 段（silu/rmsnorm/qknorm/rope）是 f16 输入：需要
-   f32→f16 转换段（或把模板改成 f32 输入）；silu 输出 act16(f16) 已作为
-   rmsnorm 输入连起来（**同一 task 内前一段输出被后一段消费，板测验证**）。
-3. 每层 add_rmsnorm：residual + rmsnorm；残差 add 可直接用 own VPU f16/f32 add
-   段（sandwich 已验证 f32 add 段可插入）。
+`--case layer2` 把 own VPU 的 `f16→dense int8` 量化段（`own_quant.build_body(1024,1,2048,fixed=True)`
+模板 + bin512 shape）接进 layer，并把 gate/up 的 A 直接指向量化输出：
+
+```
+Q(0,1→11) K(0,2→12) V(0,3→13) O(4,5→14)      # TAE int8 mm（独立占位 A）
+silu(18,19→20) -> rmsnorm(20,21→22)            # VPU f16 链（前段输出喂后段）
+quant(22 -> buf6): f16 -> dense int8 (1024B)+guard，fixed scale=0.01
+gate(6,7→15) up(6,8→16)                        # TAE int8 mm，A = quant 输出
+down(9,10→17)
+```
+
+- 24 buffer、GPR：buffer i→`7+i`（7..30），ro 2/4/5/6，special 3；image 299,008 B
+  （text 148,656 B，3 个 VPU call）、blob 5,424 B、9 个 reloc。
+- 板测：**0.502 ms/task，10 段全 PASS**；`quant` 段输出 int8 与 CPU 参考
+  **逐字节 diff=0**（`bad=0/1024`）；`silu` relL2=2.94e-4、`rms` relL2=1.12e-4；
+  7 个 TAE 段 relL2=0。量化输出 buffer 6 的 2048B = 1024B dense int8 + guard；
+  gate/up 用同一 buffer 的前 1024B 作 int8 A，**VPU→TAE 同 task 数据依赖成立**。
+
+**外推**：layer2 0.502 ms × 28 = **14.1 ms**（< 19 ms）。剩下的链路
+（attention + 其余激活的量化 / f32→f16 转换）按每 VPU 段 ~0.04–0.06 ms 估，
+再加 ~4–6 段 ≈ 0.2–0.3 ms/层 → ~0.7–0.8 ms/层，28 层 ~20–22 ms；要继续压缩
+需要把 attention 与 f32→f16 转换做轻（或让 TAE 直接出 f16 / 让 VPU 段吃 f32）。
+
+**剩余简化点（接完整层还需要）**：
+1. **attention** 未接：`A_attn`（O 的 A）仍占位；Q/K/V（f32）→ qknorm/rope（f16）
+   → QK（bmm）→ softmax → PV（bmm）→ O 尚未串起来。需要：f32→f16 转换段
+   （或 qknorm/rope 改成 f32 输入）；bmm 模板（`bmm_tiling.py` 的 bmm48/bmm24）
+   或 decode 专用小 GEMV；`own_softmax` 的 param 布局。
+2. **f32→f16**：TAE 输出 f32，own VPU 段（rmsnorm/silu/qknorm/quant）是 f16
+   输入；目前 layer/layer2 里 silu 的输入 18/19 是独立 f16 buffer（占位），
+   而 quant 的输入来自 rmsnorm 输出（f16）——真实链还需要 f32→f16 cast 段。
+3. `own_quant` 只接了 K=1024/r=1/fixed-scale；K=2048/3072（down 的 A=3072 int8，
+   gate/up 的输入 1024、O 的输入 1024）需要对应模板（`build_body(K, r, bucket,
+   fixed)` 已支持 K=2048/3072，但 shape 要选 packed bucket）。
+4. 每层 add_rmsnorm 的 residual add：可用 own VPU add 段（`sandwich` 已证
+   f32 add 段可插入；f16 add 用 own_add f16 模板），尚未接进 layer2。
 
 ## 5. 限制与未决
 

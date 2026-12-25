@@ -56,6 +56,17 @@ def build_rmsnorm_template(d=1024, cross=True):
     return sk.words(sk.assemble(R.gen_body_f32(d, cross)))
 
 
+def build_quant_template(k=1024, fixed=True):
+    own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+    if own_dir not in sys.path:
+        sys.path.insert(0, own_dir)
+    import own_quant as OQ  # noqa: E402
+    import own_asm as A  # noqa: E402
+    body = OQ.build_body(k, 1, 2048, fixed=fixed)
+    sk = A.Skeleton("bin")
+    return sk.words(sk.assemble(body))
+
+
 def write_case(out, ker, plan):
     ker.write(out)
     with open(os.path.join(out, "segs.txt"), "w") as f:
@@ -184,6 +195,61 @@ def main():
                 "tae 1 3072 1024 9 10 17"]
         if args.case == "layer":
             plan += ["silu 1024 18 19 20", "rms 1024 20 21 22"]
+    elif args.case == "layer2":
+        # Connected chain: silu_mul -> rmsnorm -> f16->i8 quant -> gate/up mm
+        # (plus QKV/O/down TAE mm), all in one task.
+        # buf 6 (A_h2) = 2048 B: quant dense int8 (1024) + guard; gates/up read
+        # its first 1024 bytes as int8 A.  buf 23 = quant fixed-scale B buffer
+        # (word63 = 1/scale).
+        def breg(i):
+            return 7 + i
+
+        def tae(sh, a, b, c, ro):
+            return {"dtype": "tae", "shape": sh,
+                    "gpr": {"A": breg(a), "B": breg(b), "C": breg(c),
+                            "ro": ro},
+                    "buf": {"A": a, "B": b, "C": c},
+                    "ro_key": ("tae_ro", sh[2], 0.0, 1.0, 1.0, 0.0)}
+
+        segs = [
+            tae((1, 1024, 2048), 0, 1, 11, 4),   # Q
+            tae((1, 1024, 1024), 0, 2, 12, 2),   # K
+            tae((1, 1024, 1024), 0, 3, 13, 2),   # V
+            tae((1, 2048, 1024), 4, 5, 14, 2),   # O
+            {"dtype": "vpu", "shape_key": "bin512",
+             "template_bytes": build_silu_template(),
+             "gpr": {"b0": breg(18), "b1": breg(19), "b2": breg(20),
+                     "ro": 6},
+             "buf": {"b0": 18, "b1": 19, "b2": 20},
+             "ro_key": ("vpu", "bin512")},
+            {"dtype": "vpu", "shape_key": "bin512",
+             "template_bytes": build_rmsnorm_template(),
+             "gpr": {"b0": breg(20), "b1": breg(21), "b2": breg(22),
+                     "ro": 6},
+             "buf": {"b0": 20, "b1": 21, "b2": 22},
+             "ro_key": ("vpu", "bin512")},
+            {"dtype": "vpu", "shape_key": "bin512",
+             "template_bytes": build_quant_template(1024),
+             "gpr": {"b0": breg(22), "b1": breg(23), "b2": breg(6),
+                     "ro": 6},
+             "buf": {"b0": 22, "b1": 23, "b2": 6},
+             "ro_key": ("vpu", "bin512")},
+            tae((1, 1024, 3072), 6, 7, 15, 5),   # gate (A from quant)
+            tae((1, 1024, 3072), 6, 8, 16, 5),   # up   (A from quant)
+            tae((1, 3072, 1024), 9, 10, 17, 2),  # down
+        ]
+        ker = se.emit(segs, name="super_layer2")
+        plan = ["nseg 10",
+                "tae 1 1024 2048 0 1 11",
+                "tae 1 1024 1024 0 2 12",
+                "tae 1 1024 1024 0 3 13",
+                "tae 1 2048 1024 4 5 14",
+                "silu 1024 18 19 20",
+                "rms 1024 20 21 22",
+                "quant 1024 22 23 6 0.01",
+                "tae 1 1024 3072 6 7 15",
+                "tae 1 1024 3072 6 8 16",
+                "tae 1 3072 1024 9 10 17"]
     else:
         raise SystemExit("unknown case %r" % args.case)
     write_case(out, ker, plan)
