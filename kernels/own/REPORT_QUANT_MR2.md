@@ -84,3 +84,30 @@ s=amax/32512（amax 取自 f16 输入全张量），M=16，连续两次结果一
 - 未与 acu-shape 的 48/24 槽 `[Ah,Ah,Al]` 布局对齐——本交付为独立 hi/lo
   数组，若需要 `[48][M][128]` 槽由 tae/isa2 pack 或另加接口。
 - s 由调用方传入；未返回/未做 per-row scale。
+
+## 4. lo 取整优化（追加，testMR2_opt.log）
+
+- lo kernel 的 hi 取整从「`y*(1/256)` + magic 23-bit + `*256` + 减」5 个 f32 op
+  改为**直接对 y 加/减 `1.5*2^31`**（该量 ULP=256，加减一次即把 y 舍入到
+  最近的 256 倍数，RN-half-even），每 4 个 f32 寄存器从 20 个 f32 op 降到
+  12 个；body 从 2024→? 仍比 1-term 长 ~1.44×（K=2048: hi 2024 instr,
+  lo 2915 instr）。
+- 板测 `testMR2_opt.log`（ALL OK）：M=16 按 dense/hm：
+  K=256 671/324µs、K=1024 330/324µs、K=2048 878/1027µs（K=2048 抖动较大，
+  之前 892–958µs，受板端负载影响；按指令数估算稳定值约 hi+lo ≈0.6–0.75ms）。
+  relL2/maxabs 与优化前一致（2.2e-5 / 0.03），布局/tie 校验不变。
+- 结论：lo 仍约 hi 的 1.4× 指令量；Q/K/V 三层合计实测 1.6ms 左右，未达
+  0.5–1.0ms 目标；进一步压缩需要把 hi/lo 合并或改 lo 算法（需另排期）。
+
+## 5. Q 头序置换变体（追加，testMR2_p.log）
+
+- 新 API：`s600_own_quant_f16_mr2_hm_p(ctx,M,K,fixed_scale,x_dev,a_hi_dev,a_lo_dev,&us)`，
+  输出头序 `p=[0,2,1,3,4,6,5,7,8,10,9,11,12,14,13,15]`（每 4 头组 1<->2；
+  H<4 时恒等）。hi/lo 仍两个独立数组，布局 `[p[h]][M][128]`。
+- 实现：lo 压缩 copy 的 head 目标用 `oql_permed(h,H)`；hi 先写入临时
+  natural hm buffer（`s600_own_quant_f16_mr_hm`），再用 H 段连续 copy
+  （每段 M*128 字节）按 p 重排到 a_hi_dev；不新增 VPU kernel。
+- 板测 `testMR2_p.log`（ALL OK）：M=16 K=2048/1024/256 的 hm_p 与 hm 按 p
+  置换逐字节一致（bad=0）；耗时与 hm 在噪声内（K=1024 hm 329µs / p 325µs；
+  K=256 328/325µs；K=2048 562/903µs，板端抖动大）。
+- 新符号：`s600_own_quant_f16_mr2_hm_p`。

@@ -130,6 +130,67 @@ static int check(int K, int M, int hm)
     return ok ? 0 : 1;
 }
 
+static int permed(int h, int H)
+{
+    if (H < 4) return h;
+    if ((h & 3) == 1) return h + 1;
+    if ((h & 3) == 2) return h - 1;
+    return h;
+}
+
+static int check_p(int K, int M)
+{
+    size_t xb = s600_own_quant_mr2_in_bytes(M, K);
+    size_t ob = (size_t)M * (size_t)K;
+    int H = K / 128;
+    uint8_t *xh = (uint8_t *)calloc(1, xb);
+    int8_t *h1 = (int8_t *)malloc(ob), *l1 = (int8_t *)malloc(ob);
+    int8_t *h2 = (int8_t *)malloc(ob), *l2 = (int8_t *)malloc(ob);
+    for (int r = 0; r < M; ++r)
+        for (int i = 0; i < K; ++i) {
+            float v = ((float)urand() - 0.5f) * 4.0f;
+            uint16_t h = f32_to_f16(v);
+            memcpy(xh + ((size_t)r * K + i) * 2, &h, 2);
+        }
+    s600_ctx *ctx = s600_open();
+    uint8_t *xdev = s600_mem_alloc(xb, 0, S600_MEM_CAT_ACTIVATION);
+    uint8_t *d1 = s600_mem_alloc(ob, 0, S600_MEM_CAT_ACTIVATION);
+    uint8_t *d2 = s600_mem_alloc(ob, 0, S600_MEM_CAT_ACTIVATION);
+    uint8_t *d3 = s600_mem_alloc(ob, 0, S600_MEM_CAT_ACTIVATION);
+    uint8_t *d4 = s600_mem_alloc(ob, 0, S600_MEM_CAT_ACTIVATION);
+    uint8_t *buf = s600_mem_alloc(ob, 0, S600_MEM_CAT_ACTIVATION);
+    memcpy(xdev, xh, xb);
+    float s = 0.031f;
+    double u1 = 0.0, u2 = 0.0;
+    int rc = s600_own_quant_f16_mr2_hm(ctx, M, K, s, xdev, d1, d3, &u1);
+    if (rc == 0) rc = s600_own_quant_f16_mr2_hm_p(ctx, M, K, s, xdev, d2, d4, &u2);
+    if (rc != 0) { printf("FAIL MR2p M=%d K=%d rc=%d\n", M, K, rc); return 1; }
+    s600_stream *st = s600_stream_create(ctx);
+    s600_copy_seg_t seg;
+    seg.bytes = ob;
+    seg.dst = buf; seg.src = d1; s600_copy_segs_async(st, &seg, 1); s600_stream_sync(st); memcpy(h1, buf, ob);
+    seg.src = d3; s600_copy_segs_async(st, &seg, 1); s600_stream_sync(st); memcpy(l1, buf, ob);
+    seg.src = d2; s600_copy_segs_async(st, &seg, 1); s600_stream_sync(st); memcpy(h2, buf, ob);
+    seg.src = d4; s600_copy_segs_async(st, &seg, 1); s600_stream_sync(st); memcpy(l2, buf, ob);
+    s600_stream_destroy(st);
+    long bad = 0;
+    for (int h = 0; h < H; ++h) {
+        int oh = permed(h, H);
+        for (int r = 0; r < M; ++r)
+            for (int j = 0; j < 128; ++j) {
+                size_t si = ((size_t)h * M + r) * 128 + j;
+                size_t di = ((size_t)oh * M + r) * 128 + j;
+                if (h1[si] != h2[di] || l1[si] != l2[di]) bad++;
+            }
+    }
+    printf("%s MR2p M=%d K=%d task_us_hm=%7.2f task_us_p=%7.2f bad=%ld\n",
+           bad == 0 ? "OK  " : "FAIL", M, K, u1, u2, bad);
+    s600_mem_free(xdev); s600_mem_free(d1); s600_mem_free(d2);
+    s600_mem_free(d3); s600_mem_free(d4); s600_mem_free(buf);
+    s600_close(ctx); free(xh); free(h1); free(l1); free(h2); free(l2);
+    return bad == 0 ? 0 : 1;
+}
+
 int main(void)
 {
     int ok = 1;
@@ -138,6 +199,9 @@ int main(void)
         ok &= (check(ks[i], 16, 0) == 0);
         ok &= (check(ks[i], 16, 1) == 0);
     }
+    ok &= (check_p(2048, 16) == 0);
+    ok &= (check_p(1024, 16) == 0);
+    ok &= (check_p(256, 16) == 0);
     /* helpers: supported K, unsupported K, in_bytes consistency */
     {
         static const int hk[] = { 256, 1024, 2048 };

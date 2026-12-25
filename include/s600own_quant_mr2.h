@@ -39,6 +39,12 @@ int s600_own_quant_f16_mr2(s600_ctx *ctx, int M, int K, float fixed_scale,
 int s600_own_quant_f16_mr2_hm(s600_ctx *ctx, int M, int K, float fixed_scale,
                               const void *x_dev, void *a_hi_dev, void *a_lo_dev,
                               double *us);
+/* Q head-order variant: writes heads in p=[0,2,1,3,4,6,5,7,8,10,9,11,12,14,13,15]
+ * order (per 4-head group swap 1<->2; identity for K<512 heads<=2).
+ * a_hi_dev/a_lo_dev layout is [p[h]][M][128]; hi and lo still separate arrays. */
+int s600_own_quant_f16_mr2_hm_p(s600_ctx *ctx, int M, int K, float fixed_scale,
+                                const void *x_dev, void *a_hi_dev, void *a_lo_dev,
+                                double *us);
 int s600_own_quant_mr2_hm_supported(int K);
 size_t s600_own_quant_mr2_hm_in_bytes(int M, int K);
 

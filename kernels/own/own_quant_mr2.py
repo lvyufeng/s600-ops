@@ -53,13 +53,11 @@ def build_body(K, C):
         f32op(e, 'add', 10, 10, 10, gap=6)    # 128.0f
     f32op(e, 'sub', 24, 10, 9, gap=8)         # v24 = 127.0f
     f32op(e, 'sub', 25, 20, 24, gap=8)        # v25 = -127.0f
-    f32op(e, 'add', 23, 10, 10, gap=6)        # v23 = 256.0f
-    e.em(A.mov3(21, 8, 0), 2)                 # v21 = 0.5f
-    for _ in range(7):
-        f32op(e, 'mul', 21, 21, 8, gap=6)     # v21 = 1/256 (exact)
     f32op(e, 'add', 22, 9, 8, gap=6)          # v22 = 1.5f
-    for _ in range(23):
-        f32op(e, 'add', 22, 22, 22, gap=6)    # v22 = 12582912.0f
+    for _ in range(31):
+        f32op(e, 'add', 22, 22, 22, gap=6)    # v22 = 1.5*2^31 = 12582912*256
+    # Adding/subtracting v22 rounds y to the nearest multiple of 256
+    # (RN-half-even, ULP 256 at 1.5*2^31), giving 256*hi in 2 f32 ops.
     # call_base / c / 4*lane
     e.em(IC(IADD, 17, 20, U_M1, 0), 4)
     shl(e, 17, 10, gap=2)
@@ -110,13 +108,11 @@ def build_body(K, C):
         e.gap(4)
         for r in (10, 11, 12, 13):
             f32op(e, 'mul', r, r, 27, gap=6)   # y = x * inv
-        # hi = round_even(y/256) via magic; lo = y - 256*hi
+        # hi256 = round_even(y/256)*256 via magic; lo = y - hi256
         for r in (10, 11, 12, 13):
-            f32op(e, 'mul', 14, r, 21, gap=6)       # t = y/256
-            f32op(e, 'add', 14, 14, 22, gap=6)      # t + magic
-            f32op(e, 'sub', 14, 14, 22, gap=6)      # hi (f32 integer)
-            f32op(e, 'mul', 15, 14, 23, gap=6)      # 256*hi
-            f32op(e, 'sub', r, r, 15, gap=6)        # lo = y - 256*hi
+            f32op(e, 'add', 14, r, 22, gap=6)       # y + 1.5*2^31
+            f32op(e, 'sub', 14, 14, 22, gap=6)      # 256*hi (rounded)
+            f32op(e, 'sub', r, r, 14, gap=6)        # lo = y - 256*hi
         for r in (10, 11, 12, 13):
             f32op(e, 'max', r, r, 25, gap=6)        # max(lo, -127)
         for r in (10, 11, 12, 13):
@@ -235,9 +231,18 @@ def emit_c(path):
     L.append("    if (b < (size_t)M * 2u * (size_t)K) b = (size_t)M * 2u * (size_t)K;")
     L.append("    return a > b ? a : b;")
     L.append("}")
+    L.append("/* per-4-head permutation p=[0,2,1,3,4,6,5,7,...] */")
+    L.append("static int oql_permed(int h, int H)")
+    L.append("{")
+    L.append("    if (H < 4) return h;")
+    L.append("    if ((h & 3) == 1) return h + 1;")
+    L.append("    if ((h & 3) == 2) return h - 1;")
+    L.append("    return h;")
+    L.append("}")
+    L.append("")
     L.append("static int oql_run(s600_ctx *ctx, int M, int K, float fixed_scale,")
     L.append("                     const void *x_dev, void *a_hi_dev, void *a_lo_dev,")
-    L.append("                     double *us, int hm)")
+    L.append("                     double *us, int mode)")
     L.append("{")
     L.append("    const oql_prog_t *p = oql_pick(K);")
     L.append("    uint8_t *img = NULL, *bscr = NULL, *os = NULL;")
@@ -249,14 +254,41 @@ def emit_c(path):
     L.append("    if (!ctx || !x_dev || !a_hi_dev || !a_lo_dev || !p || M <= 0 ||")
     L.append("        (M % 16) != 0 || !(fixed_scale > 0.0f)) return -1;")
     L.append("    /* hi: existing MR fixed kernel with scale' = 256*s */")
-    L.append("    if (hm)")
+    L.append("    if (mode == 2) {")
+    L.append("        size_t nb = (size_t)M * (size_t)K;")
+    L.append("        uint8_t *htmp = (uint8_t *)s600_mem_alloc(nb, 0u, S600_MEM_CAT_ACTIVATION);")
+    L.append("        s600_stream *hst;")
+    L.append("        int H = K / 128, h;")
+    L.append("        s600_copy_seg_t hsegs[32];")
+    L.append("        if (!htmp) return -1;")
+    L.append("        rc = s600_own_quant_f16_mr_hm(ctx, M, K, 256.0f * fixed_scale,")
+    L.append("                                       x_dev, htmp, &ug);")
+    L.append("        if (rc) { s600_mem_free(htmp); return rc; }")
+    L.append("        total += ug;")
+    L.append("        hst = s600_stream_create(ctx);")
+    L.append("        if (!hst || H > 32) { if (hst) s600_stream_destroy(hst); s600_mem_free(htmp); return -1; }")
+    L.append("        for (h = 0; h < H; ++h) {")
+    L.append("            int oh = oql_permed(h, H);")
+    L.append("            hsegs[h].dst = (uint8_t *)a_hi_dev + (size_t)oh * (size_t)M * 128u;")
+    L.append("            hsegs[h].src = htmp + (size_t)h * (size_t)M * 128u;")
+    L.append("            hsegs[h].bytes = (size_t)M * 128u;")
+    L.append("        }")
+    L.append("        s600_copy_segs_async(hst, hsegs, (size_t)H);")
+    L.append("        rc = s600_stream_sync(hst);")
+    L.append("        s600_stream_destroy(hst);")
+    L.append("        s600_mem_free(htmp);")
+    L.append("        if (rc) return rc;")
+    L.append("    } else if (mode == 1) {")
     L.append("        rc = s600_own_quant_f16_mr_hm(ctx, M, K, 256.0f * fixed_scale,")
     L.append("                                       x_dev, a_hi_dev, &ug);")
-    L.append("    else")
+    L.append("        if (rc != 0) return rc;")
+    L.append("        total += ug;")
+    L.append("    } else {")
     L.append("        rc = s600_own_quant_f16_mr(ctx, M, K, 256.0f * fixed_scale,")
     L.append("                                    x_dev, a_hi_dev, &ug);")
-    L.append("    if (rc != 0) return rc;")
-    L.append("    total += ug;")
+    L.append("        if (rc != 0) return rc;")
+    L.append("        total += ug;")
+    L.append("    }")
     L.append("    img = (uint8_t *)malloc(S600_VPU_IMAGE_LEN);")
     L.append("    bscr = (uint8_t *)s600_mem_alloc((size_t)p->bucket, 0u, S600_MEM_CAT_SCRATCH);")
     L.append("    os = (uint8_t *)s600_mem_alloc((size_t)p->bucket, 0u, S600_MEM_CAT_ACTIVATION);")
@@ -285,7 +317,7 @@ def emit_c(path):
     L.append("        rc = s600_run_ext(ctx, &k, bufs, 3u, &ug);")
     L.append("        if (rc) break;")
     L.append("        total += ug;")
-    L.append("        if (!hm) {")
+    L.append("        if (mode == 0) {")
     L.append("            for (pass = 0; pass < p->passes; ++pass)")
     L.append("                for (c = 0; c < p->calls; ++c, ++n) {")
     L.append("                    int row = pass * p->calls + c;")
@@ -303,9 +335,10 @@ def emit_c(path):
     L.append("                    size_t slot = (size_t)pass * 16384u + (size_t)c * 2u * (size_t)K;")
     L.append("                    int h;")
     L.append("                    for (h = 0; h < H; ++h, ++n) {")
+    L.append("                        int oh = (mode == 2) ? oql_permed(h, H) : h;")
     L.append("                        if (n >= 256) { rc = -1; break; }")
     L.append("                        segs[n].dst = (uint8_t *)a_lo_dev +")
-    L.append("                            (size_t)h * (size_t)M * 128u + (size_t)(row0 + row) * 128u;")
+    L.append("                            (size_t)oh * (size_t)M * 128u + (size_t)(row0 + row) * 128u;")
     L.append("                        segs[n].src = os + slot + (size_t)h * 128u;")
     L.append("                        segs[n].bytes = 128u;")
     L.append("                    }")
@@ -336,6 +369,12 @@ def emit_c(path):
     L.append("                               void *a_lo_dev, double *us)")
     L.append("{")
     L.append("    return oql_run(ctx, M, K, fixed_scale, x_dev, a_hi_dev, a_lo_dev, us, 1);")
+    L.append("}")
+    L.append("int s600_own_quant_f16_mr2_hm_p(s600_ctx *ctx, int M, int K, float fixed_scale,")
+    L.append("                                 const void *x_dev, void *a_hi_dev,")
+    L.append("                                 void *a_lo_dev, double *us)")
+    L.append("{")
+    L.append("    return oql_run(ctx, M, K, fixed_scale, x_dev, a_hi_dev, a_lo_dev, us, 2);")
     L.append("}")
     L.append("int s600_own_quant_mr2_hm_supported(int K)")
     L.append("{")
