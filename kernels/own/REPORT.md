@@ -114,16 +114,25 @@ ALL OK
 - 普通 f16x2 ALU 在 bin config 下工作正常；**不要**把 f16un 的 cmd config 塞进
   bin shape（会挂核）。
 
-### 3.4 SHUFFLE（`SHUFFLE_D16_dn` 立即数下移）
-- `imm = 0x10000000 | (delta16<<8) | src`，`op = 0x3a000e00 | dst`
-  （op 的 slot 位亦可）；结果：`out[i] = in[min(i + delta/4, 63)]`（**按 64 个
-  f16 分块、块内下移 + 末对 clamp**），`delta` 是 16-bit，单位 = 4 个 f16 槽。
-  `b1=0x2e` 的半粒度变体是 delta/8（可做 1 f16 移位：delta=0x08）。
-- 不能做环形/蝶形/上移/广播；`b1` 其他值不是 shuffle（乱值），`b3` 无作用
-  （只影响移位量高位）。`b1=0x0e`/`0x2e` 是唯一确认的两种。
-- 用 clamp 下移做**行内归约**：对 64-f16 块依次 shift+add 32,16,8,4,2,1
-  后 lane0 的权重恰好全 1（已数值模拟+板上验证可行性），但**其它 lane 是
-  “带 clamp 重复的后缀加权”**，无法直接当广播用。
+### 3.4 SHUFFLE（`SHUFFLE_D16_dn_imm`）——阶段二在 core0+锁下重新标定
+- 编码：`imm = (0x10<<24) | (delta_field<<8) | src`，`op = 0x3a000e00 | dst`。
+  注意 imm 的 b3（0x00/0x11/0x20/0x80…）和 op 的 b2 都不影响行为；op b3=0x3b
+  与 0x3a 等价（bit0 忽略）。op b1=0x0e 是 D16 dn；b1=0x2e/0x6e 为半移位
+  （delta=0x40 时移 8 个 f16 而不是 16 个）；b1=0x4e/0xce 是另一条指令（结果
+  为字节级乱值，不是 shuffle）；其余 b1 值是无效/恒等。
+- **精确语义（板上 iota 输入逐字验证）**：寄存器按 **32-bit 字**处理，一个
+  128-f16 寄存器 = 64 个字 = **两个 32 字的半区**（半区=64 f16=128B）。
+  `out_word[j] = in_word[block + min(j + shift_words, 31)]`；`block=0`（b2 偶）
+  或 `block=32`（b2 奇，即 b2 的 bit0 是源半区选择位）；`shift_words` 由
+  `delta_field` 的位 [3:?] 给出，实测只支持 {0,1,2,3,4,8,16} 个字（+32 由 b2 奇
+  提供，最大 48 字），`delta_field` 低 3 位非零时是字内移位（输出为位级乱值）。
+  即：delta=0x40 → shift_words=8 → 64-f16 半区内下移 16 个 f16 并 clamp 到
+  半区末尾；delta=0x100 → shift_words=32 且 n/a；0xFFxx 不是负数（高字节被
+  忽略/截断），**不存在“负 delta = 上移”的行为**。
+- 因此 **dn shuffle 无法广播**：clamp 永远在半区末尾（31/63），不能把 lane0
+  复制到全体。做**行内归约**仍然可行：半区内依次 shift+add（32,16,8,4,2 个
+  f16 = 16,8,4,2,1 个字）+ 用 32-word clamp 收尾，lane0 得到精确总和；但其它
+  lane 是“带 clamp 重复的后缀加权”，不能当广播用。
 
 ### 3.5 CVT / MOV / 其它
 - `CVT_FP16_FP32_RNI`: `imm=0x32800000|src`, `op=0x00000200|dst` →
@@ -235,3 +244,78 @@ timeout 40  /tmp/bpu_lock.sh ./test_own_silu_mul 3072   # 单 n
 > 板上注意：始终用 `timeout N /tmp/bpu_lock.sh ...`，不要 `kill -9`；
 > 若 timeout 杀掉进程后锁目录残留（trap 未执行），先确认无 BPU 进程再
 > `rmdir /tmp/bpu.lock`（团队已遇到并处理）。
+
+
+## 9. 阶段二：标量广播原语追查（2026-12-25 下午，未找到，附精确结论与下一步）
+
+目标：找 `SHUFFLE_D16_up` / `idx` / `xor` 或任何“把 lane0 复制到全 128 lane”的原语。
+
+### 9.1 板端标定方法纠正（重要）
+- **只能在 `/tmp/bpu_lock.sh` + core0 上采数据**。在 core1/2/3 上跑（尤其与 core0 上
+  其他任务并发时）结果不稳定：同一个 pack 有时输出 = 输入（kernel 实际加载了旧
+  内容/未真正执行），导致早期 sweep 出现大量假“identity”。core0+锁下重跑后结果
+  完全可复现。后续探针请统一用 core0+锁（`own_run_core` 的 `BPU_CORE` 仅作对照）。
+- 探针运行时间：`own_run_core --batch` 单进程内一包一次 `s600_run`，可一次跑几十个
+  pack（~4s open + ~0.3ms/pack）；比每 pack 起一个进程快 100 倍。
+
+### 9.2 已排除的空间（全部 core0+锁验证）
+| 方向 | 尝试 | 结果 |
+|---|---|---|
+| `SHUFFLE` op b1 | 0x06,0x07,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,0x1a,0x1d,0x1e,0x1f,0x2a,0x2d,0x2e,0x2f,0x3a,0x3d,0x3f,0x4e,0x6e,0x7e,0x8e,0x9e,0xae,0xbe,0xce,0xde,0xfe | 仅 0x0e/0x8e=dn；0x2e/0x6e=半移位；0x4e/0xce=字节乱值；其余无效/恒等 |
+| `SHUFFLE` op b3 | 0x38,0x39,0x3a,0x3b,0x3c,0x3d,0x3e,0x3f,0x0a,0x1a,0x2a,0x32 | 0x3a/0x3b=dn；0x3e=另一条不同指令（乱值）；其余无效/恒等；**未找到 up/idx/xor** |
+| `SHUFFLE` op b2 | 0,1,2,3,4,6,8,0x0a,0x0e,0x10,0x20,0x40,0x80 | b2 bit0=源半区选择（相当于 +32 字），其余位无影响 |
+| `SHUFFLE` imm b3 | 0x00,0x01,0x02,0x04,0x08,0x11,0x12,0x14,0x18,0x20,0x30,0x40,0x50,0x80,0x90 | 全部无影响（等同 dn） |
+| “负 delta / 大 delta” | 0xFF00,0xFF04,0xFF10,0xFF20,0xFF40,0xFF80,0xFFC0,0xFFF0,0xFFF8,0xFFFC,0xFFFE,0xFFFF,0x8000,0x7FFF,0xFE00,0xF000,0xF800 | 无上移语义：高字节被忽略，只按上述字段取 shift；低 3 位非零→字内移位乱值；某些组合读出 0 |
+| imm src 高 2 位 | src\|0x40, \|0x80, \|0xc0 | 变成别的寄存器/无效（乱值），不是方向位 |
+| LD op 变体 | b1=0x40..0x4f（槽 0/1），imm word_off=0 | 只有 0x44 是正常 L1 256B 读；0x40 实测同样 256B 读（probe5）；其余是无效/其它搬运，**无 broadcast 读** |
+| `0x30022c00/0x30002c01`（layernorm 的 8 对指令） | 单独/成对作用于 4 个输入寄存器，观察 v0/v1/输入 | 在我们的最小环境里无可见效果（v0/v1=0，输入不变）；应依赖更早建立的 mask/状态/其它寄存器，不能用“孤立指令”解释 |
+
+### 9.3 从 llc（x86，主机直接可跑）能拿到什么
+- `data/fp16/p3_work/llc` 在**主机上可直接执行**（不用 box64）。
+- 找到 shuffle intrinsic 的合法签名：`llvm.vpu.shuffle.{up,down,xor}.v2i16(<2 x i16>, i32)`
+  （down/up/xor.i32 类似；v4i16/v2i32 签名不同/未配）。
+- 但 **ISel 没有这些 intrinsic 的 pattern**：`Cannot select: intrinsic %llvm.vpu.shuffle.up.v2i16`
+  （b30g/b30p/v100 及 +vpu100/+ext_acc 全部一样）。普通 LLVM `shufflevector`
+  会被降成 MOV/PRMT/ST，不会产生 SHUFFLE_*。
+- `llc` 里有 `SHUFFLE_D16_up_imm` 等 MC 名字字符串，但没有内建汇编器入口：
+  inline asm 不会被汇编（`-filetype=obj` 下乱写 mnemonic 也不报错），
+  `hbrt4-disas` 只解析 HBM 模型信息不反汇编 VPU ISA，hbdk4 包里也没有 llvm-mc。
+  ⇒ **无法从 llc 直接套出 up/idx 的二进制编码**。
+
+### 9.4 关键观察，指向真正的答案
+把 32 个捕获 hbm 的全部 VPU 模板做指令族统计，**没有出现任何 up/xor/idx
+shuffle**（b3=0x3a 只有 b1=0x0e 的 dn）。也就是说 **hbdk4 自己编译 layernorm /
+softmax 时也不用 up/idx shuffle 做广播**；其 broadcast 一定由已出现的下面这些
+指令族之一完成（目前未解码，是下一步最高优先级）：
+- `op b3=0x40` 且 `b1 ∈ {0x00, 0x04, 0x10, 0x14, 0x42, 0x44, 0x4a, 0x4c, 0x4e}`
+  （layernorm/softmax 模板里出现最多的数学指令；形如 `imm=0x002fa0xx`，高位像
+  立即数/类型码 —— **很可能是带立即数/标量寄存器的 ALU，标量操作数天然广播**）；
+- `op b3=0x30` 的 `b1=0x00`（如 `imm=0x02402804 op=0x3000000b`）与 `b1=0x2c`
+  （pair 指令；b3=0x30 是 VSELECT/VPRMT 家族，b1=0x28/0x08 已知是 VSELECT
+  f16/f32 —— **很可能 b1=0x00/0x2c 是 PRMT/SELECT 的立即数/掩码变体，可做
+  lane0 广播**）；
+- `op b3=0x43`（`b1=0x04/0x06`）/ `b3=0x42`（`b1=0x88`）/`b3=0x41`：f32/f16
+  一元或带舍入的运算；
+- `b3=0x80/0x84/0x8c`：模板内的循环/跳转控制（layernorm 模板有嵌套循环，不能
+  只做直线指令解读）；
+- MOV 的 slot 变体（op b3=0x02/0x04/0x06/0x08, b1=0x02, imm b3=0x15/0x17/0x31…）。
+
+### 9.5 建议的下一步（按性价比）
+1. **逐族探针解码 0x4x 立即数/标量 ALU 与 0x30/0x2c 的 select/permute**：用
+   core0+锁、`--batch`、iota/随机输入、给足 NOP 间隔（未知指令延迟可能 >8，
+   垃圾结果先怀疑延迟再判定无效），每个族 1~2 个 pack 即可看出语义。
+2. 若 0x4x 族是“ALU + immediate/ureg 操作数”：检查它是否接受 **ureg** 作为
+   标量操作数（模板开头把 ureg 0xfc..0xff 用 MOV 读入 v0..v6；ureg 可由 ACU/
+   `MOV imm→ureg` 写入）——若是，标量广播=把归约值写 ureg 再做 ALU，RMSNorm 的
+   最后一步就直接成立。
+3. 若 0x30/0x2c 是带掩码/立即数的 PRMT/SELECT：构造“所有 lane 选 lane0”的掩码
+   即可广播（VSELECT 本来就是逐 lane 选 a/b）。
+4. 在 9.4 的族里找到广播后，RMSNorm 单核 = 归约（dn shuffle + 加法，已知可行）
+   + rsqrt（f32 CVT+sqrt/rec 或 f16 近似）+ 广播乘 + weight 乘（同族）→ 单 task。
+
+### 9.6 本轮残留文件（未提交）
+- `kernels/own/own_run_core.c`：`own_run` + `BPU_CORE` 环境变量（core 选择）。
+- `kernels/own/gen_shuf_sweep.py`、`gen_shuf_delta.py`、`gen_pair_probe.py`：
+  上述标定/探针生成器（纯 Python，无 numpy 依赖）。
+- 板上 `~/isa_work/build/{sweep_shuf*,sweep_delta,sweep_enc,pair_probe*}` 为探针输出，
+  可删。
