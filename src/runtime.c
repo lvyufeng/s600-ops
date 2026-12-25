@@ -256,6 +256,7 @@ typedef struct {
     kinfo_t ki;
     int pinned;
     int dirty;            /* an arg changed after finalize; retarget at launch */
+    uint64_t dirty_mask;  /* which arg indices changed since last retarget */
     int is_copy;          /* 1: DMA copy node, kernel/session unused */
     void *copy_dst;
     const void *copy_src;
@@ -1736,6 +1737,71 @@ static int binding_retarget(s600_ctx *ctx, s600_session *dst,
         binding_task_free(ctx, b);
         return -1;
     }
+    return 0;
+}
+
+/* Incremental retarget for a graph node whose buffer args changed after
+ * finalize: update only the changed ext pointers, cache bits and blob patch
+ * entries (ADDR/DEV/HOST) that reference changed buffers, without recopying
+ * the whole template or recomputing IOVAs for unchanged buffers.  The caller
+ * still performs one CLEAN + hb_bpu_task_pt_config (and re-applies scalar
+ * patches) on b->blob_copy.  Returns -1 if the fast path is not applicable
+ * (caller falls back to binding_retarget). */
+static int binding_patch_changed_args(s600_session *s, s600_binding *b,
+                                      const s600_kernel_t *k,
+                                      void *const *ext_bufs,
+                                      uint64_t changed_mask,
+                                      const char *who)
+{
+    if (!s || !b || !k || !ext_bufs || s->mode != SESSION_EXT ||
+        !b->ext_ptrs || !b->blob_copy || !b->task_ok)
+        return -1;
+    for (size_t i = 0; i < k->nbufs; ++i) {
+        uint32_t idx = k->bufs[i].idx;
+        if (idx < 64 && (changed_mask & (1ULL << idx))) {
+            if (idx >= b->ext_cap)
+                return -1;
+            b->ext_ptrs[idx] = (void *)ext_bufs[idx];
+        }
+    }
+    b->cache_bits = binding_cache_bits(s, b);
+    void **ptrs = binding_ptrs(s, b);
+    uint32_t ci = s->core_index < S600_MAX_CORES ? s->core_index : 0u;
+    uint64_t dev_done = 0, host_done = 0;
+    uint64_t dev_vals[64], host_vals[64];
+    for (size_t i = 0; i < k->npatches; ++i) {
+        const s600_patch_t *p = &k->patches[i];
+        if (p->buf < 0 || p->buf >= 64)
+            continue;
+        if (!(changed_mask & (1ULL << (uint32_t)p->buf)))
+            continue;
+        if (p->kind != S600_PATCH_ADDR && p->kind != S600_PATCH_DEV &&
+            p->kind != S600_PATCH_HOST)
+            continue;
+        if ((uint64_t)p->off + 8u > (uint64_t)k->blob_len)
+            return -1;
+        uint32_t bi = (uint32_t)p->buf;
+        uint64_t v = 0;
+        if (p->kind == S600_PATCH_ADDR) {
+            v = (uint64_t)(uintptr_t)ptrs[bi];
+        } else if (p->kind == S600_PATCH_DEV) {
+            if (!(dev_done & (1ULL << bi))) {
+                dev_vals[bi] = hb_bpu_mem_device_iova(
+                    (bpu_addr_t)(uintptr_t)ptrs[bi], ci);
+                dev_done |= 1ULL << bi;
+            }
+            v = dev_vals[bi];
+        } else {
+            if (!(host_done & (1ULL << bi))) {
+                host_vals[bi] = hb_bpu_mem_host_iova(
+                    (bpu_addr_t)(uintptr_t)ptrs[bi], ci);
+                host_done |= 1ULL << bi;
+            }
+            v = host_vals[bi];
+        }
+        memcpy(b->blob_copy + p->off, &v, 8);
+    }
+    (void)who;
     return 0;
 }
 
@@ -4234,9 +4300,13 @@ int s600_graph_set_node_arg(s600_graph *g, size_t node_idx,
         fprintf(stderr, "%s: new_ptr is NULL\n", who);
         return -1;
     }
+    if (n->bufs[arg_idx] == new_ptr)
+        return 0; /* unchanged pointer: no repatch needed */
     n->bufs[arg_idx] = new_ptr;
-    if (g->finalized)
+    if (g->finalized) {
         n->dirty = 1;
+        n->dirty_mask |= 1ULL << arg_idx;
+    }
     return 0;
 }
 
@@ -4422,6 +4492,32 @@ fail:
     return -1;
 }
 
+static void graph_node_write_scalars(const s600_graph_node *n, s600_binding *b)
+{
+    for (size_t j = 0; j < n->nscalars; ++j) {
+        const s600_graph_scalar *sp = &n->scalars[j];
+        uint8_t tmp[8];
+        memset(tmp, 0, sizeof(tmp));
+        memcpy(tmp, &sp->value, sizeof(tmp));
+        memcpy(b->blob_copy + sp->off, tmp, sp->width);
+    }
+}
+
+static int graph_node_pt_config(const s600_graph_node *n, s600_binding *b,
+                                const char *who, size_t node_idx)
+{
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)b->blob_copy,
+                           n->kernel->blob_len, BPU_MEM_CLEAN);
+    hb_bpu_err_t pc = hb_bpu_task_pt_config(
+        b->task, b->blob_copy, (uint32_t)n->kernel->blob_len);
+    if (pc != BPU_OK) {
+        fprintf(stderr, "%s: node %zu pt_config failed rc=%d\n",
+                who, node_idx, (int)pc);
+        return -1;
+    }
+    return 0;
+}
+
 int s600_graph_launch_ex(s600_graph *g, s600_stream *st, uint32_t flags)
 {
     const char *who = "s600_graph_launch";
@@ -4505,35 +4601,49 @@ int s600_graph_launch_ex(s600_graph *g, s600_stream *st, uint32_t flags)
                 return -1;
             }
         }
-        if (n->dirty) {
-            if (binding_retarget(ctx, s, b, n->kernel, &n->ki, n->bufs,
-                                 who) != 0) {
-                fprintf(stderr, "%s: node %zu buffer retarget failed\n",
-                        who, i);
-                g->last_error = -1;
-                return -1;
+        if (n->dirty || n->scalar_dirty) {
+            int need_pt = 0;
+            int scalar_written = 0;
+            if (n->dirty) {
+                if (n->dirty_mask && b->blob_copy && b->task_ok &&
+                    binding_patch_changed_args(s, b, n->kernel, n->bufs,
+                                               n->dirty_mask, who) == 0) {
+                    need_pt = 1; /* incremental: one pt_config below */
+                } else {
+                    if (binding_retarget(ctx, s, b, n->kernel, &n->ki,
+                                         n->bufs, who) != 0) {
+                        fprintf(stderr, "%s: node %zu buffer retarget failed\n",
+                                who, i);
+                        g->last_error = -1;
+                        return -1;
+                    }
+                }
+            }
+            if (n->scalar_dirty) {
+                graph_node_write_scalars(n, b);
+                scalar_written = 1;
+                need_pt = 1;
+            }
+            if (need_pt && graph_node_pt_config(n, b, who, i) != 0) {
+                /* Incremental pt_config failed: rebuild full blob/task from
+                 * the kernel template and re-apply scalar patches if needed. */
+                if (binding_retarget(ctx, s, b, n->kernel, &n->ki, n->bufs,
+                                     who) != 0) {
+                    fprintf(stderr, "%s: node %zu retarget fallback failed\n",
+                            who, i);
+                    g->last_error = -1;
+                    return -1;
+                }
+                if (scalar_written) {
+                    graph_node_write_scalars(n, b);
+                    if (graph_node_pt_config(n, b, who, i) != 0) {
+                        g->last_error = -1;
+                        return -1;
+                    }
+                }
             }
             n->dirty = 0;
-            ctx->stats.rebinds++;
-        }
-        if (n->scalar_dirty) {
-            for (size_t j = 0; j < n->nscalars; ++j) {
-                const s600_graph_scalar *sp = &n->scalars[j];
-                uint8_t tmp[8];
-                memset(tmp, 0, sizeof(tmp));
-                memcpy(tmp, &sp->value, sizeof(tmp));
-                memcpy(b->blob_copy + sp->off, tmp, sp->width);
-            }
-            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)b->blob_copy,
-                                   n->kernel->blob_len, BPU_MEM_CLEAN);
-            hb_bpu_err_t pc = hb_bpu_task_pt_config(
-                b->task, b->blob_copy, (uint32_t)n->kernel->blob_len);
-            if (pc != BPU_OK) {
-                fprintf(stderr, "%s: node %zu scalar pt_config failed rc=%d\n",
-                        who, i, (int)pc);
-                g->last_error = -1;
-                return -1;
-            }
+            n->dirty_mask = 0;
             n->scalar_dirty = 0;
             ctx->stats.rebinds++;
         }
@@ -4553,6 +4663,13 @@ int s600_graph_launch_ex(s600_graph *g, s600_stream *st, uint32_t flags)
                             who, i);
                     g->last_error = -1;
                     return -1;
+                }
+                if (n->nscalars) {
+                    graph_node_write_scalars(n, b);
+                    if (graph_node_pt_config(n, b, who, i) != 0) {
+                        g->last_error = -1;
+                        return -1;
+                    }
                 }
                 ctx->stats.rebinds++;
             }
@@ -4889,6 +5006,43 @@ int s600_arena_alloc(s600_arena *a, size_t bytes, size_t align,
     if (out_offset)
         *out_offset = off;
     pthread_mutex_unlock(&a->mu);
+    return 0;
+}
+
+int s600_arena_alloc_kv_layer(s600_arena *a, size_t n_kv_heads,
+                              size_t max_seq, size_t head_dim,
+                              size_t elem_bytes, void **out_k,
+                              void **out_v, size_t *out_layer_bytes)
+{
+    const char *who = "s600_arena_alloc_kv_layer";
+    if (!a || a->magic != S600_ARENA_HANDLE_MAGIC) {
+        fprintf(stderr, "%s: invalid arena\n", who);
+        return -1;
+    }
+    if (!n_kv_heads || !max_seq || !head_dim || !elem_bytes) {
+        fprintf(stderr, "%s: all dimensions/elem_bytes must be > 0\n", who);
+        return -1;
+    }
+    if (n_kv_heads > SIZE_MAX / max_seq ||
+        (n_kv_heads * max_seq) > SIZE_MAX / head_dim ||
+        (n_kv_heads * max_seq * head_dim) > SIZE_MAX / elem_bytes) {
+        fprintf(stderr, "%s: layer size overflow\n", who);
+        return -1;
+    }
+    size_t block = n_kv_heads * max_seq * head_dim * elem_bytes;
+    if (block > SIZE_MAX / 2) {
+        fprintf(stderr, "%s: layer size overflow\n", who);
+        return -1;
+    }
+    size_t layer_bytes = block * 2;
+    void *k = NULL, *v = NULL;
+    if (s600_arena_alloc(a, block, 64, &k, NULL) != 0)
+        return -1;
+    if (s600_arena_alloc(a, block, 64, &v, NULL) != 0)
+        return -1;
+    if (out_k) *out_k = k;
+    if (out_v) *out_v = v;
+    if (out_layer_bytes) *out_layer_bytes = layer_bytes;
     return 0;
 }
 

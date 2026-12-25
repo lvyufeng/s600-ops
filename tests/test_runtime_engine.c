@@ -510,6 +510,26 @@ static void test_arena_helper(void)
           "arena stats after reset");
     CHECK(used == 0 && nblk == 0 && peak >= 16384,
           "arena reset stats used=%zu peak=%zu nblk=%zu", used, peak, nblk);
+    /* Per-layer 8-head KV helper: 8 heads x 16 pos x 32 dim x 2 bytes. */
+    void *kv_k = NULL, *kv_v = NULL;
+    size_t kv_bytes = 0;
+    CHECK(s600_arena_alloc_kv_layer(a, 8, 16, 32, 2, &kv_k, &kv_v,
+                                   &kv_bytes) == 0, "kv layer alloc");
+    CHECK(kv_bytes == 2u * 8u * 16u * 32u * 2u, "kv layer bytes %zu",
+          kv_bytes);
+    CHECK(kv_k && kv_v && (uintptr_t)kv_v - (uintptr_t)kv_k == 8192,
+          "kv layout K/V addresses");
+    CHECK(s600_arena_alloc_kv_layer(a, 0, 16, 32, 2, &kv_k, &kv_v,
+                                   &kv_bytes) == -1, "kv zero heads rejected");
+    CHECK(s600_arena_alloc_kv_layer(a, (size_t)-1, 16, 32, 2, &kv_k, &kv_v,
+                                   &kv_bytes) == -1, "kv overflow rejected");
+    memset(kv_k, 0x5a, 8192);
+    memset(kv_v, 0xa5, 8192);
+    unsigned char *khead7 = (unsigned char *)kv_k + (7u * 16u * 32u * 2u);
+    unsigned char *vhead3 = (unsigned char *)kv_v + (3u * 16u * 32u * 2u);
+    CHECK(khead7[0] == 0x5a && vhead3[0] == 0xa5,
+          "kv head addressing pattern");
+    CHECK(s600_arena_reset(a) == 0, "kv arena reset");
     s600_arena_destroy(a);
     s600_arena_destroy(NULL);
 }

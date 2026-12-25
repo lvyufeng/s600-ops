@@ -440,6 +440,21 @@ int   s600_arena_reset(s600_arena *a);
 int   s600_arena_stats(const s600_arena *a, size_t *size, size_t *used,
                        size_t *peak_used, size_t *nblocks);
 void  s600_arena_destroy(s600_arena *a);
+/* Allocate one layer's K and V inside an s600_arena with a compact 8-head
+ * friendly layout:
+ *   K[h][p][d] at k_dev + ((h * max_seq) + p) * head_dim (elements of
+ *   elem_bytes); V has the same layout immediately after K (64B aligned).
+ * Both K and V must have the same shape here; allocate once per layer (or use
+ * separate arenas / chunks for layer groups when the total size approaches
+ * the ~1.7 GiB single-mapping limit).  Returns 0 and, if non-NULL,
+ * *out_k/*out_v/*out_layer_bytes = 2 * n_kv_heads * max_seq * head_dim *
+ * elem_bytes.  Zero sizes or multiplication overflow return -1.  If V
+ * allocation fails after K was carved, K remains bump-allocated in the arena
+ * (use arena_reset or size the arena up front). */
+int   s600_arena_alloc_kv_layer(s600_arena *a, size_t n_kv_heads,
+                                size_t max_seq, size_t head_dim,
+                                size_t elem_bytes, void **out_k,
+                                void **out_v, size_t *out_layer_bytes);
 
 /* Create/destroy a runtime context.  The BPU core and a bounded LRU cache of
  * prepared sessions (task/blob/buffers, keyed by mode + kernel identity) are
