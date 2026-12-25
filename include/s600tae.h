@@ -187,6 +187,101 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
  * 3-term lm_head); accuracy data is in docs/tae.md. */
 void s600_tae_mm_f16_set_terms(int terms);
 
+/* ---- w8 single-term device-resident weights (new) ----
+ *
+ * The ACU-only Qwen i8 kernels compute raw_C[m,n] = sum_k A_i8[m,k]*B_i8[k,n]
+ * as f32 (scale 1.0).  For w8 1-term inference only the single int8 slab is
+ * needed: no hi/lo decomposition, no b_cat copy and no 2*K*N BPU allocation.
+ * A weight handle stores/borrows one K x N int8 BPU buffer (kernel buffer 0
+ * layout, B[k*N+n]).  Memory: K*N bytes per weight (0.596 GB for Qwen3-0.6B)
+ * versus 2*K*N in the fp16 hi/lo path.
+ *
+ *   s600_tae_mm_w8_weight_prepare(): b_i8 host K x N (b_nk=0) or N x K
+ *       (b_nk!=0, transposed on the host once); allocates one K*N int8 BPU
+ *       slab, copies and cleans it once.  Release with
+ *       s600_tae_mm_w8_weight_free() (the slab is recycled via the TAE BPU
+ *       pool, keeping its IOVA stable).
+ *   s600_tae_mm_w8_weight_bind(): zero-copy borrow of an already-resident
+ *       BPU K x N int8 slab (caller owns it and must have cleaned it once).
+ *       Preferred for static device weights; free only releases the handle.
+ *   s600_tae_mm_w8_f32out(): M in {1,16} and an existing supported (K,N)
+ *       from s600_tae_mm_f16_supported().  A is a host int8 M x K array;
+ *       C is host f32 M x N.  M=1 uses the M=1 kernel (one launch, no
+ *       rowstack); M=16 uses the M=16 kernel.  *time_us gets device time.
+ *       The output is the raw integer dot product as f32; apply scales with
+ *       s600_tae_mm_w8_scale_f32():
+ *           true_C[m,n] = raw_C[m,n] * a_scale[m] * w_scale[n]
+ *       (a_scale per row/tensor, w_scale per output channel N; group scales
+ *       can be folded into w_scale or applied by the following VPU op).
+ *       No scale is baked into the kernel/weight buffer, so per-channel and
+ *       group-wise schemes share the same weight slab.
+ *   The API follows the ext path and is not thread-safe (process-wide TAE
+ *   scratch), like the existing mm_f16 entry points. */
+typedef struct s600_tae_mm_w8_weight s600_tae_mm_w8_weight_t;
+int s600_tae_mm_w8_weight_prepare(int K, int N, const int8_t *b_i8, int b_nk,
+                                  s600_tae_mm_w8_weight_t **out);
+/* Offline/host conversion helpers for the w8 1-term path:
+ *   weight_prepare_f16(): quantize a K x N (or N x K when b_nk!=0) f16 weight
+ *       matrix with per-output-channel symmetric scale
+ *           w_scale[n] = max_k |W[k,n]| / 127
+ *           B_i8[k,n]  = clamp(round(W[k,n] / w_scale[n]), -127, 127)
+ *       and create a w8 weight handle (one K*N int8 BPU slab).  If
+ *       scale_out != NULL it receives a malloc'ed float[N] array owned by the
+ *       caller (free() it).  Host source only; use weight_bind() for a weight
+ *       slab already prepared/resident on device.
+ *   quant_a_f16(): quantize a host f16 activation M x K to int8.  per_row!=0
+ *       uses a_scale[m] = max_k |A[m,k]|/127 (a_scale has M entries);
+ *       per_row==0 uses one tensor scale (a_scale[0]).  A layout is row-major
+ *       M x K int8, same as the kernel expects.  For device-resident f16
+ *       activations this is a host helper for now; full-device quantization
+ *       should be fused into the producer VPU/own kernel.
+ *   true_C[m,n] = raw_C[m,n] * a_scale[m] * w_scale[n]. */
+int s600_tae_mm_w8_weight_prepare_f16(int K, int N,
+                                      const uint16_t *b_f16, int b_nk,
+                                      s600_tae_mm_w8_weight_t **out,
+                                      float **scale_out);
+int s600_tae_mm_w8_quant_a_f16(int M, int K, const uint16_t *a_f16,
+                               int per_row, int8_t *a_i8, float *a_scale);
+
+int s600_tae_mm_w8_weight_bind(int K, int N, const int8_t *b_dev_kxn,
+                               s600_tae_mm_w8_weight_t **out);
+void s600_tae_mm_w8_weight_free(s600_tae_mm_w8_weight_t *w);
+int s600_tae_mm_w8_f32out(s600_ctx *ctx, int M, int K, int N,
+                          const int8_t *a_i8,
+                          const s600_tae_mm_w8_weight_t *w,
+                          float *c_f32, double *time_us);
+void s600_tae_mm_w8_scale_f32(const float *raw, float *out, int M, int N,
+                              const float *a_scale, const float *w_scale);
+/* Zero-copy device-pointer launch for w8 1-term: bufs = {w_dev, a_dev,
+ * c_dev}; a_dev and c_dev must be BPU-accessible device pointers (no host
+ * copy).  clean_mask/invalidate_mask are passed straight to
+ * s600_run_ext_ex() (e.g. 0 and (1<<2) when the previous device op left A
+ * coherent and C will be read by the host). */
+int s600_tae_mm_w8_run_dev(s600_ctx *ctx, int M, int K, int N,
+                           const int8_t *a_dev,
+                           const s600_tae_mm_w8_weight_t *w,
+                           float *c_dev, uint64_t clean_mask,
+                           uint64_t invalidate_mask, double *time_us);
+
+/* Low-level graph-node helpers for w8 1-term (runtime 7c8a10a+).
+ * s600_tae_mm_w8_kernel() returns the s600_kernel_t for (M,K,N) (M in
+ * {1,16}), allowing caller-built s600_graph_add_node_ex() nodes with
+ * retargetable A/C buffers.  s600_tae_mm_w8_weight_dev() returns the
+ * K x N int8 BPU weight pointer for use as node buffer 0.
+ * s600_tae_mm_w8_graph_add() appends one fixed-buffer graph node
+ *   bufs = { w_dev, a_dev, c_dev }
+ * (a_dev/c_dev must be BPU-accessible device pointers; clean_mask and
+ * invalidate_mask are passed through).  The weight handle and its BPU slab
+ * must stay alive until the graph is destroyed; clean the weight once at
+ * prepare/bind time (mask bit 0 can be 0 for static weights). */
+const s600_kernel_t *s600_tae_mm_w8_kernel(int M, int K, int N);
+const void *s600_tae_mm_w8_weight_dev(const s600_tae_mm_w8_weight_t *w);
+int s600_tae_mm_w8_graph_add(s600_graph *g, int M, int K, int N,
+                             const s600_tae_mm_w8_weight_t *w,
+                             const int8_t *a_dev, float *c_dev,
+                             uint64_t clean_mask, uint64_t invalidate_mask,
+                             size_t *node_idx);
+
 /* ---- Qwen3 attention batched fp32 matmul (TAE matrix unit) ----
  *
  * C[b] = A[b] @ B[b] for b in [0,B), all row-major f32:

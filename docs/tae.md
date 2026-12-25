@@ -1563,3 +1563,111 @@ base kernel。对现有 ACU IR 的调研（`docs/tae_acu_ir.md`、`REVERSE_S600_
    - 长上下文 bmm（§7.6）：把现有 prefill kernel 的 padded N=64/K=64 填满，
      并用 GQA 行打包做到 128 keys/launch；kv_len 任意，无需新 kernel。
    - 多核 async batch（§6.6）：用现有 4 核 + 现有 kernel 并行投影/term。
+
+## 10. 自研 ACU/TAE 发射器（`kernels/tae/emit/`）与 hybrid super-task
+
+> 新阶段（自研发射器 + 完备运行时 + 全 device）的产物。**不调用
+> hbdk/hbdk4-x86 编译新 kernel**；现有 IR 只离线导出紧凑 schedule 表。
+> 详细接口/模型字段见 `kernels/tae/emit/README.md`。
+
+### 10.1 产物与当前验证范围
+
+| 文件 | 作用 |
+|---|---|
+| `kernels/tae/emit/build_qwen_i8_model.py` + `qwen_i8_model.json` | 12 个 Qwen i8 shape 的 bootstrap schedule 表 + 2 个 K 仿射家族 |
+| `kernels/tae/emit/acu_emit.py` | ACU-only emitter：`(M,K,N)`→image/blob/bufs/patches/relocs/meta/spec；含 `shape_tiling` 扩展 hook |
+| `kernels/tae/emit/build_hybrid_model.py` + `hybrid_model.json` | `ir/mm{32,64,128}_8.ir` 的 ACU+VPU 符号模型 |
+| `kernels/tae/emit/hybrid_emit.py` | hybrid 五件套 emitter（ACU + VPU cmd/template + 两类 reloc）；复刻 + 多段 VPU 插入 |
+| `tests/test_tae_emit_probe.c` | 板端探针：int8 路径对 CPU 精确参考；f32 hybrid 路径对现有 `s600_tae_mm*_si8` |
+
+**阶段 1 结果**：
+- `python3 kernels/tae/emit/acu_emit.py --self-test` → 12 个 Qwen i8 shape 的
+  完整 image（1.37–4.0MB）+ blob（1288B）+ bufs/patches 与捕获 IR **逐字节
+  一致**；`SELF-TEST PASS`。
+- 板端（`tests/test_tae_emit_probe`，HEAD 7c8a10a 干净副本）：
+  - `16,1024,1024`：raw int8 输出 `relL2=0 maxabs=0 bad=0/16384 PASS`（约0.18ms）；
+  - `1,1024,1024`：`relL2=0 maxabs=0 PASS`；
+  - K 仿射新 shape `16,2560,1024` / `1,2560,1024`：`relL2=0 PASS`；
+  - K=2048/3072 端点为 exact shape；**负结果**：K=1536/2304/4096 板端
+    `relL2≈1` 或错值；N 插值 `16,1024,1536` 挂起 —— 说明 N/K 字段含阶梯/
+    分块规则，不能靠线性插值外推（已从默认模型移除 N 家族）。
+
+### 10.2 Hybrid ACU+VPU（复刻 `mm64_si8` + 多段 VPU 调用）
+
+`hybrid_emit.py --self-test`：`tae_mm32_si8`/`mm64_si8`/`mm128_si8` 的
+image（1,376,256B）、blob（1288B）、bufs、patches、relocs（12）全部**逐字节
+一致**。板端 emitted `mm64_si8` 与现有 kernel `bitdiff=0/4096`，100 iters
+平均 **0.164ms**（现有 `test_tae_si8` bench 0.162ms）。
+
+**VPU 调用机制（与 llc-isa `docs/acu_isa.md` §5 对齐）**：每次 VPU 调用 =
+4 条 `op=0xf8c1000X`（或通道 2 `0xf8c2...`）：
+`VPU_SIZE imm=0x10000|(block_bytes/16)` → `VPU_PTR imm=@VCMD4(block_addr)` →
+`VPU_GO imm=1` → `VPU_COMMIT arg=0x40|slot imm=1`；slot ping-pong
+`0x00/0x10`。模板选择在 command block 的 `f0003048`/`f000401c`
+（`@VTEXT4/@VTEXT8`），换模板只改块。ACU 无分支/循环，按顺序执行，因此
+一个 task 可以包含多段 TAE + VPU。
+
+**板端多段实验**（在 `mm64_si8` 活动程序内插入额外 VPU 调用，输出必须
+`bitdiff=0`；`/tmp/hx_mid.log`）：
+- 基线 `emit_mm64`：100 iters avg 0.164ms；
+- 在 call1 后插 1 个 VPU call（slot0/1）、call2/call3/call4 后插、或
+  call1+call3 各插 1 个：全部 **bitdiff=0**，20 iters avg **0.172–0.180ms**
+  （+0.008–0.016ms/个 VPU 段，远小于一个独立 task 的 110–160µs）。
+- **关键**：同一 task 内多段 VPU 几乎免费，固定开销按 task 计；但**在程序
+  末尾 FIN/init 之后**背靠背插两个 slot0/1 交替的 VPU call 会挂起；插在
+  活动 TAE 批之间（已有 S1/S2 同步序列上下文）则正常。末尾单 call（plus1）
+  板端 task 时间 0.163ms，但 2 连发挂起；barrier 三元组放在 FIN 之后会
+  等待约 23.7ms（超时/非法位置），不可照搬到程序尾部。
+- 结论：**ACU→VPU→ACU→VPU 多段 super-task 机制成立**；调用间同步应
+  复用 `mm64` 的原生位置（TAE 批之间的 S1/S2 + SYN/WAIT 序列），不要在
+  FIN 之后发明新序列。后续仍需 llc-isa 板测确认 FLAG/SYNC 精确语义，
+  以及是否能支持程序尾部连续 VPU 调用。
+
+## 11. w8 single-term 设备常驻权重（无 hi/lo、无 b_cat）
+
+新增 `s600_tae_mm_w8_*`（`src/tae/tae_mm_f16.c`、`include/s600tae.h`）：
+现有 ACU-only Qwen i8 kernel 本身计算 `raw_C[m,n]=Σ_k A_i8[m,k]*B_i8[k,n]`
+（f32，scale=1）。w8 1-term 直接喂 **单 A int8 + 单 B int8 slab**，只跑 1 次
+kernel；无需 hi/lo 拆分、无需 `b_cat`、无需 `2*K*N` BPU 分配。
+
+- `s600_tae_mm_w8_weight_prepare(K,N,b_i8,b_nk,&w)`：host int8（`b_nk=0`
+  K×N，`b_nk!=0` N×K 自动转置）→ 一块 `K*N` int8 BPU（0.596GB 总权重
+  vs 3-term 1.137GB）；释放走 TAE BPU 回收池（IOVA 稳定）。
+- `s600_tae_mm_w8_weight_bind(K,N,b_dev,&w)`：零拷贝借用外部已常驻 BPU 的
+  K×N int8 slab（适合静态 device 权重；调用方负责一次 CLEAN）。
+- `s600_tae_mm_w8_f32out(ctx,M,K,N,a_i8,w,c_f32,&time_us)`：M∈{1,16}，
+  现有支持 shape；M=1 走 M=1 kernel（单 launch，无 rowstack）。
+- `s600_tae_mm_w8_scale_f32(raw,out,M,N,a_scale,w_scale)`：
+  `true_C[m,n]=raw_C[m,n]*a_scale[m]*w_scale[n]`；scale 不烘进 kernel/权重，
+  支持 per-channel/group 方案（后续可融合进 VPU）。
+- graph：`s600_tae_mm_w8_kernel()`/`s600_tae_mm_w8_weight_dev()`/
+  `s600_tae_mm_w8_graph_add()` 暴露 `s600_kernel_t`+设备 buffer，可直接进
+  runtime graph（`tests/test_tae_mm_w8.c` 已验证单节点 graph `bad=0/1024`）。
+
+**板端实测**（HEAD 7c8a10a 干净副本，`/tmp/w8_graph.log`；raw int8 对 CPU
+精确参考全部 `bad=0`）：
+
+| M,K,N | 设备耗时 |
+|---|---:|
+| 1,1024,1024 | ~0.20ms（首次含 warmup 0.50ms） |
+| 1,1024,2048 | ~0.21ms |
+| 1,1024,3072 | ~0.22ms |
+| 1,2048,1024 | ~0.20ms |
+| 1,3072,1024 | ~0.21ms |
+| 1,1024,151936 | ~2.58ms（单核） |
+| 16,1024,1024 | ~0.23ms |
+| 16,1024,2048 | ~0.46ms |
+| 16,2048,1024 | ~0.47ms |
+
+per-channel int8 合成权重（单行 K=N=1024）量化误差 `relL2=5.47e-3`，
+与既有 w8 1-term 结论（5.6–6.0e-3）一致。N=4096/6144 的 fused QKV/gate-up
+仍需 `acu-shape` 的 N tiling 模型；当前可先用现有 M=1 shape 组合。
+
+## 12. 8-head 紧凑 KV cache
+
+- **decode f16 已支持**：`s600_tae_bmm_f16_qk/pv` 的 `n_kv_heads=8` 按
+  `g=0..7`、`k/v + g*head_stride` 取数，`head_stride` 可设
+  `max_seq*128`；不需要展开成 16 头，@L2048 省约 235MB。
+- **prefill f32**：`s600_tae_bmm_f32(_multi)` 目前要求 `B==16`；紧凑 8 头
+  需要 GQA 支持（候选：B=8, M=2 的 QK/PV 视图或扩展 bmm），待与 isa2/
+  torchfl 对齐后实施。

@@ -216,6 +216,7 @@ class AcuEmitter:
         fam_name = None
         exact = None
         ops = imms = None
+        custom = None
         if shp is not None:
             exact = shp
             ops, imms = self._program_from_shape(shp)
@@ -231,10 +232,34 @@ class AcuEmitter:
                     fam_name = name
                     break
             if ops is None:
+                # Optional stage-2 hook: shape_tiling.tiling(M,K,N,terms=...)
+                # returns None or a dict with ops/imms (and optional layout,
+                # blob, bufs, patches, relocs, family, name).
+                try:
+                    import shape_tiling  # noqa: F401
+                    custom = shape_tiling.tiling(M, K, N)
+                except ImportError:
+                    custom = None
+                except Exception as e:
+                    raise SystemExit("shape_tiling.tiling(%d,%d,%d) failed: %s"
+                                     % (M, K, N, e))
+                if custom is not None:
+                    prog = custom.get("program") if isinstance(custom, dict) else None
+                    if prog is not None:
+                        custom = dict(custom)
+                        custom.setdefault("ops", prog.get("ops", _u32s(prog["ops_b64"])))
+                        custom.setdefault("imms", prog.get("imms", _u32s(prog["imms_b64"])))
+                    ops = list(custom["ops"])
+                    imms = list(custom["imms"])
+                    fam_name = custom.get("family", "shape_tiling")
+            if ops is None:
                 raise SystemExit("unsupported shape %dx%dx%d: no exact table and "
                                  "no affine family covers it" % (M, K, N))
         text_bytes = len(ops) * 8
         lay = self._layout_for(M, K, N, text_bytes, exact)
+        if custom is not None and custom.get("layout"):
+            lay = dict(custom["layout"])
+            lay["text_bytes"] = text_bytes
         q = self.model["rodata_q"]
         img = self._build_image(lay, N, ops, imms, q)
 
@@ -246,15 +271,32 @@ class AcuEmitter:
             name = exact["name"]
         else:
             bufs = [(0, K * N, 1), (1, M * K, 1), (2, M * N * 4, 2)]
-            template = base64.b64decode(self.model["blob_template_b64"])
-            b = self._build_blob(template, bufs, text_bytes,
-                                 lay["ro_off"], lay["acu_off"])
-            struct.pack_into("<I", b, 0x190, N * 16)
-            blob = bytes(b)
+            if custom is not None and "bufs" in custom:
+                bufs = [tuple(x) for x in custom["bufs"]]
+            if custom is not None and "blob" in custom:
+                b = bytearray(custom["blob"])
+                if len(b) == 1288:
+                    struct.pack_into("<I", b, 0xE0, bufs[1][1])
+                    struct.pack_into("<I", b, 0x138, bufs[0][1])
+                    struct.pack_into("<I", b, 0x190, N * 16)
+                    struct.pack_into("<I", b, 0x1E8, bufs[2][1])
+                    struct.pack_into("<I", b, 0x260, text_bytes)
+                blob = bytes(b)
+            else:
+                template = base64.b64decode(self.model["blob_template_b64"])
+                b = self._build_blob(template, bufs, text_bytes,
+                                     lay["ro_off"], lay["acu_off"])
+                struct.pack_into("<I", b, 0x190, N * 16)
+                blob = bytes(b)
             patches = self._patches_for_shape(None, lay["ro_off"],
                                               lay["acu_off"])
+            if custom is not None and "patches" in custom:
+                patches = [tuple(x) for x in custom["patches"]]
             relocs = []
-            name = "tae_i8_m%d_k%d_n%d_emit" % (M, K, N)
+            if custom is not None and "relocs" in custom:
+                relocs = [tuple(x) for x in custom["relocs"]]
+            name = (custom.get("name") if custom is not None else None) or \
+                ("tae_i8_m%d_k%d_n%d_emit" % (M, K, N))
         return EmittedKernel(name, M, K, N, img, blob, bufs, patches,
                              relocs, lay, fam_name)
 
