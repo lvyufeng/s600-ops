@@ -266,8 +266,6 @@ static void tae_quant_row(const uint16_t *src, int K, float inv, int8_t *hi,
 /* persistent worker pool                                             */
 /* ------------------------------------------------------------------ */
 
-typedef void (*tae_task_fn)(void *ctx, int task);
-
 static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pool_start = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t g_pool_done = PTHREAD_COND_INITIALIZER;
@@ -278,7 +276,7 @@ static unsigned long g_pool_gen = 0;
 static int g_pool_active = 0;
 static int g_pool_ntasks = 0;
 static int g_pool_next = 0;
-static tae_task_fn g_pool_fn = NULL;
+static s600_tae_task_fn g_pool_fn = NULL;
 static void *g_pool_ctx = NULL;
 static int g_pool_stop = 0;
 
@@ -295,7 +293,7 @@ static void *tae_pool_worker(void *arg)
             break;
         }
         my_gen = g_pool_gen;
-        tae_task_fn fn = g_pool_fn;
+        s600_tae_task_fn fn = g_pool_fn;
         void *ctx = g_pool_ctx;
         int ntasks = g_pool_ntasks;
         pthread_mutex_unlock(&g_pool_mu);
@@ -345,7 +343,7 @@ static int tae_pool_threads(void)
 
 /* Run ntasks independent calls fn(ctx, task), task in [0, ntasks).
  * The caller's thread participates in executing tasks. */
-static void tae_parallel_for(void *ctx, int ntasks, tae_task_fn fn)
+static void tae_parallel_for(void *ctx, int ntasks, s600_tae_task_fn fn)
 {
     if (ntasks <= 0)
         return;
@@ -514,6 +512,12 @@ static void parallel_memcpy(void *dst, const void *src, size_t nbytes)
     c.nbytes = nbytes;
     c.ntasks = ntasks;
     tae_parallel_for(&c, ntasks, copy_task);
+}
+
+/* Internal entry point shared with tae_bmm.c (same persistent pool). */
+void s600__tae_parallel_for(void *ctx, int ntasks, s600_tae_task_fn fn)
+{
+    tae_parallel_for(ctx, ntasks, fn);
 }
 
 /* Transpose [nb][K] int8 rows to dest[K][N] starting at column n0. */

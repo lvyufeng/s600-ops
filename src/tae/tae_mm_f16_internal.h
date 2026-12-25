@@ -3,6 +3,12 @@
 
 #include "s600ops.h"
 
+#include <stddef.h>
+
+/* Persistent worker pool shared with other TAE host-side kernels (bmm). */
+typedef void (*s600_tae_task_fn)(void *ctx, int task);
+void s600__tae_parallel_for(void *ctx, int ntasks, s600_tae_task_fn fn);
+
 /* One entry of the generated int8 (ACU-only) Qwen3 matmul kernel table.
  * The kernel expects, in buffer-index order:
  *   in[0] = B (K x N int8 row-major)

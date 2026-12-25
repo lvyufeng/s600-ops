@@ -149,6 +149,35 @@ int s600_tae_mm_f16_oneshot(s600_ctx *ctx, int M, int K, int N,
                             const uint16_t *a_f16, const uint16_t *b_f16,
                             int b_nk, uint16_t *c_f16, double *time_us);
 
+/* ---- Qwen3 attention batched fp32 matmul (TAE matrix unit) ----
+ *
+ * C[b] = A[b] @ B[b] for b in [0,B), all row-major f32:
+ *   a: (B, M, K), b: (B, K, N), c: (B, M, N)
+ *
+ * Supported shapes (B == 16, Qwen3 attention heads):
+ *   prefill QK^T: M=16, K=128, N=16
+ *   prefill PV  : M=16, K=16,  N=128
+ *   decode  QK^T: M=1,  K=128, N=17
+ *   decode  PV  : M=1,  K=17,  N=128
+ * Returns 0 on success, -1 for an unsupported (B,M,K,N), -2 on allocation/
+ * runtime failure (or NULL argument).
+ *
+ * The 3-D hbdk batched int8 matmul compiles to a single ACU-only program and
+ * one BPU launch; the three hi/lo terms are packed into batch slots
+ * (48 = 16 heads x 3) so each call issues ONE kernel.  TAE padding (QK^T N
+ * to 64, PV K to 64) is zeroed internally and only the valid N columns are
+ * combined/copied out.  Numerical accuracy matches the mm path
+ * (3-term hi/lo, per-row A scale, per-column B scale; f32 output).
+ *
+ * a, b and c may live in ordinary host memory OR in flag-0 BPU device memory;
+ * this function never scalar-accesses caller memory (bulk memcpy in/out).
+ * Uses per-process host scratch/BPU buffers and the shared worker pool, so
+ * the call is not thread-safe; callers should serialize it.  Requires a
+ * runtime with s600_run_ext_ex(); the kernel image/session is cached by the
+ * runtime and reused on later calls.  Build with -pthread. */
+int s600_tae_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
+                     const float *a, const float *b, float *c);
+
 #ifdef __cplusplus
 }
 #endif
