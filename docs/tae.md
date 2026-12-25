@@ -1836,6 +1836,24 @@ decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
   quant Q=1227µs（冷）K=349µs V=332µs；Vpack=131µs；QK=430µs（冷，稳态
   0.165ms）PV=448µs（冷，稳态 0.177ms）；**relL2=3.812e-4 maxabs=9.90e-4 PASS**。
   （host 仅剩 K^T、probs pack、combine；isa2 出设备版后 host 0。）
+- **2-term device-int8 L16 最终集成记录**（`tests/test_tae_attn_i8_kernel.c`）：
+  用 `mr2_hm_p`(Q)/`mr2_hm`(K/V)、V pack、acu-shape 新 QK/PV 2-term kernel、
+  isa2 `softmax_heads_i8_run`、quant `pack_probs_i8_pv`；K^T 仍 host 占位
+  （isa2 VPU transpose 原型 1.38ms 且布局不符，未采用）。板测：
+  relL2=3.813e-4 maxabs=9.90e-4 OK。
+  单次冷启动 breakdown：quant Q=1233µs、K=358µs、V=331µs；Vpack=131µs；
+  Ktranspose(host)=41µs；QK=487µs（稳态 165µs）；softmax_i8=962µs（wall
+  1614µs）；probs pack=2066µs（wall 2072µs，copy-only 566µs 热）；PV=441µs
+  （稳态 177µs）；host combine 约 100–200µs。**合计 ~4.3ms/层（热）**。
+  host 字节：QK-C read 196608 + scores write 262144 + prob_scale 1024 +
+  PV-C read 393216 + out write 131072 (+K^T 读取 32768/写 131072) =
+  **1.15MB/层，7 次拷贝**。
+  **结论**：即使 K^T/combine 全 device 化，2-term 链受 quant(1.9ms)+
+  softmax(0.96ms)+pack(0.57–2.1ms) 限制仍 **≥3.2–3.6ms/层**，慢于现 FD
+  f16 attn **1.75ms/层**（49.6ms/chunk/28），**本轮不接入 FD**，作为
+  host-0/device-int8 组件储备；后续优化优先级：probs 直写/免 pack、
+  quant lo kernel、softmax 常数（0.52→0.96ms 含 i8 输出）、以及 1-term
+  仅用于短 L 的可行性评估。
 - **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
   冲突拒绝）；`src/tae/tae_i8_newdata.c`（acu-shape 生成，4 个 N=4096/6144
   compact shape，共 569KB）通过 `s600__tae_i8_newdata_register()` 注册；
