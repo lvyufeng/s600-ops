@@ -1443,13 +1443,22 @@ int s600_tae_mm_f16_oneshot(s600_ctx *ctx, int M, int K, int N,
  * buffer addresses across calls lets the runtime reuse cached bindings
  * instead of building a new binding (pointer set) every layer. */
 struct tae_batch_slot {
-    void *a_hi, *a_lo;       /* normal: Ahi/Alo; rowstack: A16_1/A16_2 */
-    size_t a_cap_hi, a_cap_lo;
     void *out[3];            /* per-task output buffers */
     size_t out_cap[3];
 };
 
 static __thread struct tae_batch_slot g_batch_slots[TAE_BATCH_MAX_JOBS];
+
+/* Per-call A buffers, deduplicated by (a_f16, M, K): QKV shares one hidden
+ * activation and gate+up shares one norm activation, so they quantize and
+ * upload A once instead of once per job. */
+struct tae_batch_abuf {
+    void *a_hi, *a_lo;
+    size_t a_cap_hi, a_cap_lo;
+    int hi_zeroed, lo_zeroed;
+};
+
+static __thread struct tae_batch_abuf g_batch_abufs[TAE_BATCH_MAX_JOBS];
 
 static int grow_bpu_buf(void **p, size_t *cap, size_t need)
 {
@@ -1477,6 +1486,9 @@ struct batch_job_state {
     const s600_kernel_t *kern;
     float sa[16];
     struct tae_batch_slot *slot;
+    struct tae_batch_abuf *abuf;
+    int a_canon;
+    int nterms;
     size_t out_bytes;       /* result f32 bytes (M*N*4) */
     size_t task_out_bytes;  /* per-task BPU output bytes */
     int rs;                 /* rowstack M=16 path */
@@ -1518,6 +1530,12 @@ static double batch_now_us(void)
     return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec / 1e3;
 }
 
+static int batch_prof_on(void)
+{
+    const char *e = getenv("S600_TAE_BATCH_PROF");
+    return e && e[0] && e[0] != '0';
+}
+
 /* Run n_jobs independent M=1/M=16 GEMMs across ncores core-bound contexts.
  * In normal mode (S600_TAE_MM_TERMS=3/2/2b/1) each job expands to 1..3
  * predictor terms; in rowstack mode (S600_TAE_MM_TERMS=rs or set_terms(5),
@@ -1529,6 +1547,9 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                           const s600_tae_mm_f16_job_t *jobs, double *time_us)
 {
     double wall0 = batch_now_us();
+    double prof_t = wall0;
+    double prof[6] = { 0, 0, 0, 0, 0, 0 };
+    int prof_on = batch_prof_on();
     struct batch_job_state jst[TAE_BATCH_MAX_JOBS];
     struct batch_task_state tasks[TAE_BATCH_MAX_TASKS];
     struct batch_sort_ref order[TAE_BATCH_MAX_TASKS];
@@ -1563,12 +1584,7 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             fprintf(stderr, "s600_tae_mm_f16_batch: bad job %d\n", i);
             return -1;
         }
-        if (rs) {
-            if (job->M != 1) {
-                fprintf(stderr, "s600_tae_mm_f16_batch: rowstack mode "
-                                "requires M=1 jobs\n");
-                return -1;
-            }
+        if (rs && job->M == 1) {
             if (!find_kernel(16, job->K, job->N)) {
                 fprintf(stderr, "s600_tae_mm_f16_batch: rowstack missing "
                                 "M=16 kernel K=%d N=%d\n", job->K, job->N);
@@ -1616,14 +1632,17 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
         jb->c_f16 = job->c_f16;
         jb->c_f32 = job->c_f32;
         jb->slot = &g_batch_slots[i];
+        jb->abuf = NULL;
+        jb->a_canon = -1;
         jb->out_bytes = (size_t)job->M * (size_t)job->N * sizeof(float);
-        jb->rs = rs;
+        jb->rs = rs && job->M == 1;
+        jb->nterms = jb->rs ? 0 : (terms == 5 ? 3 : nterms);
         jb->use_cat = 0;
         jb->N2 = job->N;
         jb->kern = NULL;
         jb->k16 = NULL;
         jb->kcat = NULL;
-        if (rs) {
+        if (jb->rs) {
             jb->k16 = find_kernel(16, job->K, job->N);
             jb->kcat = find_kernel(16, job->K, 2 * job->N);
             jb->use_cat = (job->w->b_cat_dev && jb->kcat) ? 1 : 0;
@@ -1648,31 +1667,68 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
         fprintf(stderr, "s600_tae_mm_f16_batch: out of host memory\n");
         return -1;
     }
+    if (prof_on) {
+        double t = batch_now_us();
+        prof[0] = t - prof_t;
+        prof_t = t;
+    }
     /* Split activations and upload A operands to per-slot BPU buffers. */
     for (int i = 0; i < n_jobs; ++i) {
         struct batch_job_state *jb = &jst[i];
-        if (jb->rs) {
-            size_t a16bytes = (size_t)16 * (size_t)jb->K;
-            split_activation(jb->a_f16, 1, jb->K, g_a_host, g_a_hi_host,
-                             g_a_lo_host, jb->sa);
-            if (grow_bpu_buf(&jb->slot->a_hi, &jb->slot->a_cap_hi,
-                             a16bytes) != 0 ||
-                grow_bpu_buf(&jb->slot->a_lo, &jb->slot->a_cap_lo,
-                             a16bytes) != 0) {
-                fprintf(stderr, "s600_tae_mm_f16_batch: BPU A16 alloc "
-                                "failed\n");
-                goto cleanup;
+        for (int c = 0; c < i; ++c) {
+            if (jobs[c].a_f16 == jobs[i].a_f16 &&
+                jobs[c].M == jobs[i].M && jobs[c].K == jobs[i].K) {
+                jb->a_canon = jst[c].a_canon;
+                jb->abuf = jst[c].abuf;
+                memcpy(jb->sa, jst[c].sa, sizeof(jb->sa));
+                break;
             }
-            memset(jb->slot->a_hi, 0, a16bytes);
-            memcpy(jb->slot->a_hi, g_a_hi_host, (size_t)jb->K);
-            memcpy((int8_t *)jb->slot->a_hi + jb->K, g_a_lo_host,
-                   (size_t)jb->K);
-            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)jb->slot->a_hi,
-                                   (uint64_t)a16bytes, BPU_MEM_CLEAN);
-            memset(jb->slot->a_lo, 0, a16bytes);
-            memcpy(jb->slot->a_lo, g_a_hi_host, (size_t)jb->K);
-            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)jb->slot->a_lo,
-                                   (uint64_t)a16bytes, BPU_MEM_CLEAN);
+        }
+        if (!jb->abuf) {
+            jb->a_canon = i;
+            jb->abuf = &g_batch_abufs[i];
+        }
+        if (jb->rs) {
+            if (jb->a_canon == i) {
+                size_t a16bytes = (size_t)16 * (size_t)jb->K;
+                struct tae_batch_abuf *ab = jb->abuf;
+                void *old_hi = ab->a_hi, *old_lo = ab->a_lo;
+                split_activation(jb->a_f16, 1, jb->K, g_a_host, g_a_hi_host,
+                                 g_a_lo_host, jb->sa);
+                if (grow_bpu_buf(&ab->a_hi, &ab->a_cap_hi, a16bytes) != 0 ||
+                    grow_bpu_buf(&ab->a_lo, &ab->a_cap_lo, a16bytes) != 0) {
+                    fprintf(stderr, "s600_tae_mm_f16_batch: BPU A16 alloc "
+                                    "failed\n");
+                    goto cleanup;
+                }
+                if (ab->a_hi != old_hi)
+                    ab->hi_zeroed = 0;
+                if (!ab->hi_zeroed) {
+                    memset(ab->a_hi, 0, a16bytes);
+                    hb_bpu_mem_cache_flush(
+                        (bpu_addr_t)(uintptr_t)ab->a_hi,
+                        (uint64_t)a16bytes, BPU_MEM_CLEAN);
+                    ab->hi_zeroed = 1;
+                }
+                memcpy(ab->a_hi, g_a_hi_host, (size_t)jb->K);
+                memcpy((int8_t *)ab->a_hi + jb->K, g_a_lo_host,
+                       (size_t)jb->K);
+                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ab->a_hi,
+                                       (uint64_t)2 * (uint64_t)jb->K,
+                                       BPU_MEM_CLEAN);
+                if (ab->a_lo != old_lo)
+                    ab->lo_zeroed = 0;
+                if (!ab->lo_zeroed) {
+                    memset(ab->a_lo, 0, a16bytes);
+                    hb_bpu_mem_cache_flush(
+                        (bpu_addr_t)(uintptr_t)ab->a_lo,
+                        (uint64_t)a16bytes, BPU_MEM_CLEAN);
+                    ab->lo_zeroed = 1;
+                }
+                memcpy(ab->a_lo, g_a_hi_host, (size_t)jb->K);
+                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ab->a_lo,
+                                       (uint64_t)jb->K, BPU_MEM_CLEAN);
+            }
             if (jb->use_cat) {
                 if (grow_bpu_buf(&jb->slot->out[0], &jb->slot->out_cap[0],
                                  jb->task_out_bytes) != 0) {
@@ -1686,7 +1742,7 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                 tk->kind = 3;
                 tk->kern = jb->kcat;
                 tk->b = jb->w->b_cat_dev;
-                tk->a = jb->slot->a_hi;
+                tk->a = jb->abuf->a_hi;
                 tk->out = jb->slot->out[0];
                 tk->out_bytes = jb->task_out_bytes;
                 tk->core = 0;
@@ -1708,7 +1764,7 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                 tk->kind = 1;
                 tk->kern = jb->k16;
                 tk->b = jb->w->hi_dev;
-                tk->a = jb->slot->a_hi;
+                tk->a = jb->abuf->a_hi;
                 tk->out = jb->slot->out[0];
                 tk->out_bytes = jb->task_out_bytes;
                 tk->core = 0;
@@ -1721,7 +1777,7 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                 tk->kind = 2;
                 tk->kern = jb->k16;
                 tk->b = jb->w->lo_dev;
-                tk->a = jb->slot->a_lo;
+                tk->a = jb->abuf->a_lo;
                 tk->out = jb->slot->out[1];
                 tk->out_bytes = jb->task_out_bytes;
                 tk->core = 0;
@@ -1731,21 +1787,24 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             }
             continue;
         }
-        size_t abytes = (size_t)jb->M * (size_t)jb->K;
-        split_activation(jb->a_f16, jb->M, jb->K, g_a_host, g_a_hi_host,
-                         g_a_lo_host, jb->sa);
-        if (grow_bpu_buf(&jb->slot->a_hi, &jb->slot->a_cap_hi, abytes) != 0 ||
-            grow_bpu_buf(&jb->slot->a_lo, &jb->slot->a_cap_lo, abytes) != 0) {
-            fprintf(stderr, "s600_tae_mm_f16_batch: BPU A alloc failed\n");
-            goto cleanup;
+        if (jb->a_canon == i) {
+            size_t abytes = (size_t)jb->M * (size_t)jb->K;
+            struct tae_batch_abuf *ab = jb->abuf;
+            split_activation(jb->a_f16, jb->M, jb->K, g_a_host, g_a_hi_host,
+                             g_a_lo_host, jb->sa);
+            if (grow_bpu_buf(&ab->a_hi, &ab->a_cap_hi, abytes) != 0 ||
+                grow_bpu_buf(&ab->a_lo, &ab->a_cap_lo, abytes) != 0) {
+                fprintf(stderr, "s600_tae_mm_f16_batch: BPU A alloc failed\n");
+                goto cleanup;
+            }
+            memcpy(ab->a_hi, g_a_hi_host, abytes);
+            memcpy(ab->a_lo, g_a_lo_host, abytes);
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ab->a_hi,
+                                   (uint64_t)abytes, BPU_MEM_CLEAN);
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ab->a_lo,
+                                   (uint64_t)abytes, BPU_MEM_CLEAN);
         }
-        memcpy(jb->slot->a_hi, g_a_hi_host, abytes);
-        memcpy(jb->slot->a_lo, g_a_lo_host, abytes);
-        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)jb->slot->a_hi,
-                               (uint64_t)abytes, BPU_MEM_CLEAN);
-        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)jb->slot->a_lo,
-                               (uint64_t)abytes, BPU_MEM_CLEAN);
-        for (int t = 0; t < nterms; ++t) {
+        for (int t = 0; t < jb->nterms; ++t) {
             if (grow_bpu_buf(&jb->slot->out[t], &jb->slot->out_cap[t],
                              jb->task_out_bytes) != 0) {
                 fprintf(stderr, "s600_tae_mm_f16_batch: BPU out alloc failed\n");
@@ -1760,20 +1819,20 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             tk->out_bytes = jb->task_out_bytes;
             if (t == 0) {
                 tk->b = jb->w->hi_dev;
-                tk->a = jb->slot->a_hi;
+                tk->a = jb->abuf->a_hi;
             } else if (terms == 2) { /* asymmetric: o2 = Ahi @ Blo */
                 tk->b = jb->w->lo_dev;
-                tk->a = jb->slot->a_hi;
+                tk->a = jb->abuf->a_hi;
             } else if (terms == 4) { /* Bhi-only: o3 = Alo @ Bhi */
                 tk->b = jb->w->hi_dev;
-                tk->a = jb->slot->a_lo;
+                tk->a = jb->abuf->a_lo;
             } else { /* 3-term: t1=o2 Ahi@Blo, t2=o3 Alo@Bhi */
                 if (t == 1) {
                     tk->b = jb->w->lo_dev;
-                    tk->a = jb->slot->a_hi;
+                    tk->a = jb->abuf->a_hi;
                 } else {
                     tk->b = jb->w->hi_dev;
-                    tk->a = jb->slot->a_lo;
+                    tk->a = jb->abuf->a_lo;
                 }
             }
             tk->core = 0;
@@ -1781,6 +1840,11 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             order[ntasks].cost = (double)jb->K * (double)jb->N + 65536.0;
             ntasks++;
         }
+    }
+    if (prof_on) {
+        double t = batch_now_us();
+        prof[1] = t - prof_t;
+        prof_t = t;
     }
     qsort(order, (size_t)ntasks, sizeof(order[0]), batch_sort_desc);
     for (int c = 0; c < ncores; ++c)
@@ -1807,6 +1871,11 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             }
             used_core[c] = 0;
         }
+    }
+    if (prof_on) {
+        double t = batch_now_us();
+        prof[2] = t - prof_t;
+        prof_t = t;
     }
     /* Submit in decreasing-cost order (all streams are independent cores). */
     if (sync_mode) {
@@ -1847,6 +1916,11 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             }
         }
     }
+    if (prof_on) {
+        double t = batch_now_us();
+        prof[3] = t - prof_t;
+        prof_t = t;
+    }
     /* Copy each task output to host and combine into the final result. */
     for (int i = 0; i < n_jobs; ++i) {
         struct batch_job_state *jb = &jst[i];
@@ -1863,9 +1937,6 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                     fprintf(stderr, "s600_tae_mm_f16_batch: internal rs map\n");
                     goto cleanup_streams;
                 }
-                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)tasks[ti].out,
-                                       (uint64_t)tasks[ti].out_bytes,
-                                       BPU_MEM_INVALIDATE);
                 int n2 = jb->N2;
                 memcpy(tmp, tasks[ti].out, (size_t)n2 * sizeof(float));
                 memcpy(tmp + n2, (float *)tasks[ti].out + n2,
@@ -1885,12 +1956,6 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                     fprintf(stderr, "s600_tae_mm_f16_batch: internal rs map\n");
                     goto cleanup_streams;
                 }
-                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)tasks[thi].out,
-                                       (uint64_t)tasks[thi].out_bytes,
-                                       BPU_MEM_INVALIDATE);
-                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)tasks[tlo].out,
-                                       (uint64_t)tasks[tlo].out_bytes,
-                                       BPU_MEM_INVALIDATE);
                 memcpy(tmp, tasks[thi].out, (size_t)jb->N * sizeof(float));
                 memcpy(tmp + jb->N,
                        (float *)tasks[thi].out + jb->N,
@@ -1901,7 +1966,7 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                              256.0f * (tmp[jb->N + n] + acc[n]);
             }
         } else {
-            for (int t = 0; t < nterms; ++t) {
+            for (int t = 0; t < jb->nterms; ++t) {
                 int ti = -1;
                 for (int q = 0; q < ntasks; ++q) {
                     if (tasks[q].job == i && tasks[q].term == t) {
@@ -1913,9 +1978,6 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                     fprintf(stderr, "s600_tae_mm_f16_batch: internal task map\n");
                     goto cleanup_streams;
                 }
-                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)tasks[ti].out,
-                                       (uint64_t)tasks[ti].out_bytes,
-                                       BPU_MEM_INVALIDATE);
                 if (t == 0) {
                     memcpy(acc, tasks[ti].out, (size_t)jb->out_bytes);
                     lin_apply(acc, NULL, n_out, 65536.0f, 0);
@@ -1936,6 +1998,11 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             memcpy(jb->c_f32, acc, res_bytes);
         }
     }
+    if (prof_on) {
+        double t = batch_now_us();
+        prof[4] = t - prof_t;
+        prof_t = t;
+    }
     rc = 0;
 cleanup_streams:
     if (!sync_mode) {
@@ -1943,6 +2010,16 @@ cleanup_streams:
             s600_stream_destroy(streams[c]);
     }
 cleanup:
+    if (prof_on) {
+        double t = batch_now_us();
+        prof[5] = t - prof_t;
+        fprintf(stderr,
+                "BPROF jobs=%d cores=%d setup=%.1f upload=%.1f "
+                "streams=%.1f launch=%.1f combine=%.1f cleanup=%.1f "
+                "total=%.1f us\n",
+                n_jobs, ncores, prof[0], prof[1], prof[2], prof[3],
+                prof[4], prof[5], t - wall0);
+    }
     if (time_us && rc == 0)
         *time_us = batch_now_us() - wall0;
     return rc;

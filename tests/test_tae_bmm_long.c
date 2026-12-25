@@ -46,6 +46,21 @@ static double rel_l2(const float *a, const float *b, size_t n)
     return sqrt(e / (s + 1e-300));
 }
 
+static float h2f(uint16_t h)
+{
+    _Float16 v;
+    memcpy(&v, &h, sizeof(v));
+    return (float)v;
+}
+
+static uint16_t f2h(float x)
+{
+    _Float16 v = (_Float16)x;
+    uint16_t h;
+    memcpy(&h, &v, sizeof(h));
+    return h;
+}
+
 static int test_qk(s600_ctx *ctx, int L, int gqa, float *out)
 {
     size_t an = 16u * 128u, bn = 16u * 128u * (size_t)L;
@@ -159,7 +174,6 @@ static int test_flag0_gqa(s600_ctx *ctx, s600_stream *stream)
     int ci, rc = 0;
     for (ci = 0; ci < 4; ++ci) {
         int K = cases[ci].K, N = cases[ci].N, M = 1;
-        int qk = (K == 128);
         size_t an = 16u * K, bn = 16u * (size_t)K * N, cn = 16u * N;
         float *a = calloc(an, 4), *b = calloc(bn, 4);
         float *ref = calloc(cn, 4), *got = calloc(cn, 4), *pl = calloc(cn, 4);
@@ -210,6 +224,129 @@ static int test_flag0_gqa(s600_ctx *ctx, s600_stream *stream)
         hb_bpu_mem_free((bpu_addr_t)(uintptr_t)cd);
         free(a); free(b); free(ref); free(got); free(pl);
     }
+    return rc;
+}
+
+/* f16 + head-major KV cache path (torchfl layout): 16-head cache
+ * [16][max_seq][128] f16; nkv=8 addresses the even heads with
+ * head_stride = 2*max_seq*128, nkv=16 with max_seq*128.  QK/PV run on
+ * flag-0 buffers and are checked against a CPU double reference. */
+static int test_f16_headmajor(s600_ctx *ctx)
+{
+    int max_seq = 256;
+    size_t stride16 = (size_t)max_seq * 128;
+    size_t kvn = 16u * stride16;
+    uint16_t *kh = (uint16_t *)malloc(kvn * 2);
+    uint16_t *vh = (uint16_t *)malloc(kvn * 2);
+    uint16_t *qh = (uint16_t *)malloc(16u * 128u * 2);
+    if (!kh || !vh || !qh) {
+        free(kh); free(vh); free(qh);
+        return -1;
+    }
+    for (size_t i = 0; i < 16u * 128u; ++i)
+        qh[i] = f2h((float)((urand() * 2 - 1) * 0.8));
+    for (size_t i = 0; i < kvn; ++i) {
+        kh[i] = f2h((float)((urand() * 2 - 1) * 1.5));
+        vh[i] = f2h((float)((urand() * 2 - 1) * 1.5));
+    }
+    void *qd = alloc_f0(16u * 128u * 2);
+    void *kd = alloc_f0(kvn * 2), *vd = alloc_f0(kvn * 2);
+    memcpy(qd, qh, 16u * 128u * 2);
+    memcpy(kd, kh, kvn * 2);
+    memcpy(vd, vh, kvn * 2);
+    int Ls[] = { 19, 128, 256 };
+    int rc = 0;
+    for (int nkvi = 0; nkvi < 2; ++nkvi) {
+        int nkv = nkvi ? 16 : 8;
+        size_t stride = nkv == 8 ? 2 * stride16 : stride16;
+        for (int li = 0; li < 3; ++li) {
+            int L = Ls[li];
+            size_t sn = 16u * (size_t)L;
+            float *scores = (float *)malloc(sn * 4);
+            float *sref = (float *)malloc(sn * 4);
+            float *probs = (float *)malloc(sn * 4);
+            float *pref = (float *)malloc(sn * 4);
+            float *acc = (float *)malloc(16u * 128u * 4);
+            float *gout = (float *)malloc(16u * 128u * 4);
+            uint16_t *out16 = (uint16_t *)malloc(16u * 128u * 2);
+            void *sd = alloc_f0(sn * 4), *pd = alloc_f0(sn * 4);
+            void *od = alloc_f0(16u * 128u * 2);
+            float scale = 0.08838834764831845f;
+            for (int h = 0; h < 16; ++h) {
+                int khd = nkv == 8 ? 2 * (h / 2) : h;
+                const uint16_t *kb = kh + (size_t)khd * stride16;
+                for (int n = 0; n < L; ++n) {
+                    double s = 0.0;
+                    for (int d = 0; d < 128; ++d)
+                        s += (double)h2f(qh[h * 128 + d]) *
+                             (double)h2f(kb[(size_t)n * 128 + d]);
+                    sref[(size_t)h * (size_t)L + n] = (float)(s * scale);
+                }
+                double mx = -1e30, sum = 0.0;
+                for (int n = 0; n < L; ++n) {
+                    double v = sref[(size_t)h * (size_t)L + n];
+                    if (v > mx)
+                        mx = v;
+                }
+                for (int n = 0; n < L; ++n) {
+                    double e = exp(sref[(size_t)h * (size_t)L + n] - mx);
+                    pref[(size_t)h * (size_t)L + n] = (float)e;
+                    sum += e;
+                }
+                for (int n = 0; n < L; ++n)
+                    pref[(size_t)h * (size_t)L + n] =
+                        (float)(pref[(size_t)h * (size_t)L + n] / sum);
+            }
+            rc |= s600_tae_bmm_f16_qk(ctx, L, qd, kd, nkv, stride, scale, sd);
+            memcpy(scores, sd, sn * 4);
+            double rqk = rel_l2(scores, sref, sn);
+            memcpy(probs, pref, sn * 4);
+            memcpy(pd, probs, sn * 4);
+            rc |= s600_tae_bmm_f16_pv(ctx, L, pd, vd, nkv, stride, od);
+            memcpy(out16, od, 16u * 128u * 2);
+            for (int i = 0; i < 16 * 128; ++i)
+                gout[i] = h2f(out16[i]);
+            for (int h = 0; h < 16; ++h) {
+                int vhd = nkv == 8 ? 2 * (h / 2) : h;
+                const uint16_t *vb = vh + (size_t)vhd * stride16;
+                for (int d = 0; d < 128; ++d) {
+                    double a = 0.0;
+                    for (int n = 0; n < L; ++n)
+                        a += (double)pref[(size_t)h * (size_t)L + n] *
+                             h2f(vb[(size_t)n * 128 + d]);
+                    acc[h * 128 + d] = (float)a;
+                }
+            }
+            double rpv = rel_l2(gout, acc, 16u * 128u);
+            int iters = L <= 64 ? 20 : 10;
+            for (int w = 0; w < 2; ++w) {
+                s600_tae_bmm_f16_qk(ctx, L, qd, kd, nkv, stride, scale, sd);
+                s600_tae_bmm_f16_pv(ctx, L, pd, vd, nkv, stride, od);
+            }
+            double t0 = now_ms();
+            for (int it = 0; it < iters; ++it)
+                s600_tae_bmm_f16_qk(ctx, L, qd, kd, nkv, stride, scale, sd);
+            double tq = (now_ms() - t0) / iters;
+            t0 = now_ms();
+            for (int it = 0; it < iters; ++it)
+                s600_tae_bmm_f16_pv(ctx, L, pd, vd, nkv, stride, od);
+            double tp = (now_ms() - t0) / iters;
+            printf("  f16 nkv=%2d L=%3d qk=%.3f pv=%.3f ms "
+                   "relQK=%.2e relPV(f16)=%.2e\n",
+                   nkv, L, tq, tp, rqk, rpv);
+            if (rqk > 1e-4 || rpv > 5e-4)
+                rc = 1;
+            hb_bpu_mem_free((bpu_addr_t)(uintptr_t)sd);
+            hb_bpu_mem_free((bpu_addr_t)(uintptr_t)pd);
+            hb_bpu_mem_free((bpu_addr_t)(uintptr_t)od);
+            free(scores); free(sref); free(probs); free(pref);
+            free(acc); free(gout); free(out16);
+        }
+    }
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)qd);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)kd);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)vd);
+    free(kh); free(vh); free(qh);
     return rc;
 }
 
@@ -305,6 +442,8 @@ int main(void)
     }
     printf("== flag-0 (torchfl-style) operands ==\n");
     rc |= test_flag0_gqa(ctx, stream);
+    printf("== f16 head-major KV (torchfl layout) ==\n");
+    rc |= test_f16_headmajor(ctx);
     s600_stream_destroy(stream);
     s600_close(ctx);
     printf("%s\n", rc ? "FAIL" : "PASS");

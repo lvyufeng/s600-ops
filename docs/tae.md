@@ -527,6 +527,10 @@ ext 在 5-handle 场景下比 auto 快约 2 倍（小 shape 不再每次拷 3 �
   jobs, &time_us)`：一次调用把多个独立 GEMM 的所有任务按权重字节 LPT
   贪心分到 1..4 个 core 的 `s600_stream`，`s600_run_ext_async()` 入队，
   全部 `s600_stream_sync()` 后 host 合并；支持 `M=1/16`、f16/f32 输出。
+  **默认 rowstack 模式下 `M=16` job 也支持**（该 job 自动走普通 M=16
+  完整 3-term 路径，可与 M=1 job 混合在同一 batch 里；只是没有 rowstack
+  的 2B/2-launch 优化）。`M=1` rowstack 的 A 按 `(a_f16, M, K)` 去重：
+  QKV 的 3 个 job 和 gate/up 的 2 个 job 共享一次 split/量化/上传。
   `S600_TAE_BATCH_SYNC=1` 走同步直发（不重叠，仅基准）。
 - `s600_tae_mm_f16_set_terms(1/2/3/4/5/0)` 运行时切 mixed 配置模式。
   `S600_TAE_MM_TERMS=3|2|2b|1|rs`。
@@ -599,6 +603,46 @@ async 多核。
 32.1ms 相当而精度高两个数量级。混合配置（2-term 层 + 3-term lm_head/o/down）
 估算为 33.2–34.6ms，已无优势；默认采用 rowstack，2-term/1-term 仅保留
 作研究开关。精确的端到端 token 一致性仍由 torchfl 侧验证。
+
+#### 6.6.1 torchfl flagos 场景的 per-call 固定开销与修正
+
+torchfl 报告 113 次 `linear_batch`/步共 60–65ms 且 1/2/3/4 核几乎相同
+（68.5/60.8/60.3/60.6ms）。定位结果：
+1. **torchfl 侧 `BatchCtxState` 单例**：`TaeMmBatchImpl` 只在进程首次调用
+   时执行 `open_multi(0)` 并把 `st.ncores` 缓存；若首次是 1 核（或
+   `FLAGOS_S600_BATCH_CORES=1`），后续 2/3/4 核全复用 `st.ncores=1`；
+   且 `want>1` 时 `open_multi(0)` 总开满 4 核。torchfl 已改为按请求
+   `ncores` 调 `open_multi(want, ...)`（默认 `FLAGOS_S600_BATCH_CORES=2`）。
+   其修复后实测 C=2≈34.7ms/token、C=4≈30.7ms，与我们的 C 探针对应。
+2. **库侧 per-call 开销**（`S600_TAE_BATCH_PROF=1` 打印 setup/upload/
+   streams/launch/combine/cleanup 分项）：setup ~1µs、stream_create ~1.6µs、
+   cleanup <1µs；upload 在修正前 QKV3 为 25–26µs、GU2 15µs、单 job
+   13–18µs；combine 单 job 8µs、QKV3/GU2 27–38µs、lm_head ~0.77ms；
+   **剩余时间主要是 launch（enqueue+设备执行+stream sync，QKV3 2 核
+   ~0.31ms、4 核 ~0.24ms）**，不是 stream 创建/销毁。
+3. 库侧优化（`src/tae/tae_mm_f16.c`）：
+   - 同一 `(a_f16, M, K)` 的多个 job 共享一个 A buffer，只做一次
+     `split_activation`/上传（QKV3 3→1、GU2 2→1）；
+   - rowstack A16 只写/clean 实际用到的 row0/row1（`A_lo` 只需 row0），
+     row2..15 在 buffer 分配时清零/clean 一次，之后不再每次 memset 16×K；
+   - 移除 batch 内重复的输出 cache invalidate：`s600_run_ext_async(...,
+     invalidate_mask = 1<<2)` / `s600_run_ext_ex` 已在同步时对 out 做
+     invalidate，原代码又手动 `BPU_MEM_INVALIDATE` 一遍；
+   - `M=16` job 在 rowstack 默认模式下走普通 M=16 完整 3-term 路径，
+     可与 M=1 混合。
+
+优化后 C 探针（flag0 A + flag0 c_f16，Qwen3-0.6B 形状，非零随机）：
+
+| cores | QKV3 / O1 / GU2 / DOWN1 (ms) | layer×28 + lm_head = token |
+|---|---|---|
+| 1 | 0.528 / 0.303 / 0.544 / 0.308 | 47.13 + 3.59 = **50.72 ms** |
+| 2 | 0.368 / 0.204 / 0.350 / 0.222 | 32.04 + 2.93 = **34.97 ms** |
+| 3 | 0.327 / 0.201 / 0.353 / 0.219 | 30.78 + 2.91 = **33.69 ms** |
+| 4 | 0.249 / 0.200 / 0.295 / 0.221 | 27.05 + 2.95 = **30.00 ms** |
+
+host A/c_f16 的 `test_tae_mm_batch` 也一致（2 核 30.79+3.27≈34.1ms，
+4 核 28.9+3.1≈32.0ms）；`M=16`/混合 batch 探针 rc=0，采样 rel ~1e-3
+（f16 输出舍入）。torchfl 修复 ctx 后用新库复测 C2≈34.7、C4≈30.7ms。
 
 ## 7. Qwen3 attention 批矩阵乘（bmm）：TAE 矩阵单元
 
@@ -843,6 +887,82 @@ QK plain 0.46ms、QK GQA-paired 1.65ms、PV plain 0.45ms、PV GQA 0.58ms。
 量化/合并中略快；非零随机数据 C flag-0 直测 QK+PV≈0.767ms/layer
 （28 层≈21.5ms），与目标 ~22ms 一致。`test_tae_bmm_long` 新增 flag-0
 operand 回归（QK/PV 19、128 与 plan 输出 relL2 检查）。
+
+**f16 输入 + head-major KV cache 的 decode attention（torchfl 接入）**
+
+torchfl 的 KV cache 是 f16 head-major `[layers, 16, max_seq, 128]`（已做
+GQA 展开：head 2g/2g+1 相同），decode 每层原本要构造 `sdpa_extra` 的
+qf/kf/vf f32 转换、K^T contiguous 转置、PV 输出 cast/flat（实测
+sdpa_k 9.61 + sdpa_v 8.75 + sdpa_q 7.90 + sdpa_flat 2.03 + sdpa_cast
+1.97 ≈30.7ms/步，bmm_qk 22.83ms 内还含一次 f32 K^T 拷贝）。新增两个
+直接吃 f16/head-major cache 的 TAE 入口（`src/tae/tae_bmm.c`、
+`include/s600tae.h`；不新增 kernel）：
+
+```c
+/* QK^T：q_f16=[16,128]；k_f16 为 head-major cache 头指针；L=有效 key 数；
+ * n_kv_heads=8（GQA，128 keys/launch）或 16（通用，64 keys/launch）；
+ * k_head_stride 为相邻 KV head 之间的 uint16 元素数（>= L*128）；
+ * scale 在 host 合并时以 f32 乘到 scores；scores_f32 为 packed [16,L]。 */
+int s600_tae_bmm_f16_qk(s600_ctx *ctx, int L,
+                        const uint16_t *q_f16, const uint16_t *k_f16,
+                        int n_kv_heads, size_t k_head_stride, float scale,
+                        float *scores_f32);
+/* PV：probs_f32 为 packed [16,L]；v_f16 同 k_f16 布局；out_f16 为
+ * packed [16,128] f16（head-major，正好是 [1,1,2048] 展平布局）。 */
+int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
+                        const uint16_t *v_f16, int n_kv_heads,
+                        size_t v_head_stride, uint16_t *out_f16);
+```
+
+**布局/stride 约定（单位均为 uint16 元素，不是字节）**：
+- `q_f16`：`[16][128]` row-major f16，例如 `s_q`（`[1,16,1,128]` 连续）。
+- `k_f16`/`v_f16`：指向 head0/key0 的基址；head `h`、key `n`、dim `d`
+  位于 `base + h*head_stride + n*128 + d`。对当前 torchfl 16-head 展开
+  cache：`base = kv_k[lay].data_ptr()`，`n_kv_heads=8`，
+  `head_stride = 2 * max_seq * 128`（head g 命中偶数展开 head 2g；
+  不需要 `.contiguous()`，调用方跳过 max_seq 的未用尾部）。若以后
+  `kv_write` 只写 8 个 KV head，则 `head_stride = max_seq * 128`。
+  `n_kv_heads=16` 时 `head_stride = max_seq * 128`，走通用 16-head 路径。
+- `scores_f32`/`probs_f32`：packed `[16][L]` f32（行 stride=L）。
+- `out_f16`：packed `[16][128]` f16（即 `s_attn` 的 `[1,1,2048]` 布局）。
+- 约束：`L >= 1`、`head_stride >= L*128`；`q_f16`/`k_f16`/`v_f16` 可位于
+  普通 host 内存或 flag-0 设备内存；内部只做整块 memcpy（QK 按每个
+  key 的 128 元素 f16 行整块读入再在 host 上量化/转置；PV 整块读 V 行；
+  输出用整块 memcpy 写回），不做逐元素标量访问，因此 flag-0 安全，对齐
+  “元素自然对齐”即可（不要求 32B/64B 额外对齐）。函数内部同步，使用
+  共享 scratch，非线程安全（与 `s600_tae_bmm_f32` 相同）。
+
+**torchfl 调用示意**（每层一次 QK、一次 softmax、一次 PV）：
+```c
+const uint16_t *q = (const uint16_t *)s_q.data_ptr();
+const uint16_t *k = (const uint16_t *)(kv_k[lay].data_ptr());
+size_t hstride = (size_t)2 * max_seq * 128;   /* uint16 元素 */
+float *scores = (float *)s_scores.data_ptr(); /* 16*L f32 packed */
+s600_tae_bmm_f16_qk(ctx, L, q, k, 8, hstride,
+                    1.0f / sqrtf(128.0f), scores);
+/* softmax(scores, 16 rows, L cols) -> probs (16*L f32 packed) */
+s600_tae_bmm_f16_pv(ctx, L, probs,
+                    (const uint16_t *)kv_v[lay].data_ptr(), 8, hstride,
+                    (uint16_t *)s_attn.data_ptr());
+```
+
+**C 探针实测（flag0 f16 head-major cache，`head_stride=2*max_seq*128`，
+非零随机；`test_tae_bmm_long` 已包含该回归）**：
+
+| L | nkv | QK (ms) | PV (ms) | relQK (f32) | relPV (f16 out) |
+|---|---|---|---|---|---|
+| 19 | 8 | 0.413 | 0.344 | 2.57e-5 | 2.06e-4 |
+| 64 | 8 | 0.565 | 0.504 | 2.63e-5 | 2.11e-4 |
+| 128 | 8 | 0.757 | 0.713 | 2.66e-5 | 2.12e-4 |
+| 256 | 8 | 1.480 | 1.438 | 2.71e-5 | 2.15e-4 |
+| 19 | 16 | 0.475 | 0.395 | 2.75e-5 | 2.03e-4 |
+| 128 | 16 | 1.249 | 1.076 | 2.77e-5 | 2.24e-4 |
+
+QK 精度 ~2.6e-5（与 f32 长 bmm 同级的 3-term hi/lo）；PV 的 rel 2.1e-4
+来自 f16 输出舍入（内部 f32 累加精度同 f32 路径）。L=19 时 QK+PV=
+0.757ms/layer（28 层≈21.2ms），与旧 f32 bmm 的 0.40+0.36 同速，但整个
+sdpa_extra（30.7ms/步）和 bmm 内 K^T f32 拷贝都省掉；torchfl 接入后由
+其完整 executor 验证 token/logit（预期 0.0）。
 
 **长 kv_len softmax（复用现有 VPU 桶，已落到 `src/vpu/vpu_reduce.c`）**
 

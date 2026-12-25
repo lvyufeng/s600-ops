@@ -2,6 +2,7 @@
 #define S600TAE_H
 
 #include "s600ops.h"
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -246,6 +247,36 @@ int s600_tae_bmm_plan_exec(s600_tae_bmm_plan_t *plan, s600_ctx *ctx,
 
 int s600_tae_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
                      const float *a, const float *b, float *c);
+
+/* ---- f16 / head-major long-context decode attention (QK^T and PV) ----
+ *
+ * These two calls avoid the separate q/K/V casts, K^T transpose and
+ * output cast/flatten that torchfl otherwise performs for every layer:
+ *   - q_f16:    [16, 128] row-major f16 (head-major; e.g. 1x16x1x128).
+ *   - k_f16:    head-major f16 cache; KV head h, key n, dim d is at
+ *               k_f16[h * k_head_stride + n * 128 + d].
+ *   - n_kv_heads: 8 for GQA (Q heads 2g/2g+1 share KV head g; caller
+ *               guarantees the GQA expansion), or 16 for distinct KV heads.
+ *   - k_head_stride / v_head_stride: elements between KV heads; this may
+ *               include max_seq padding (e.g. max_seq*128, or
+ *               2*max_seq*128 to address the even heads of an already
+ *               GQA-expanded 16-head cache).  Must be >= L*128.
+ *   - scale:    QK score scale (e.g. 1/sqrt(128)); applied on the host.
+ *   - scores_f32: packed [16, L] f32 output (row stride L).
+ *   - probs_f32:  packed [16, L] f32 softmax output (row stride L).
+ *   - v_f16:    same head-major layout as k_f16.
+ *   - out_f16:  packed [16, 128] f16 output (head-major; directly the
+ *               flattened [1, 1, 2048] attention output layout).
+ * QK reads K one 128-element f16 key row at a time and transposes while
+ * quantizing; PV reads V rows contiguously.  Inputs/outputs may be flag-0
+ * device memory (bulk copies only).  Not thread-safe (shared scratch).
+ * Returns 0 on success, -1 bad args, -2 allocation/runtime failure. */
+int s600_tae_bmm_f16_qk(s600_ctx *ctx, int L, const uint16_t *q_f16,
+                        const uint16_t *k_f16, int n_kv_heads,
+                        size_t k_head_stride, float scale, float *scores_f32);
+int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
+                        const uint16_t *v_f16, int n_kv_heads,
+                        size_t v_head_stride, uint16_t *out_f16);
 
 #ifdef __cplusplus
 }

@@ -1025,6 +1025,614 @@ static int bmm_long_pv_gqa(s600_ctx *ctx, int L, const float *a,
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* f16 + head-major decode attention (QK^T and PV)                    */
+/*                                                                     */
+/* K/V caches produced by torchfl are f16 head-major:
+ *   base + head * head_stride + key * 128 + dim
+ * where head_stride may include the max_seq padding (no contiguous()
+ * copy is needed).  QK reads K one 128-element key row at a time and
+ * transposes while quantizing; PV reads V rows contiguously.  The Q
+ * activation is also accepted as f16, and PV writes f16 directly.     */
+
+static inline float bmm_h2f(uint16_t h)
+{
+    _Float16 v;
+    memcpy(&v, &h, sizeof(v));
+    return (float)v;
+}
+
+static inline uint16_t bmm_f2h(float f)
+{
+    _Float16 v = (_Float16)f;
+    uint16_t h;
+    memcpy(&h, &v, sizeof(h));
+    return h;
+}
+
+struct f16_qk_ctx {
+    const uint16_t *k;       /* head0/key0 base */
+    size_t head_stride;      /* elements between KV heads */
+    int L, st, cnt0, cnt1, nkv;
+    int8_t *bq;
+    float *sb;               /* (2*8*64) GQA or (16*64) generic */
+};
+
+/* One task per (chunk, group): GQA layout, 128 keys/launch. */
+static void f16_qk_b_gqa(void *vctx, int idx)
+{
+    struct f16_qk_ctx *c = (struct f16_qk_ctx *)vctx;
+    int ci = idx / 8, g = idx % 8;
+    int cnt = ci == 0 ? c->cnt0 : c->cnt1;
+    if (cnt <= 0)
+        return;
+    int keybase = c->st + ci * 64;
+    const uint16_t *kh = c->k + (size_t)g * c->head_stride;
+    int base_slot = ci * 24 + g * 3;
+    int8_t *r0 = c->bq + (size_t)(base_slot + 0) * 128 * 64;
+    int8_t *r1 = c->bq + (size_t)(base_slot + 1) * 128 * 64;
+    int8_t *r2 = c->bq + (size_t)(base_slot + 2) * 128 * 64;
+    float *sb = c->sb + (size_t)idx * 64;
+    for (int n = 0; n < 64; ++n) {
+        if (n >= cnt) {
+            for (int k = 0; k < 128; ++k) {
+                r0[(size_t)k * 64 + n] = 0;
+                r1[(size_t)k * 64 + n] = 0;
+                r2[(size_t)k * 64 + n] = 0;
+            }
+            sb[n] = 1.0f;
+            continue;
+        }
+        uint16_t hb[128];
+        memcpy(hb, kh + (size_t)(keybase + n) * 128, sizeof(hb));
+        float v[128];
+        float am = 0.0f;
+        for (int k = 0; k < 128; ++k) {
+            float x = bmm_h2f(hb[k]);
+            v[k] = x;
+            float ax = x < 0.0f ? -x : x;
+            if (ax > am)
+                am = ax;
+        }
+        float bs = am > 0.0f ? am / BMM_SMAX : 1.0f;
+        float bi = 1.0f / (256.0f * bs);
+        float bi256 = bi * 256.0f;
+        sb[n] = bs;
+        for (int k = 0; k < 128; ++k) {
+            float x = v[k];
+            int8_t qh = bmm_q_i8(x * bi);
+            int8_t ql = bmm_q_i8(x * bi256 - (float)qh * 256.0f);
+            r0[(size_t)k * 64 + n] = qh;
+            r1[(size_t)k * 64 + n] = ql;
+            r2[(size_t)k * 64 + n] = qh;
+        }
+    }
+}
+
+/* One task per head: generic 16-head layout, 64 keys/launch. */
+static void f16_qk_b_gen(void *vctx, int h)
+{
+    struct f16_qk_ctx *c = (struct f16_qk_ctx *)vctx;
+    int cnt = c->cnt0;
+    const uint16_t *kh = c->k + (size_t)h * c->head_stride;
+    int base_slot = 3 * h;
+    int8_t *r0 = c->bq + (size_t)(base_slot + 0) * 128 * 64;
+    int8_t *r1 = c->bq + (size_t)(base_slot + 1) * 128 * 64;
+    int8_t *r2 = c->bq + (size_t)(base_slot + 2) * 128 * 64;
+    float *sb = c->sb + (size_t)h * 64;
+    for (int n = 0; n < 64; ++n) {
+        if (n >= cnt) {
+            for (int k = 0; k < 128; ++k) {
+                r0[(size_t)k * 64 + n] = 0;
+                r1[(size_t)k * 64 + n] = 0;
+                r2[(size_t)k * 64 + n] = 0;
+            }
+            sb[n] = 1.0f;
+            continue;
+        }
+        uint16_t hb[128];
+        memcpy(hb, kh + (size_t)(c->st + n) * 128, sizeof(hb));
+        float v[128];
+        float am = 0.0f;
+        for (int k = 0; k < 128; ++k) {
+            float x = bmm_h2f(hb[k]);
+            v[k] = x;
+            float ax = x < 0.0f ? -x : x;
+            if (ax > am)
+                am = ax;
+        }
+        float bs = am > 0.0f ? am / BMM_SMAX : 1.0f;
+        float bi = 1.0f / (256.0f * bs);
+        float bi256 = bi * 256.0f;
+        sb[n] = bs;
+        for (int k = 0; k < 128; ++k) {
+            float x = v[k];
+            int8_t qh = bmm_q_i8(x * bi);
+            int8_t ql = bmm_q_i8(x * bi256 - (float)qh * 256.0f);
+            r0[(size_t)k * 64 + n] = qh;
+            r1[(size_t)k * 64 + n] = ql;
+            r2[(size_t)k * 64 + n] = qh;
+        }
+    }
+}
+
+static void f16_qk_prepare_a(const uint16_t *q, int gqa)
+{
+    for (int h = 0; h < BMM_HEADS; ++h) {
+        uint16_t hb[128];
+        int8_t qh[128], ql[128];
+        memcpy(hb, q + (size_t)h * 128, sizeof(hb));
+        float v[128];
+        float amax = 0.0f;
+        for (int k = 0; k < 128; ++k) {
+            float x = bmm_h2f(hb[k]);
+            v[k] = x;
+            float ax = x < 0.0f ? -x : x;
+            if (ax > amax)
+                amax = ax;
+        }
+        float s = amax > 0.0f ? amax / BMM_SMAX : 1.0f;
+        float inv = 1.0f / (256.0f * s);
+        float inv256 = inv * 256.0f;
+        g_long_sa[h] = s;
+        for (int k = 0; k < 128; ++k) {
+            float x = v[k];
+            int8_t hq = bmm_q_i8(x * inv);
+            qh[k] = hq;
+            ql[k] = bmm_q_i8(x * inv256 - (float)hq * 256.0f);
+        }
+        if (gqa) {
+            int g = h / 2, r = h % 2;
+            for (int ci = 0; ci < 2; ++ci) {
+                int base = ci * 24 + g * 3;
+                for (int t = 0; t < 3; ++t) {
+                    int8_t *dst =
+                        g_laq + (((size_t)(base + t) * 16 + r) * 128);
+                    memcpy(dst, t == 2 ? ql : qh, 128);
+                }
+            }
+        } else {
+            for (int t = 0; t < 3; ++t) {
+                int8_t *dst = g_laq + ((size_t)(3 * h + t) * 16) * 128;
+                memcpy(dst, t == 2 ? ql : qh, 128);
+            }
+        }
+    }
+}
+
+static int s600_tae_bmm_f16_qk_impl(s600_ctx *ctx, int L,
+                                    const uint16_t *q_f16,
+                                    const uint16_t *k_f16, int n_kv_heads,
+                                    size_t k_head_stride, float scale,
+                                    float *scores)
+{
+    if (!ctx || L < 1 || !q_f16 || !k_f16 || !scores ||
+        (n_kv_heads != 8 && n_kv_heads != 16) ||
+        k_head_stride < (size_t)L * 128)
+        return -1;
+    const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 128, 64);
+    if (!ks)
+        return -1;
+    if (bmm_ensure_long() != 0)
+        return -2;
+    int gqa = n_kv_heads == 8;
+    f16_qk_prepare_a(q_f16, gqa);
+    size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 128;
+    memcpy(g_laq_dev, g_laq, aq_bytes);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_laq_dev, aq_bytes,
+                           BPU_MEM_CLEAN);
+    size_t bq_bytes = (size_t)BMM_SLOTS * 128 * 64;
+    struct f16_qk_ctx qc;
+    qc.k = k_f16;
+    qc.head_stride = k_head_stride;
+    qc.L = L;
+    qc.bq = g_lbq;
+    qc.sb = g_long_sb;
+    qc.nkv = n_kv_heads;
+    void *bufs[3] = { g_lbq_dev, g_laq_dev, g_lcq_dev };
+    const float *cq = (const float *)g_lcq_dev;
+    int step = gqa ? 128 : 64;
+    for (int st = 0; st < L; st += step) {
+        qc.st = st;
+        qc.cnt0 = L - st > 64 ? 64 : L - st;
+        qc.cnt1 = gqa && (L - st - 64 > 0)
+                      ? (L - st - 64 > 64 ? 64 : L - st - 64)
+                      : 0;
+        if (gqa)
+            s600__tae_parallel_for(&qc, 16, f16_qk_b_gqa);
+        else
+            s600__tae_parallel_for(&qc, 16, f16_qk_b_gen);
+        memcpy(g_lbq_dev, g_lbq, bq_bytes);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_lbq_dev, bq_bytes,
+                               BPU_MEM_CLEAN);
+        if (s600_run_ext_ex(ctx, ks->kernel, bufs, 3, 0ull, (1ull << 2),
+                            NULL) != 0)
+            return -2;
+        if (gqa) {
+            for (int ci = 0; ci < 2; ++ci) {
+                int cnt = ci == 0 ? qc.cnt0 : qc.cnt1;
+                if (cnt <= 0)
+                    continue;
+                int keybase = st + ci * 64;
+                for (int g = 0; g < 8; ++g) {
+                    int base_slot = ci * 24 + g * 3;
+                    const float *sb =
+                        g_long_sb + (size_t)(ci * 8 + g) * 64;
+                    for (int r = 0; r < 2; ++r) {
+                        int h = 2 * g + r;
+                        float o0[64], o1[64], o2[64], tmp[64];
+                        size_t roff = (size_t)r * 64;
+                        memcpy(o0,
+                               cq + ((size_t)(base_slot + 0) * 16 * 64) +
+                                   roff,
+                               (size_t)cnt * sizeof(float));
+                        memcpy(o1,
+                               cq + ((size_t)(base_slot + 1) * 16 * 64) +
+                                   roff,
+                               (size_t)cnt * sizeof(float));
+                        memcpy(o2,
+                               cq + ((size_t)(base_slot + 2) * 16 * 64) +
+                                   roff,
+                               (size_t)cnt * sizeof(float));
+                        float sa = g_long_sa[h] * scale;
+                        for (int n = 0; n < cnt; ++n) {
+                            float acc = 65536.0f * o0[n] +
+                                        256.0f * (o1[n] + o2[n]);
+                            tmp[n] = acc * (sa * sb[n]);
+                        }
+                        memcpy(scores + (size_t)h * L + keybase, tmp,
+                               (size_t)cnt * sizeof(float));
+                    }
+                }
+            }
+        } else {
+            for (int h = 0; h < 16; ++h) {
+                int base_slot = 3 * h;
+                float o0[64], o1[64], o2[64], tmp[64];
+                memcpy(o0, cq + (size_t)(base_slot + 0) * 16 * 64,
+                       (size_t)qc.cnt0 * sizeof(float));
+                memcpy(o1, cq + (size_t)(base_slot + 1) * 16 * 64,
+                       (size_t)qc.cnt0 * sizeof(float));
+                memcpy(o2, cq + (size_t)(base_slot + 2) * 16 * 64,
+                       (size_t)qc.cnt0 * sizeof(float));
+                const float *sb = g_long_sb + (size_t)h * 64;
+                float sa = g_long_sa[h] * scale;
+                for (int n = 0; n < qc.cnt0; ++n) {
+                    float acc = 65536.0f * o0[n] +
+                                256.0f * (o1[n] + o2[n]);
+                    tmp[n] = acc * (sa * sb[n]);
+                }
+                memcpy(scores + (size_t)h * L + st, tmp,
+                       (size_t)qc.cnt0 * sizeof(float));
+            }
+        }
+    }
+    return 0;
+}
+
+struct f16_pv_ctx {
+    const float *p;          /* [16, L] probs */
+    const uint16_t *v;       /* head0/key0 base */
+    size_t head_stride;
+    int L, st, cnt0, cnt1, nkv;
+    int8_t *aq, *bq;
+    float *sa, *sb;
+};
+
+static void f16_pv_task_gqa(void *vctx, int idx)
+{
+    struct f16_pv_ctx *c = (struct f16_pv_ctx *)vctx;
+    int ci = idx / 8, g = idx % 8;
+    int cnt = ci == 0 ? c->cnt0 : c->cnt1;
+    if (cnt <= 0)
+        return;
+    int L = c->L, st = c->st + ci * 64;
+    int base_slot = ci * 24 + g * 3;
+    for (int r = 0; r < 2; ++r) {
+        int h = 2 * g + r;
+        const float *prow = c->p + (size_t)h * (size_t)L + (size_t)st;
+        float pbuf[64];
+        int8_t qh[64], ql[64];
+        memcpy(pbuf, prow, (size_t)cnt * sizeof(float));
+        float am = 0.0f;
+        for (int k = 0; k < cnt; ++k) {
+            float x = pbuf[k], ax = x < 0.0f ? -x : x;
+            if (ax > am)
+                am = ax;
+        }
+        float s = am > 0.0f ? am / BMM_SMAX : 1.0f;
+        float inv = 1.0f / (256.0f * s);
+        float inv256 = inv * 256.0f;
+        c->sa[ci * 16 + h] = s;
+        for (int k = 0; k < cnt; ++k) {
+            float x = pbuf[k];
+            int8_t hq = bmm_q_i8(x * inv);
+            qh[k] = hq;
+            ql[k] = bmm_q_i8(x * inv256 - (float)hq * 256.0f);
+        }
+        if (cnt < 64) {
+            memset(qh + cnt, 0, (size_t)(64 - cnt));
+            memset(ql + cnt, 0, (size_t)(64 - cnt));
+        }
+        for (int t = 0; t < 3; ++t) {
+            int slot = base_slot + t;
+            int8_t *dst = c->aq + (((size_t)slot * 16 + r) * 64);
+            memcpy(dst, t == 2 ? ql : qh, 64);
+        }
+    }
+    const uint16_t *vh = c->v + (size_t)g * c->head_stride;
+    float b_buf[64 * 128];
+    for (int k = 0; k < 64; ++k) {
+        float *dst = b_buf + (size_t)k * 128;
+        if (k < cnt) {
+            uint16_t hb[128];
+            memcpy(hb, vh + (size_t)(st + k) * 128, sizeof(hb));
+            for (int d = 0; d < 128; ++d)
+                dst[d] = bmm_h2f(hb[d]);
+        } else {
+            memset(dst, 0, 128 * sizeof(float));
+        }
+    }
+    float sinv[128], sinv256[128];
+    float *sb = c->sb + (size_t)idx * 128;
+    for (int d = 0; d < 128; ++d) {
+        float bm = 0.0f;
+        for (int k = 0; k < cnt; ++k) {
+            float x = b_buf[(size_t)k * 128 + d];
+            float ax = x < 0.0f ? -x : x;
+            if (ax > bm)
+                bm = ax;
+        }
+        float bs = bm > 0.0f ? bm / BMM_SMAX : 1.0f;
+        float bi = 1.0f / (256.0f * bs);
+        sb[d] = bs;
+        sinv[d] = bi;
+        sinv256[d] = bi * 256.0f;
+    }
+    for (int k = 0; k < 64; ++k) {
+        int8_t *r0 = c->bq + (((size_t)(base_slot + 0) * 64 + k) * 128);
+        int8_t *r1 = c->bq + (((size_t)(base_slot + 1) * 64 + k) * 128);
+        int8_t *r2 = c->bq + (((size_t)(base_slot + 2) * 64 + k) * 128);
+        if (k >= cnt) {
+            memset(r0, 0, 128);
+            memset(r1, 0, 128);
+            memset(r2, 0, 128);
+            continue;
+        }
+        const float *brow = b_buf + (size_t)k * 128;
+        for (int d = 0; d < 128; ++d) {
+            float x = brow[d];
+            int8_t qh = bmm_q_i8(x * sinv[d]);
+            float r = x * sinv256[d] - (float)qh * 256.0f;
+            int8_t ql = bmm_q_i8(r);
+            r0[d] = qh;
+            r1[d] = ql;
+            r2[d] = qh;
+        }
+    }
+}
+
+static void f16_pv_task_gen(void *vctx, int h)
+{
+    struct f16_pv_ctx *c = (struct f16_pv_ctx *)vctx;
+    int cnt = c->cnt0;
+    int L = c->L, st = c->st;
+    int base_slot = 3 * h;
+    const float *prow = c->p + (size_t)h * (size_t)L + (size_t)st;
+    float pbuf[64];
+    int8_t qh[64], ql[64];
+    memcpy(pbuf, prow, (size_t)cnt * sizeof(float));
+    float am = 0.0f;
+    for (int k = 0; k < cnt; ++k) {
+        float x = pbuf[k], ax = x < 0.0f ? -x : x;
+        if (ax > am)
+            am = ax;
+    }
+    float s = am > 0.0f ? am / BMM_SMAX : 1.0f;
+    float inv = 1.0f / (256.0f * s);
+    float inv256 = inv * 256.0f;
+    c->sa[h] = s;
+    for (int k = 0; k < cnt; ++k) {
+        float x = pbuf[k];
+        int8_t hq = bmm_q_i8(x * inv);
+        qh[k] = hq;
+        ql[k] = bmm_q_i8(x * inv256 - (float)hq * 256.0f);
+    }
+    if (cnt < 64) {
+        memset(qh + cnt, 0, (size_t)(64 - cnt));
+        memset(ql + cnt, 0, (size_t)(64 - cnt));
+    }
+    for (int t = 0; t < 3; ++t) {
+        int8_t *dst = c->aq + (((size_t)(base_slot + t) * 16) * 64);
+        memcpy(dst, t == 2 ? ql : qh, 64);
+    }
+    const uint16_t *vh = c->v + (size_t)h * c->head_stride;
+    float b_buf[64 * 128];
+    for (int k = 0; k < 64; ++k) {
+        float *dst = b_buf + (size_t)k * 128;
+        if (k < cnt) {
+            uint16_t hb[128];
+            memcpy(hb, vh + (size_t)(st + k) * 128, sizeof(hb));
+            for (int d = 0; d < 128; ++d)
+                dst[d] = bmm_h2f(hb[d]);
+        } else {
+            memset(dst, 0, 128 * sizeof(float));
+        }
+    }
+    float sinv[128], sinv256[128];
+    float *sb = c->sb + (size_t)h * 128;
+    for (int d = 0; d < 128; ++d) {
+        float bm = 0.0f;
+        for (int k = 0; k < cnt; ++k) {
+            float x = b_buf[(size_t)k * 128 + d];
+            float ax = x < 0.0f ? -x : x;
+            if (ax > bm)
+                bm = ax;
+        }
+        float bs = bm > 0.0f ? bm / BMM_SMAX : 1.0f;
+        float bi = 1.0f / (256.0f * bs);
+        sb[d] = bs;
+        sinv[d] = bi;
+        sinv256[d] = bi * 256.0f;
+    }
+    for (int k = 0; k < 64; ++k) {
+        int8_t *r0 = c->bq + (((size_t)(base_slot + 0) * 64 + k) * 128);
+        int8_t *r1 = c->bq + (((size_t)(base_slot + 1) * 64 + k) * 128);
+        int8_t *r2 = c->bq + (((size_t)(base_slot + 2) * 64 + k) * 128);
+        if (k >= cnt) {
+            memset(r0, 0, 128);
+            memset(r1, 0, 128);
+            memset(r2, 0, 128);
+            continue;
+        }
+        const float *brow = b_buf + (size_t)k * 128;
+        for (int d = 0; d < 128; ++d) {
+            float x = brow[d];
+            int8_t hqh = bmm_q_i8(x * sinv[d]);
+            float r = x * sinv256[d] - (float)hqh * 256.0f;
+            int8_t ql = bmm_q_i8(r);
+            r0[d] = hqh;
+            r1[d] = ql;
+            r2[d] = hqh;
+        }
+    }
+}
+
+static int s600_tae_bmm_f16_pv_impl(s600_ctx *ctx, int L,
+                                    const float *probs, const uint16_t *v_f16,
+                                    int n_kv_heads, size_t v_head_stride,
+                                    uint16_t *out_f16)
+{
+    if (!ctx || L < 1 || !probs || !v_f16 || !out_f16 ||
+        (n_kv_heads != 8 && n_kv_heads != 16) ||
+        v_head_stride < (size_t)L * 128)
+        return -1;
+    const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 64, 128);
+    if (!ks)
+        return -1;
+    if (bmm_ensure_long() != 0)
+        return -2;
+    int gqa = n_kv_heads == 8;
+    int step = gqa ? 128 : 64;
+    struct f16_pv_ctx qc;
+    qc.p = probs;
+    qc.v = v_f16;
+    qc.head_stride = v_head_stride;
+    qc.L = L;
+    qc.aq = g_laq;
+    qc.bq = g_lbq;
+    qc.sa = g_long_sa;
+    qc.sb = g_long_sb;
+    qc.nkv = n_kv_heads;
+    float acc[BMM_HEADS * 128];
+    memset(acc, 0, sizeof(acc));
+    void *bufs[3] = { g_lbq_dev, g_laq_dev, g_lcq_dev };
+    const float *cq = (const float *)g_lcq_dev;
+    size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 64;
+    size_t bq_bytes = (size_t)BMM_SLOTS * 64 * 128;
+    for (int st = 0; st < L; st += step) {
+        qc.st = st;
+        qc.cnt0 = L - st > 64 ? 64 : L - st;
+        qc.cnt1 = gqa && (L - st - 64 > 0)
+                      ? (L - st - 64 > 64 ? 64 : L - st - 64)
+                      : 0;
+        if (gqa)
+            s600__tae_parallel_for(&qc, 16, f16_pv_task_gqa);
+        else
+            s600__tae_parallel_for(&qc, 16, f16_pv_task_gen);
+        memcpy(g_laq_dev, g_laq, aq_bytes);
+        memcpy(g_lbq_dev, g_lbq, bq_bytes);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_laq_dev, aq_bytes,
+                               BPU_MEM_CLEAN);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_lbq_dev, bq_bytes,
+                               BPU_MEM_CLEAN);
+        if (s600_run_ext_ex(ctx, ks->kernel, bufs, 3, 0ull, (1ull << 2),
+                            NULL) != 0)
+            return -2;
+        if (gqa) {
+            for (int ci = 0; ci < 2; ++ci) {
+                int cnt = ci == 0 ? qc.cnt0 : qc.cnt1;
+                if (cnt <= 0)
+                    continue;
+                for (int g = 0; g < 8; ++g) {
+                    int base_slot = ci * 24 + g * 3;
+                    const float *sb =
+                        g_long_sb + (size_t)(ci * 8 + g) * 128;
+                    for (int r = 0; r < 2; ++r) {
+                        int h = 2 * g + r;
+                        float o0[128], o1[128], o2[128];
+                        size_t roff = (size_t)r * 128;
+                        memcpy(o0,
+                               cq + ((size_t)(base_slot + 0) * 16 * 128) +
+                                   roff,
+                               128 * sizeof(float));
+                        memcpy(o1,
+                               cq + ((size_t)(base_slot + 1) * 16 * 128) +
+                                   roff,
+                               128 * sizeof(float));
+                        memcpy(o2,
+                               cq + ((size_t)(base_slot + 2) * 16 * 128) +
+                                   roff,
+                               128 * sizeof(float));
+                        float *dst = acc + (size_t)h * 128;
+                        float sa = g_long_sa[ci * 16 + h];
+                        for (int d = 0; d < 128; ++d) {
+                            float part =
+                                (65536.0f * o0[d] +
+                                 256.0f * (o1[d] + o2[d])) *
+                                (sa * sb[d]);
+                            dst[d] += part;
+                        }
+                    }
+                }
+            }
+        } else {
+            for (int h = 0; h < 16; ++h) {
+                int base_slot = 3 * h;
+                float o0[128], o1[128], o2[128];
+                memcpy(o0, cq + (size_t)(base_slot + 0) * 16 * 128,
+                       128 * sizeof(float));
+                memcpy(o1, cq + (size_t)(base_slot + 1) * 16 * 128,
+                       128 * sizeof(float));
+                memcpy(o2, cq + (size_t)(base_slot + 2) * 16 * 128,
+                       128 * sizeof(float));
+                const float *sb = g_long_sb + (size_t)h * 128;
+                float *dst = acc + (size_t)h * 128;
+                float sa = g_long_sa[h];
+                for (int d = 0; d < 128; ++d) {
+                    float part =
+                        (65536.0f * o0[d] + 256.0f * (o1[d] + o2[d])) *
+                        (sa * sb[d]);
+                    dst[d] += part;
+                }
+            }
+        }
+    }
+    uint16_t outbuf[BMM_HEADS * 128];
+    for (int i = 0; i < BMM_HEADS * 128; ++i)
+        outbuf[i] = bmm_f2h(acc[i]);
+    memcpy(out_f16, outbuf, sizeof(outbuf));
+    return 0;
+}
+
+int s600_tae_bmm_f16_qk(s600_ctx *ctx, int L, const uint16_t *q_f16,
+                        const uint16_t *k_f16, int n_kv_heads,
+                        size_t k_head_stride, float scale, float *scores_f32)
+{
+    s600__tae_bmm_init_static();
+    return s600_tae_bmm_f16_qk_impl(ctx, L, q_f16, k_f16, n_kv_heads,
+                                    k_head_stride, scale, scores_f32);
+}
+
+int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
+                        const uint16_t *v_f16, int n_kv_heads,
+                        size_t v_head_stride, uint16_t *out_f16)
+{
+    s600__tae_bmm_init_static();
+    return s600_tae_bmm_f16_pv_impl(ctx, L, probs_f32, v_f16, n_kv_heads,
+                                    v_head_stride, out_f16);
+}
+
 /* Exact-shape (four Qwen3 shapes) synchronous helpers, shared by the
  * plain API and the prepared/async plan API. */
 static int bmm_exact_prepare(int B, int M, int K, int N, const float *a,
@@ -1375,6 +1983,7 @@ static int gen_pv_prepare_one(int L, const float *a, const float *b)
 
 static void gen_pv_finish_one(int L, float *c)
 {
+    (void)L;
     const float *cq = (const float *)g_lcq_dev;
     for (int h = 0; h < BMM_HEADS; ++h) {
         float o0[128], o1[128], o2[128];
