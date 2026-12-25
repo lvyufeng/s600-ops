@@ -451,6 +451,37 @@ static int test_scaled_m16(s600_ctx *ctx)
     return fail;
 }
 
+static int test_scaled_lmhead_meta(void)
+{
+    const int K = 1024, N = 151936;
+    float *sc = (float *)malloc((size_t)N * sizeof(float));
+    if (!sc)
+        return 1;
+    for (int n = 0; n < N; ++n)
+        sc[n] = 1.0f;
+    /* bind_scaled only stores the slab pointer during image build; a fake
+     * non-NULL pointer lets us validate the N=151936 compact image layout
+     * without allocating a 155 MB slab or running the kernel. */
+    s600_tae_mm_w8_weight_t *w = NULL;
+    int fail = 0;
+    if (s600_tae_mm_w8_weight_bind_scaled(K, N, (const int8_t *)0x1000, sc,
+                                          &w) != 0 || !w) {
+        printf("  lm_head scaled image build FAIL\n");
+        fail = 1;
+    } else {
+        const s600_kernel_t *k1 = s600_tae_mm_w8_weight_kernel(w, 1);
+        const s600_kernel_t *k16 = s600_tae_mm_w8_weight_kernel(w, 16);
+        printf("  lm_head scaled compact images: M1=%zu M16=%zu\n",
+               k1 ? k1->image_len : 0, k16 ? k16->image_len : 0);
+        if (!k1 || !k16 || k1->image_len > 4u * 1024u * 1024u ||
+            k16->image_len > 4u * 1024u * 1024u)
+            fail = 1;
+        s600_tae_mm_w8_weight_free(w);
+    }
+    free(sc);
+    return fail;
+}
+
 static int test_dev_zero_copy(s600_ctx *ctx)
 {
     const int K = 1024, N = 1024;
@@ -598,6 +629,7 @@ int main(void)
     fail |= test_f16_helpers(ctx);
     fail |= test_scaled(ctx);
     fail |= test_scaled_m16(ctx);
+    fail |= test_scaled_lmhead_meta();
     fail |= test_dev_zero_copy(ctx);
     fail |= test_graph(ctx);
     for (int i = 0; i < g_nkeep; ++i)
