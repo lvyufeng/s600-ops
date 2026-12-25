@@ -27,7 +27,7 @@ HEADERS = ["s600ops.h", "s600vpu.h", "s600tae.h", "s600own.h",
            "s600own_multiadd.h", "s600own_qknorm_big.h",
            "s600own_embed.h", "s600own_mask.h", "s600own_kvwrite.h",
            "s600own_qknorm_compact.h", "s600own_add_rmsnorm.h",
-           "s600own_softmax.h", "s600own_argmax.h", "s600own_quant.h", "s600own_quant_mr.h", "s600own_quant_mr2.h", "s600own_pack_v_pv.h"]
+           "s600own_softmax.h", "s600own_argmax.h", "s600own_quant.h", "s600own_quant_mr.h", "s600own_quant_mr2.h", "s600own_pack_v_pv.h", "s600own_pack_probs_pv.h"]
 
 
 def strip_comments(text: str) -> str:
