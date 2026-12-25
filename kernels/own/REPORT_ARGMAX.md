@@ -58,4 +58,14 @@ cases for each vocab.  Phase breakdown for 151936 (4 scan calls):
   larger scan bucket or head-fused combine would be needed for the
   decode 19ms budget (~0.3ms).  The single-task scan floor is ~160us
   (per-task fixed cost).
+- 5 tasks is the physical minimum for 151936 on this kernel: a scan
+  task handles at most 192 chunks (49152 f16) and 151936 needs 1434
+  chunks (3x49152 + 36864 + combine = 5 tasks, copy 2); per-task cost
+  is ~165us regardless of 65..190 chunks, so 0.5-0.6ms is unreachable.
+  Buckets 65536/131072 were tried and are wrong (multi-pass stream
+  misalignment from the 3rd pass on); do not use them.
+- 262144 also PASSES (1.47ms).
+- No f32-logits variant: the cost is dominated per-task fixed overhead,
+  and the f16 pipeline already gets fp16 logits from lm_head
+  (s600_tae_mm_f16 writes fp16), so no cast is needed.
 - f16 logits only (matches the pipeline); f32 would need a cast.
