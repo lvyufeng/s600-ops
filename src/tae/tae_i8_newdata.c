@@ -24241,10 +24241,17 @@ static const s600_tae_i8_desc_t s600__desc_1_1024_6144 = {
     NULL, 0
 };
 
-static void __attribute__((constructor))
-s600__tae_i8_newdata_register(void) {
+/* Exported, not static: a weak reference in tae_mm_f16.c pulls
+ * this archive member in even with a static-archive link (a
+ * constructor alone is not run for an unreferenced member). */
+void s600__tae_i8_newdata_register(void) {
     (void)s600_tae_i8_register_shape(&s600__desc_16_1024_4096);
     (void)s600_tae_i8_register_shape(&s600__desc_16_1024_6144);
     (void)s600_tae_i8_register_shape(&s600__desc_1_1024_4096);
     (void)s600_tae_i8_register_shape(&s600__desc_1_1024_6144);
+}
+
+static void __attribute__((constructor))
+s600__tae_i8_newdata_ctor(void) {
+    s600__tae_i8_newdata_register();
 }

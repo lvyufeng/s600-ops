@@ -213,6 +213,23 @@ int main(int argc, char **argv)
         }
         printf("   rows %3zu..%3zu: relL2=%.2e bad=%zu/%zu\n", i0, i1-1, sqrt(be/(bs+1e-300)), bb, tot);
     }
+    /* per 256-column block bad counts (N-tile localization) */
+    {
+        size_t nt = (N + 255) / 256;
+        printf("   col256 bad:");
+        for (size_t bj = 0; bj < nt && bj < 64; ++bj) {
+            size_t j0 = bj * 256, j1 = j0 + 256 > N ? N : j0 + 256;
+            size_t bb = 0;
+            for (size_t i = 0; i < M; ++i) for (size_t j = j0; j < j1; ++j) {
+                double ref = 0.0;
+                for (size_t k = 0; k < K; ++k) ref += (double)a[i * K + k] * (double)b[k * N + j];
+                double d = (double)out[i * N + j] - ref;
+                if (fabs(d) > 1e-3) ++bb;
+            }
+            printf(" %zu", bb);
+        }
+        printf("\n");
+    }
     /* first 8 outputs of row0 and row16 */
     for (size_t r = 0; r < M && r < 64; r += 16) {
         printf("   row%zu out:", r);

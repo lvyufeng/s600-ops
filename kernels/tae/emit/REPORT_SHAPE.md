@@ -100,7 +100,7 @@ compact 路径更小更快，见备注）。
 | 16x1024x4096 | n_tile_256 T=16 | 5864 | 46912 | 0.274 (5)；0.530 (1) | 0 / 0 | PASS |
 | 16x1024x6144 | n_tile_256 T=24 | 8520 | 68160 | 0.296 (5)；0.552 (1) | 0 / 0 | PASS |
 | 1x1024x2048 | exact（回归） | 1818 | 14544 | 0.342 (2) | 0 / 0 | PASS |
-| 1x1024x4096 | m1_n_tile_256 T=16 | 5250 | 42048 | 0.269 (5) | 0 / 0 | PASS |
+| 1x1024x4096 | m1_n_tile_256 T=16 | 5256 | 42048 | 0.269 (5) | 0 / 0 | PASS |
 | 1x1024x6144 | m1_n_tile_256 T=24 | 7672 | 61376 | 0.297 (5) | 0 / 0 | PASS |
 | 16x1024x1024 | exact（基线回归） | 1880 | 15040 | 0.501 (1) | 0 / 0 | PASS |
 
@@ -110,9 +110,10 @@ compact 路径更小更快，见备注）。
 - compact 尺寸（tae 生成/确认）：`1x1024x4096` img 114,688B（text 42,048B，
   ro 0x1000，acu 0x11000）；`1x1024x6144` img 163,840B（text 61,376B，
   acu 0x19000）；4 个新 shape 共约 569KB 二进制。
-- M=1 N=4096/6144 非 compact 板测 0.269/0.297ms；compact 板测结果待 tae 回填。
-  融合 gate/up（N=6144）M=1 一次 TAE mm 约 0.30ms（非 compact），对比 2×N=3072
-  （约 2×0.26–0.33ms）更省。
+- M=1 compact 板测（tae，`/tmp/tm.log`）：`1x1024x4096` img 114,688B **0.226ms**
+  relL2=0 PASS；`1x1024x6144` img 163,840B **0.254ms** relL2=0 PASS
+  （非 compact 为 0.269/0.297ms）。融合 gate/up（N=6144）M=1 一次 TAE mm
+  约 0.254ms，对比 2×N=3072（约 2×0.26–0.33ms）更省。
 - 已知旧负结果（stage-1/tae 背景，非本模型范围）：K 仿射仅 K=2048/2560/3072
   PASS，K=1536/2304/4096 FAIL；N=1536 插值板端挂起（后由 N-tiling 取代），
   N=3072 原为 N=1024 的 1880 + 2×1328 ins 外推；现 N-tiling 已给出统一公式。
@@ -174,7 +175,34 @@ M=64,K=1024,N=1024:
 - 或等 hbdk tiler M>16 的 header/A-load 规则（29-shape f32 数据里有 M 变化
   样本，但 i8/ f32 的 header 结构不同，尚未映射）。
 
-### 4.3 单 task 相关的字段语义线索（后续工作）
+### 4.3 单 task 后续实验（2026-12-26，M=32/64，全部负结果）
+
+在 §4.1 的负结果之后，按 llc-isa 的 `docs/acu_isa.md §9.5`（M=16 闭式：
+`00400003` DIM0=`((K/64)*(M/4)-1)<<16|(M/4-1)`、preamble `00600003`
+DIM0=`(2*K/64-1)<<16|(M/2-1)`/DIM2=`0x10000|M`、body `00600003`
+DIM0=`(M/2-1)<<16|(T/8-1)`/DIM1=`(M<<16)|1`、MAC `DIM0=(M-1)<<16|(T/16-1)`）
+和发现 **M=16 每 tile 有 4 个 FIN 存储组（每 4 行一个，bank0/bank1 交替）**
+（N=1024 时 tile0 在 `0x1fff00..0x1fff60`，tile j>0 在 `0x1fff80..0x1fffe0`；
+CMD=`j*0x20+r*0x200`；M=1 为 1 个 FIN 组），做了单 kernel M=32 的扩展实验：
+
+| 变体 | 改动 | 板端结果（rows_probe，32×1024） |
+|---|---|---|
+| `dims` | 只改 preamble/body/MAC 的 M 字段（`tools/acu_mprobe.py`） | rows0..15 正确、16..31=0；`relL2=0.707` |
+| `dims_nopre` | 同上但不改 preamble `00600003` DIM0/DIM2 | 同上（rows0..15 正确，16..31=0） |
+| `fin` | `dims` + 每 tile 在 FIN 前插入 4 个新 FIN 组（r=4..7，地址 `0x1fff00+0x20r`/tile 偏移） | 0..15 行 78% 正确、16..31 仍 0，末 tile 有 NaN 斑块 |
+| `fin_contig` | 同上，地址连续 `0x200000+0x20r` | 类似（rows0..15 76% 正确） |
+| `fin_f0/f3/f4` 组合（`F0`=`2*x+1`、`F3`=`2*x+1`、`F4`=加倍、`pre4` 等 12 种） | 尝试把 FIN 的 F0/F3/F4 解释成 8 行块 | 均 FAIL；`F0+F4` 时 row16 的 8 列输出出现
+其他行的数值（`-2046 3014 2039 ...` 与 row48 参考一致），说明 FIN 的地址/M 分组与 MAC
+本地地址的 row-block 布局相关，不是单纯 `2*x+1` 能对齐 |
+| `no-patch` 对照（`acu_mprobe --no-patch`） | 只把缓冲扩到 32 行 | rows0..15 正确，16..31 为 0/garbage |
+
+结论：单 kernel M=32 需要 **(a) FIN 存储组结构随 M 扩展（M/4 个，含其初始化块、
+bank 选择与 `ADDR`/`CMD`/`F0` 规则）+ (b) MAC 的本地 A/C 地址按 row-block 重排**
+（M=16 中 FIN 的 `ADDR=0x1fff00+0x20r` 与 MAC 的 A `0x1fff00+0x20e`、B `0x1fff80+0x20e`
+是同一地址空间的交错布局；多 row-block 时这个交错需要重算）。`F0=2x+1` 类猜测不成立；
+未解，继续列为待解项。当前可用方案仍是 §4.2 的 `chain_plan`（多 launch，relL2=0）。
+
+### 4.4 单 task 相关的字段语义线索（后续工作）
 
 对比 N=1024（Nt=256）与 N=2048（Nt=640，精确捕获）的 tile body：
 
@@ -208,22 +236,35 @@ stage-1 exact（`qwen_i8_model.json`，含 12 个原 shape）→ None。
 
 1. **M>16 单 task**：需要 hbdk tiler 的 M 分块/header 规则或新的多描述符
    emitter/runtime 支持；当前交付多 launch 方案（`chain_plan`）。
-2. **K 方向的 N 扩展**：N-tile 目前只做 K=1024。Qwen 的 o_proj（K=2048,N=1024）
-   与 down（K=3072,N=1024）在 M=16 已 exact；若未来需要 K=2048/3072 的 N>1024，
-   K 对 preamble 对数/`00011000`/`00500003` DIM 的影响已有文档化公式
-   （`docs/acu_isa.md §9.4`），可扩展 `build_program` 的 K 分支。
+2. **K 方向的 N 扩展（未实现）**：N-tile 目前只做 K=1024。Qwen 的 o_proj
+   （K=2048,N=1024）与 down（K=3072,N=1024）在 M=16/M=1 已 exact；K=2048/3072
+   的 N>1024 尚未实现。已核对：与 K=1024 相比，K=2048/3072 的 N=1024 exact 程序
+   在 header（block0 长度 1040 vs 924）和每个 body（332/292 长）分别有 ~75/60 个
+   imm 随 K 变（`00011000` 的 DIM1/DIM2 与 ADDR_A、`00500003` 的 DIM/ADDR、
+   `00600003`/`12400003` 的 K 相关 DIM 等，规律与 `docs/acu_isa.md §9.4`
+   的 K 闭式一致，但 local ADDR 的 K 重排需要 K-参数化模板/allocator）。
+   Qwen 当前不需要该组合（qkv/gate/up 都是 K=1024；o/down 的 N=1024 已 exact），
+   故列为按需待解。
 3. **Nt=2048/384/128 的通用 tiling 选择**：`N=151936` exact 用的 2048×74+384；
    本模型用 Nt=256 均匀分块（T 偶数）覆盖所有 512 倍数；Nt=640/128 的 hbdk
    启发式未复现（也不需要，因为自选 tiling 已 PASS）。
-4. **T 为奇数**（N=256 的奇数倍，如 1280/3840）：final body 的奇偶地址集合
-   未标定，暂返回 None；若需要可补一次捕获/推演。
+4. **T 为奇数**（N=256 的奇数倍，如 768/1280/3840）：已做 T=3/5 板测
+   （M=16 768/1280 与 M=1 768/1280）：前 T-1 个 tile 全对，**仅最后一个 tile
+   全错**（`col256 bad: 0 0 4096` / `0 0 0 0 256`）；对 final body 的奇偶地址集
+   做了 8 种 `(J_BUF, ALT2, R14 奇/偶)` 组合穷举仍 FAIL（bad 几乎不变）。推测
+   odd T 的 final body 除奇偶集外还有额外 T/奇偶相关字段（或 hbdk 对 odd T 用
+   不同 tiling），未解；`tiling()` 对 T 奇数返回 None（不改用偶数 T 覆盖 N%512==0）。
 5. **w8 静态表**：tae 已在 `include/s600tae.h` + `src/tae/tae_mm_f16.c` 提供
    `s600_tae_i8_register_shape()`（线程安全；注册后 `find_kernel`/w8 全可见）。
    `build_shape_model.py --emit-c` 生成 `src/tae/tae_i8_newdata.c`：
    嵌入 4 个新 shape（`16x1024x4096/6144`、`1x1024x4096/6144`）的 compact
-   image/blob/bufs/patches，static 常驻，`__attribute__((constructor))` 里注册；
+   image/blob/bufs/patches，static 常驻，导出 `void
+   s600__tae_i8_newdata_register(void)`（非 static），同时保留 constructor 调用。
+   注意：**静态库链接时未引用 archive member 的 constructor 不会执行**，所以
+   `tae_mm_f16.c` 里用 `extern ... __attribute__((weak))` 引用并首次
+   `find_kernel`/`shape_exists` 时调用；无该文件时也能干净链接。
    文件自动进 `Makefile` 的 `wildcard src/*/*.c`，不改 `tae_i8_mm_data.c`。
-   板端注册 + w8 scaled compact 测试由 tae 执行（待回填）。
+   板端（clean 重编）已验证 4 个新 shape `supported=1`、w8 scaled/PASS。
 
 ## 7. 复现命令
 

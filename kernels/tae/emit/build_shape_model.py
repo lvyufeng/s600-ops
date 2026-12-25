@@ -334,10 +334,17 @@ def emit_newdata_c(path=NEWDATA_PATH):
         print("  embed %-14s img=%dB text=%dB blob=%dB bufs=%d patches=%d"
               % (ker.name, len(ker.image), ker.layout["text_bytes"],
                  len(ker.blob), len(ker.bufs), len(ker.patches)))
-    out.append("static void __attribute__((constructor))")
-    out.append("s600__tae_i8_newdata_register(void) {")
+    out.append("/* Exported, not static: a weak reference in tae_mm_f16.c pulls")
+    out.append(" * this archive member in even with a static-archive link (a")
+    out.append(" * constructor alone is not run for an unreferenced member). */")
+    out.append("void s600__tae_i8_newdata_register(void) {")
     for tag in names:
         out.append("    (void)s600_tae_i8_register_shape(&s600__desc_%s);" % tag)
+    out.append("}")
+    out.append("")
+    out.append("static void __attribute__((constructor))")
+    out.append("s600__tae_i8_newdata_ctor(void) {")
+    out.append("    s600__tae_i8_newdata_register();")
     out.append("}")
     out.append("")
     with open(path, "w") as f:
