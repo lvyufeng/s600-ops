@@ -1,0 +1,703 @@
+#!/usr/bin/env python3
+"""24-slot GQA prefill bmm model (8 KV heads x 3 hi/lo terms).
+
+The captured bmm48 TAE programs (ir_bmm/bmm48_m16_k*.ir) compute 48 batch
+slots: slot 3h+t is A/B/C slot (h in 0..15, t in 0..2 hi/lo terms).
+
+The ACU program is a straight-line, fully unrolled sequence of "batch
+chunks".  Each chunk has:
+  * one **A setup group** (`setup` engine, F0 encodes the chunk byte size
+    as (F0+1)*0x80) that copies `nA = chunk_bytes / (M*K)` consecutive A
+    slots from DDR into local SRAM; the group's `CMD` (reg 0x55/0xd5 sub0
+    arg 0x22) is the DDR byte offset / 0x20;
+  * one **B setup group** (same encoding) copying `nB = chunk_bytes /
+    (K*N)` consecutive B slots; its `CMD` is the B offset / 0x20;
+  * one or more FIN groups writing the C chunk; FIN CMD is C offset / 0x20.
+
+Per shape:
+  QK (M=16,K=128,N=64): A slot 0x800, B slot 0x2000, C slot 0x1000.
+      A chunks: 24 x 2 slots (0x1000), CMD 0x80*k (k=0..23)
+      B chunks: 24 x 2 slots (0x4000), CMD 0x200*k (k=0..23)
+      C FIN  : 24 groups x 2 slots (0x2000), CMD 0x100*k
+  PV (M=16,K=64,N=128): A slot 0x400, B slot 0x2000, C slot 0x2000.
+      A chunks: 8 x 6 slots (0x1800), CMD 0xc0*k (k=0..7)
+      B chunks: 48 x 1 slot (0x2000), CMD 0x100*k (k=0..47)
+      C FIN  : 48 groups x 1 slot (0x2000), CMD 0x100*k
+
+GQA 8-head packing: head h uses KV head g = h//2, so B only needs 24 slots
+(8 KV heads x 3 terms): B24[q] = (g=q//3, t=q%3), B24 size = 24*K*N.
+
+For PV each B chunk is one slot: retarget chunk k to B slot b(k) =
+3*(k//6)+k%3.  A/C layouts stay in logical order slot=3h+t.
+
+For QK each B chunk is two *consecutive* slots, so the two logical slots
+paired in a chunk must map to an adjacent pair (q, q+1).  With logical order
+s=3h+t the pairs are triangles {3g,3g+1,3g+2} which cannot be embedded as
+adjacent pairs of a 24-slot line.  We therefore permute the A/C slot order
+for QK:
+    new slot n (0..47) -> (h,t):
+        j = n//4; q = 2*j + (n%2); L = (n//2)%2
+        g = q//3; t = q%3; h = 2*g + L
+    so new slots (4j, 4j+1) use B (2j, 2j+1) and (4j+2, 4j+3) use
+    (2j, 2j+1) again.  Chunk c (new slots 2c, 2c+1) therefore reads B pair
+    starting at slot 2*(c//2), i.e. CMD = 0x200*(c//2), where c is the
+    chunk's original index k (old CMD = 0x200*k).
+    A/C host buffers are packed/unpacked in this new order.
+
+The program text length, instruction count and all non-B fields are
+unchanged, so device time is unchanged; only host->device B upload shrinks
+(QK 393,216 -> 196,608 B, PV same; total per launch -40% / -44.5%).
+The blob's B-size field at 0x138 is updated to 24*K*N.
+
+Usage:
+  python3 kernels/tae/emit/bmm_tiling.py --list
+  python3 kernels/tae/emit/bmm_tiling.py --shape qk --mode gqa24 --out-dir DIR
+  python3 kernels/tae/emit/bmm_tiling.py --emit-c [--check]
+"""
+import argparse
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, 'kernels', 'tae'))
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+
+import gen_tae  # noqa: E402
+import acu_disasm as A  # noqa: E402
+
+IR_DIR = os.path.join(ROOT, 'kernels', 'tae', 'ir_bmm')
+SHAPES = {
+    'qk': dict(ir='bmm48_m16_k128_n64', M=16, K=128, N=64),
+    'pv': dict(ir='bmm48_m16_k64_n128', M=16, K=64, N=128),
+}
+LOW_LEN = 0x0A0000
+CMD_STRIDE_BYTES = 0x20  # setup CMD immediates are DDR byte offsets / 32
+
+
+def _setup_ops(dec):
+    """Return one entry per setup CMD (one per 10-slot half): idx, F0, CMD, ADDR.
+
+    The bank1 half of a setup group can be separated from its CMD by a long
+    init run, and the disassembler names its START as INIT, so locate the
+    setup ops by their CMD (reg 0x55/0xd5, sub 0, arg 0x22) and scan back a
+    short window for the group's ADDR/F0.
+    """
+    out = []
+    for i, x in enumerate(dec):
+        reg = (x.op >> 20) & 0xff
+        sub = (x.op >> 16) & 0xf
+        arg = x.op & 0xffff
+        if reg not in (0x55, 0xd5) or sub != 0 or arg != 0x22:
+            continue
+        h = dict(idx=i, f0=None, cmd=x.imm, adr=None)
+        for j in range(max(0, i - 12), i):
+            y = dec[j]
+            r = (y.op >> 20) & 0xff
+            s = (y.op >> 16) & 0xf
+            if r in (0x10, 0x90) and s == 0:
+                h['f0'] = y.imm
+            elif r in (0x01, 0x81) and s in (5, 7):
+                h['adr'] = y.imm
+        out.append(h)
+    return out
+
+
+class BmmModel:
+    def __init__(self, kind):
+        self.kind = kind
+        spec = SHAPES[kind]
+        self.name48 = spec['ir']
+        self.ir_path = os.path.join(IR_DIR, self.name48 + '.ir')
+        self.M, self.K, self.N = spec['M'], spec['K'], spec['N']
+        self.A_slot = self.M * self.K
+        self.B_slot = self.K * self.N
+        self.C_slot = self.M * self.N * 4
+        self.total_A = 48 * self.A_slot
+        self.total_B = 48 * self.B_slot
+        self.total_C = 48 * self.C_slot
+        self.ir = gen_tae.parse_ir(self.ir_path)
+        self.dec = A.disassemble(A.parse_ir(self.ir_path).insns, 0)
+        assert len(self.dec) == len(self.ir['acu_text']['ins'])
+        # collect setup ops with chunk size
+        ops = _setup_ops(self.dec)
+        self.setup_ops = []
+        for h in ops:
+            if h['f0'] is None or h['cmd'] is None:
+                continue
+            chunk = (h['f0'] + 1) * 0x80
+            self.setup_ops.append(dict(idx=h['idx'], f0=h['f0'],
+                                       cmd=h['cmd'], chunk=chunk,
+                                       adr=h['adr']))
+        # cluster by chunk size and classify A / B / other
+        self.chunks = {}
+        for op in self.setup_ops:
+            self.chunks.setdefault(op['chunk'], []).append(op)
+        self.kind_of_chunk = {}
+        self.A_chunk = self.B_chunk = None
+        for chunk, lst in sorted(self.chunks.items()):
+            n = len(lst)
+            if n * chunk == self.total_A:
+                self.kind_of_chunk[chunk] = 'A'
+                self.A_chunk = chunk
+            elif n * chunk == self.total_B:
+                self.kind_of_chunk[chunk] = 'B'
+                self.B_chunk = chunk
+            else:
+                self.kind_of_chunk[chunk] = 'other'
+        assert self.A_chunk is not None and self.B_chunk is not None, \
+            'cannot classify setup chunks: %r' % (
+                {k: len(v) for k, v in self.chunks.items()},)
+        # validate CMD sequences (logical order)
+        for chunk, kind in self.kind_of_chunk.items():
+            lst = self.chunks[chunk]
+            step = chunk // CMD_STRIDE_BYTES
+            cmds = sorted(o['cmd'] for o in lst)
+            exp = [i * step for i in range(len(lst))]
+            assert cmds == exp, '%s %s CMD mismatch' % (self.name48, kind)
+        self.B_setup = sorted(self.chunks[self.B_chunk],
+                              key=lambda o: o['cmd'])
+        self.A_setup = sorted(self.chunks[self.A_chunk],
+                              key=lambda o: o['cmd'])
+        self.nB_chunk_slots = self.B_chunk // self.B_slot
+        self.nA_chunk_slots = self.A_chunk // self.A_slot
+        assert self.nB_chunk_slots in (1, 2)
+        assert self.nA_chunk_slots * len(self.A_setup) == 48
+        # FIN chunks (C): CMD imm 0x100*k, C slot = C_chunk / n_fin_slots
+        fin = []
+        for i, (imm0, op) in enumerate(self.ir['acu_text']['ins']):
+            imm = gen_tae.resolve(imm0, self.ir) & 0xffffffff
+            op = op & 0xffffffff
+            reg = (op >> 20) & 0xff
+            sub = (op >> 16) & 0xf
+            arg = op & 0xffff
+            if reg in (0x55, 0xd5) and sub == 4 and arg == 0x4022:
+                fin.append((i, imm))
+        self.fin = fin
+        self.fin_cmd_step = self.total_C // (len(fin) * CMD_STRIDE_BYTES)
+        self.n_fin_slots = 48 // len(fin)
+        assert 48 % len(fin) == 0
+        assert [v for _, v in fin] == [i * self.fin_cmd_step
+                                       for i in range(len(fin))]
+
+    # ---- slot maps ----
+    def bslot(self, h, t):
+        return 3 * (h // 2) + t
+
+    def qk_map(self, n):
+        """new A/C slot n -> (h, t); see module docstring."""
+        j = n // 4
+        q = 2 * j + (n % 2)
+        L = (n // 2) % 2
+        g, t = divmod(q, 3)
+        return 2 * g + L, t
+
+    def identity_map(self, n):
+        return divmod(n, 3)
+
+    def ac_map(self):
+        if self.kind == 'qk':
+            return [self.qk_map(n) for n in range(48)]
+        return [self.identity_map(n) for n in range(48)]
+
+    def bmap(self):
+        # B24 slot q -> (kv head g, term t)
+        return [divmod(q, 3) for q in range(24)]
+
+    def check_perm(self):
+        m = self.ac_map()
+        assert sorted(m) == [(h, t) for h in range(16) for t in range(3)]
+        # verify chunk pair consistency
+        c = 0
+        for o in self.B_setup:
+            k = o['cmd'] // (self.B_chunk // CMD_STRIDE_BYTES)
+            if self.kind == 'qk':
+                # new chunk c -> B pair? new slot 2c/2c+1 -> q == 2*(c//2)
+                q = 2 * (c // 2)
+                assert self.bslot(*m[2 * c]) == q
+                assert self.bslot(*m[2 * c + 1]) == q + 1
+                assert k == c
+            else:
+                assert self.bslot(*m[c]) == 3 * (c // 6) + c % 3
+                assert k == c
+            c += 1
+        assert c == len(self.B_setup)
+
+    # ---- patch / emit ----
+    def build(self, mode='gqa24'):
+        """Return (ir_dict, patches, ops) for mode 'base'/'gqa24'."""
+        if mode not in ('base', 'gqa24'):
+            raise ValueError(mode)
+        ir = self.ir
+        ins = [[gen_tae.resolve(imm, ir) & 0xffffffff, op & 0xffffffff]
+               for imm, op in ir['acu_text']['ins']]
+        blob = bytearray(ir['blob'])
+        if mode == 'base':
+            return ir, ins, blob
+        self.check_perm()
+        for o in self.B_setup:
+            k = o['cmd'] // (self.B_chunk // CMD_STRIDE_BYTES)
+            if self.kind == 'qk':
+                new = (self.B_chunk // CMD_STRIDE_BYTES) * (k // 2)
+            else:
+                b = 3 * (k // 6) + k % 3
+                new = (self.B_chunk // CMD_STRIDE_BYTES) * b
+            ins[o['idx']][0] = new
+        # blob: B total size at 0x138 (buf0).  Validate the old value.
+        assert struct.unpack_from('<I', blob, 0x138)[0] == self.total_B
+        struct.pack_into('<I', blob, 0x138, 24 * self.B_slot)
+        return ir, ins, blob
+
+    def build_image(self, ins, blob):
+        ir = dict(self.ir)
+        ir['acu_text'] = dict(ir['acu_text'])
+        ir['acu_text']['ins'] = [('%08x' % (imm & 0xffffffff), op)
+                                 for imm, op in ins]
+        ir['blob'] = bytes(blob)
+        # gen_tae.build_image fills quantInfo at rodata.addr from ro['q']
+        # ([0,1,1,0] for the bmm IRs); the emitted C file fills the same
+        # pattern at init after zeroing rodata, so both paths agree.
+        return bytes(gen_tae.build_image(ir, bytes(LOW_LEN)))
+
+    def write_dir(self, out, mode='gqa24', buf_sizes=None):
+        ir, ins, blob = self.build(mode)
+        img = self.build_image(ins, blob)
+        sizes = self.buf_sizes(mode)
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, 'image.bin'), 'wb') as f:
+            f.write(img)
+        with open(os.path.join(out, 'blob.bin'), 'wb') as f:
+            f.write(bytes(blob))
+        name = ('tae_bmm48_' if mode == 'base' else 'tae_bmm24_') + \
+            ('m16_k128_n64' if self.kind == 'qk' else 'm16_k64_n128')
+        with open(os.path.join(out, 'meta.txt'), 'w') as f:
+            f.write('name %s\n' % name)
+            f.write('kind %s\n' % self.kind)
+            f.write('mode %s\n' % mode)
+            f.write('M %d\n' % self.M)
+            f.write('K %d\n' % self.K)
+            f.write('N %d\n' % self.N)
+            f.write('image_len %d\n' % len(img))
+            f.write('blob_len %d\n' % len(blob))
+            f.write('ro_off %d\n' % ir['rodata']['addr'])
+            f.write('acu_off %d\n' % ir['acu_text']['addr'])
+            f.write('text_bytes %d\n' % (len(ir['acu_text']['ins']) * 8))
+            bufs = [(idx, sizes.get(idx, sz), usage)
+                    for idx, sz, usage in ir['bufs']]
+            f.write('nbufs %d\n' % len(bufs))
+            for idx, sz, usage in bufs:
+                f.write('buf %d %d %d\n' % (idx, sz, usage))
+            f.write('npatches %d\n' % len(ir['patches']))
+            for kind, off, buf, delta in ir['patches']:
+                f.write('patch %d %d %d %d\n' % (kind, off, buf, delta))
+            rel = gen_tae.relocs_from_ir(ir)
+            f.write('nrelocs %d\n' % len(rel))
+            for off, k in rel:
+                f.write('reloc %d %d\n' % (off, k))
+        return name, len(img), len(blob)
+
+    def buf_sizes(self, mode):
+        return {0: (self.total_B if mode == 'base' else 24 * self.B_slot),
+                1: self.total_A, 2: self.total_C}
+
+
+def model_json():
+    out = {'note': '24-slot GQA bmm model: A/C 48 logical slots, B 24 slots',
+           'cmd_stride_bytes': CMD_STRIDE_BYTES, 'shapes': {}}
+    for kind in ('qk', 'pv'):
+        m = BmmModel(kind)
+        m.check_perm()
+        bpatches = []
+        for o in m.B_setup:
+            k = o['cmd'] // (m.B_chunk // CMD_STRIDE_BYTES)
+            if kind == 'qk':
+                new = (m.B_chunk // CMD_STRIDE_BYTES) * (k // 2)
+                base_slot = 2 * (k // 2)
+            else:
+                b = 3 * (k // 6) + k % 3
+                new = (m.B_chunk // CMD_STRIDE_BYTES) * b
+                base_slot = b
+            bpatches.append(dict(insn_idx=o['idx'], old_cmd=o['cmd'],
+                                 new_cmd=new, base_b_slot=base_slot))
+        out['shapes'][kind] = dict(
+            kernel='tae_bmm24_m16_k128_n64' if kind == 'qk'
+                   else 'tae_bmm24_m16_k64_n128',
+            M=m.M, K=m.K, N=m.N,
+            A_slot_bytes=m.A_slot, B_slot_bytes=m.B_slot,
+            C_slot_bytes=m.C_slot,
+            A_chunk_bytes=m.A_chunk, B_chunk_bytes=m.B_chunk,
+            A_chunk_slots=m.nA_chunk_slots,
+            B_chunk_slots=m.nB_chunk_slots,
+            n_fin=len(m.fin), fin_cmd_step=m.fin_cmd_step,
+            A_buf_bytes=48 * m.A_slot,
+            B_buf_bytes=24 * m.B_slot,
+            C_buf_bytes=48 * m.C_slot,
+            blob_B_size_off=0x138,
+            blob_B_size_old=m.total_B,
+            blob_B_size_new=24 * m.B_slot,
+            B_patches=bpatches,
+            ac_map=[list(x) for x in m.ac_map()],
+            bmap=[list(x) for x in m.bmap()],
+        )
+    return out
+
+
+BMM24_HEADER = '''/* 24-slot GQA prefill bmm kernels (generated by
+ * kernels/tae/emit/bmm_tiling.py --emit-c).
+ *
+ * The ACU program still runs 48 logical batch slots (16 Q heads x 3 hi/lo
+ * terms) for A and C, but B only has 24 slots (8 KV heads x 3 terms):
+ *
+ *   QK^T : A(48,16,128) @ B(24,128,64)  -> C(48,16,64)
+ *   PV   : A(48,16,64)  @ B(24,64,128)  -> C(48,16,128)
+ *
+ * Slot semantics:
+ *   B slot q = 3*g + t  -> KV head g=q/3, term t=q%3
+ *       t=0 Bhi, t=1 Blo, t=2 Bhi   (same as the 48-slot kernels)
+ *   A/C new slot n      -> (Q head h, term t) = ac_map[n]
+ *       t=0 Ahi, t=1 Ahi, t=2 Alo
+ *       PV: identity (new slot n = 3*h+t)
+ *       QK: permuted so that each B setup chunk (two consecutive B slots)
+ *           matches the two computed slots; host packs A by ac_map and
+ *           reads C back through the inverse map.  Combine formula is
+ *           unchanged: C = sa[h]*sb[g]*(65536*o0 + 256*(o1+o2)).
+ *
+ * The generated data file is a separate translation unit: reference
+ * s600__tae_bmm24_shapes from tae_bmm.c so the static archive pulls it in
+ * (a constructor in an unreferenced member is not run).
+ */
+#ifndef S600_TAE_BMM24_INTERNAL_H
+#define S600_TAE_BMM24_INTERNAL_H
+
+#include "s600ops.h"
+
+typedef struct {
+    int B;       /* 24: B slots (8 KV heads x 3 terms); A/C keep 48 slots */
+    int M, K, N; /* kernel dimensions */
+    const s600_kernel_t *kernel;
+    const uint8_t (*ac_map)[2]; /* new A/C slot n -> (Q head h, term t) */
+} s600_tae_bmm24_shape_t;
+
+extern const s600_tae_bmm24_shape_t s600__tae_bmm24_shapes[];
+extern const int s600__tae_bmm24_nshapes;
+
+/* A/C slot maps: new slot n -> {h, t}; B map: slot q -> {g, t}. */
+extern const uint8_t s600__tae_bmm24_qk_map[48][2];
+extern const uint8_t s600__tae_bmm24_pv_map[48][2];
+extern const uint8_t s600__tae_bmm24_bmap[24][2];
+
+/* Idempotent; also called by the generated constructor. */
+void s600__tae_bmm24_init_static(void);
+
+#endif /* S600_TAE_BMM24_INTERNAL_H */
+'''
+
+
+def emit_header():
+    path = os.path.join(ROOT, 'src', 'tae', 'tae_bmm24_internal.h')
+    with open(path, 'w') as f:
+        f.write(BMM24_HEADER)
+    print('wrote %s' % path)
+
+
+def model_json():
+    out = {'note': '24-slot GQA bmm model: A/C 48 logical slots, B 24 slots',
+           'cmd_stride_bytes': CMD_STRIDE_BYTES, 'shapes': {}}
+    for kind in ('qk', 'pv'):
+        m = BmmModel(kind)
+        m.check_perm()
+        bpatches = []
+        for o in m.B_setup:
+            k = o['cmd'] // (m.B_chunk // CMD_STRIDE_BYTES)
+            if kind == 'qk':
+                new = (m.B_chunk // CMD_STRIDE_BYTES) * (k // 2)
+                base_slot = 2 * (k // 2)
+            else:
+                b = 3 * (k // 6) + k % 3
+                new = (m.B_chunk // CMD_STRIDE_BYTES) * b
+                base_slot = b
+            bpatches.append(dict(insn_idx=o['idx'], old_cmd=o['cmd'],
+                                 new_cmd=new, base_b_slot=base_slot))
+        out['shapes'][kind] = dict(
+            kernel='tae_bmm24_m16_k128_n64' if kind == 'qk'
+                   else 'tae_bmm24_m16_k64_n128',
+            M=m.M, K=m.K, N=m.N,
+            A_slot_bytes=m.A_slot, B_slot_bytes=m.B_slot,
+            C_slot_bytes=m.C_slot,
+            A_chunk_bytes=m.A_chunk, B_chunk_bytes=m.B_chunk,
+            A_chunk_slots=m.nA_chunk_slots,
+            B_chunk_slots=m.nB_chunk_slots,
+            n_fin=len(m.fin), fin_cmd_step=m.fin_cmd_step,
+            A_buf_bytes=48 * m.A_slot,
+            B_buf_bytes=24 * m.B_slot,
+            C_buf_bytes=48 * m.C_slot,
+            blob_B_size_off=0x138,
+            blob_B_size_old=m.total_B,
+            blob_B_size_new=24 * m.B_slot,
+            B_patches=bpatches,
+            ac_map=[list(x) for x in m.ac_map()],
+            bmap=[list(x) for x in m.bmap()],
+        )
+    return out
+
+
+BMM24_HEADER = '''/* 24-slot GQA prefill bmm kernels (generated by
+ * kernels/tae/emit/bmm_tiling.py --emit-c).
+ *
+ * The ACU program still runs 48 logical batch slots (16 Q heads x 3 hi/lo
+ * terms) for A and C, but B only has 24 slots (8 KV heads x 3 terms):
+ *
+ *   QK^T : A(48,16,128) @ B(24,128,64)  -> C(48,16,64)
+ *   PV   : A(48,16,64)  @ B(24,64,128)  -> C(48,16,128)
+ *
+ * Slot semantics:
+ *   B slot q = 3*g + t  -> KV head g=q/3, term t=q%3
+ *       t=0 Bhi, t=1 Blo, t=2 Bhi   (same as the 48-slot kernels)
+ *   A/C new slot n      -> (Q head h, term t) = ac_map[n]
+ *       t=0 Ahi, t=1 Ahi, t=2 Alo
+ *       PV: identity (new slot n = 3*h+t)
+ *       QK: permuted so that each B setup chunk (two consecutive B slots)
+ *           matches the two computed slots; host packs A by ac_map and
+ *           reads C back through the inverse map.  Combine formula is
+ *           unchanged: C = sa[h]*sb[g]*(65536*o0 + 256*(o1+o2)).
+ *
+ * The generated data file is a separate translation unit: reference
+ * s600__tae_bmm24_shapes from tae_bmm.c so the static archive pulls it in
+ * (a constructor in an unreferenced member is not run).
+ */
+#ifndef S600_TAE_BMM24_INTERNAL_H
+#define S600_TAE_BMM24_INTERNAL_H
+
+#include "s600ops.h"
+
+typedef struct {
+    int B;       /* 24: B slots (8 KV heads x 3 terms); A/C keep 48 slots */
+    int M, K, N; /* kernel dimensions */
+    const s600_kernel_t *kernel;
+    const uint8_t (*ac_map)[2]; /* new A/C slot n -> (Q head h, term t) */
+} s600_tae_bmm24_shape_t;
+
+extern const s600_tae_bmm24_shape_t s600__tae_bmm24_shapes[];
+extern const int s600__tae_bmm24_nshapes;
+
+/* A/C slot maps: new slot n -> {h, t}; B map: slot q -> {g, t}. */
+extern const uint8_t s600__tae_bmm24_qk_map[48][2];
+extern const uint8_t s600__tae_bmm24_pv_map[48][2];
+extern const uint8_t s600__tae_bmm24_bmap[24][2];
+
+/* Idempotent; also called by the generated constructor. */
+void s600__tae_bmm24_init_static(void);
+
+#endif /* S600_TAE_BMM24_INTERNAL_H */
+'''
+
+
+def emit_header():
+    path = os.path.join(ROOT, 'src', 'tae', 'tae_bmm24_internal.h')
+    with open(path, 'w') as f:
+        f.write(BMM24_HEADER)
+    print('wrote %s' % path)
+
+
+def emit_c(check=False):
+    """Emit src/tae/tae_bmm24_data.c (compact: LZ4 high region + rodata fill)."""
+    out = []
+    w = out.append
+    kernels = []
+    for kind in ('qk', 'pv'):
+        m = BmmModel(kind)
+        ir, ins, blob = m.build('gqa24')
+        img = bytearray(m.build_image(ins, blob))
+        ro = ir['rodata']
+        ro_off = ro['addr']
+        ro_len = ro['channels'] * 16
+        q_fill = img[ro_off:ro_off + ro_len]
+        img[ro_off:ro_off + ro_len] = b'\x00' * ro_len
+        high = bytes(img[LOW_LEN:])
+        high_lz = gen_tae.lz4_compress(high)
+        if check:
+            back = gen_tae.lz4_decompress(high_lz, len(high))
+            assert back == high, 'lz4 roundtrip failed for %s' % kind
+            # emulate C runtime: zeros low, decompress high, fill quantInfo
+            sim = bytearray(LOW_LEN) + bytearray(back)
+            sim[ro_off:ro_off + ro_len] = q_fill
+            sim = bytes(sim)
+            ref = m.build_image(ins, blob)
+            assert sim == ref, 'emit-c image != tested image for %s' % kind
+        name = 'bmm24_m16_k128_n64' if kind == 'qk' else 'bmm24_m16_k64_n128'
+        bufs = [(0, 24 * m.B_slot, 1), (1, m.total_A, 1),
+                (2, m.total_C, 2)]
+        patches = list(ir['patches'])
+        rel = gen_tae.relocs_from_ir(ir)
+        kernels.append(dict(name=name, kind=kind, M=m.M, K=m.K, N=m.N,
+                            blob=bytes(blob), high_lz=high_lz,
+                            image_len=len(img), bufs=bufs,
+                            patches=patches, rel=rel,
+                            ro_off=ir['rodata']['addr'],
+                            channels=ir['rodata']['channels'],
+                            q=ir['rodata']['q'],
+                            ac_map=m.ac_map()))
+    w('/* Generated by kernels/tae/emit/bmm_tiling.py --emit-c.')
+    w(' * 24-slot GQA prefill bmm kernels (8 KV heads x 3 hi/lo terms):')
+    w(' *   A/C still 48 logical slots (16 Q heads), B only 24 slots.')
+    w(' *   bmm24_m16_k128_n64 : QK^T  A(48,16,128) @ B(24,128,64) -> C(48,16,64)')
+    w(' *   bmm24_m16_k64_n128: PV    A(48,16,64)  @ B(24,64,128) -> C(48,16,128)')
+    w(' * QK A/C slot order is permuted: see s600__tae_bmm24_qk_map.')
+    w(' * Do not edit by hand. */')
+    w('#include "tae_bmm24_internal.h"')
+    w('#include "tae_bmm_internal.h"')
+    w('#include "tae_internal.h"')
+    w('#include <stdint.h>')
+    w('#include <string.h>')
+    w('')
+    w('#define S600_TAE_I8_LOW_LEN 0x0a0000u')
+    w('')
+    for k in kernels:
+        b = k['name']
+        w('/* %s: A=48 slots, B=24 slots, %d x %d x %d */'
+          % (b, k['M'], k['K'], k['N']))
+        w('static const uint8_t blob_%s[] = {' % b)
+        for i in range(0, len(k['blob']), 16):
+            w('    ' + ', '.join('0x%02x' % x for x in k['blob'][i:i + 16])
+              + ',')
+        w('};')
+        w('static const uint8_t high_%s[] = {' % b)
+        for i in range(0, len(k['high_lz']), 16):
+            w('    ' + ', '.join('0x%02x' % x
+                                 for x in k['high_lz'][i:i + 16]) + ',')
+        w('};')
+        w('static const s600_buf_desc_t bufs_%s[] = {' % b)
+        for idx, sz, usage in k['bufs']:
+            w('    { .idx = %uu, .size = %dull, .usage = %d },'
+              % (idx, sz, usage))
+        w('};')
+        w('static const s600_patch_t patches_%s[] = {' % b)
+        for kind, off, buf, delta in k['patches']:
+            w('    { .kind = %uu, .off = %uu, .buf = %d, .delta = %dull },'
+              % (kind, off, buf, delta))
+        w('};')
+        w('const s600_reloc_t reloc_%s[] = {' % b)
+        if k['rel']:
+            for off, kind in k['rel']:
+                w('    { 0x%xu, %du },' % (off, kind))
+        else:
+            w('    { 0x0u, 0u }, /* placeholder; nreloc == 0 */')
+        w('};')
+        w('static uint8_t img_%s[%d] __attribute__((aligned(64)));'
+          % (b, k['image_len']))
+        w('static const uint32_t q_%s[4] = { %s };'
+          % (b, ', '.join('0x%08xu' % struct.unpack('<I',
+              struct.pack('<f', x))[0] for x in k['q'])))
+        w('static const s600_kernel_t kern_%s = {' % b)
+        w('    .name = "tae_%s",' % b)
+        w('    .blob = blob_%s, .blob_len = sizeof(blob_%s),' % (b, b))
+        w('    .image = img_%s, .image_len = sizeof(img_%s),' % (b, b))
+        w('    .bufs = bufs_%s, .nbufs = sizeof(bufs_%s) / sizeof(bufs_%s[0]),'
+          % (b, b, b))
+        w('    .patches = patches_%s, .npatches = sizeof(patches_%s) / '
+          'sizeof(patches_%s[0]),' % (b, b, b))
+        w('    .reloc = reloc_%s, .nreloc = %d,' % (b, len(k['rel'])))
+        w('};')
+        w('')
+    w('/* A/C slot maps: new slot n -> (Q head h, term t).')
+    w(' * QK permutes A/C slots (see bmm_tiling.py); PV is identity.')
+    w(' * B slot q -> (KV head g=q/3, term t=q%3) for both shapes. */')
+    w('const uint8_t s600__tae_bmm24_qk_map[48][2] = {')
+    qkmap = kernels[0]['ac_map']
+    for i in range(0, 48, 6):
+        w('    ' + ', '.join('{ %d, %d }' % qkmap[j]
+                             for j in range(i, i + 6)) + ',')
+    w('};')
+    w('const uint8_t s600__tae_bmm24_pv_map[48][2] = {')
+    pvmap = kernels[1]['ac_map']
+    for i in range(0, 48, 6):
+        w('    ' + ', '.join('{ %d, %d }' % pvmap[j]
+                             for j in range(i, i + 6)) + ',')
+    w('};')
+    w('')
+    w('const s600_tae_bmm24_shape_t s600__tae_bmm24_shapes[] = {')
+    for k in kernels:
+        b = k['name']
+        w('    { 24, %d, %d, %d, &kern_%s, s600__tae_bmm24_%s_map },'
+          % (k['M'], k['K'], k['N'], b, k['kind']))
+    w('};')
+    w('const int s600__tae_bmm24_nshapes =')
+    w('    (int)(sizeof(s600__tae_bmm24_shapes) / '
+      'sizeof(s600__tae_bmm24_shapes[0]));')
+    w('')
+    w('void s600__tae_bmm24_init_static(void)')
+    w('{')
+    w('    static int ready;')
+    w('    if (ready)')
+    w('        return;')
+    w('    ready = 1;')
+    for k in kernels:
+        b = k['name']
+        w('    if (s600__tae_lz4_decompress(high_%s, sizeof(high_%s),'
+          % (b, b))
+        w('                                img_%s + S600_TAE_I8_LOW_LEN,' % b)
+        w('                                sizeof(img_%s) - S600_TAE_I8_LOW_LEN) == 0) {'
+          % b)
+        w('        uint8_t *p = img_%s + %du;' % (b, k['ro_off']))
+        w('        size_t i;')
+        w('        for (i = 0; i < %du; ++i)' % k['channels'])
+        w('            memcpy(p + i * 16u, q_%s, 16u);' % b)
+        w('    }')
+    w('}')
+    w('')
+    w('static void __attribute__((constructor)) s600__tae_bmm24_ctor(void)')
+    w('{')
+    w('    s600__tae_bmm24_init_static();')
+    w('}')
+    w('')
+    path = os.path.join(ROOT, 'src', 'tae', 'tae_bmm24_data.c')
+    txt = '\n'.join(out)
+    with open(path, 'w') as f:
+        f.write(txt)
+    emit_header()
+    print('wrote %s (%d bytes)' % (path, len(txt)))
+    for k in kernels:
+        print('  %-24s img=%d high_lz=%d B=%d' %
+              (k['name'], k['image_len'], len(k['high_lz']), 24 * k['K'] * k['N']))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--shape', choices=['qk', 'pv'])
+    ap.add_argument('--mode', choices=['base', 'gqa24'], default='gqa24')
+    ap.add_argument('--out-dir')
+    ap.add_argument('--emit-c', action='store_true')
+    ap.add_argument('--check', action='store_true')
+    ap.add_argument('--list', action='store_true')
+    args = ap.parse_args(argv)
+    if args.list:
+        for kind in ('qk', 'pv'):
+            m = BmmModel(kind)
+            print('%s: A_slot=%d B_slot=%d C_slot=%d A_chunk=%#x(%d slots) '
+                  'B_chunk=%#x(%d slots) fin=%d'
+                  % (kind, m.A_slot, m.B_slot, m.C_slot,
+                     m.A_chunk, m.nA_chunk_slots,
+                     m.B_chunk, m.nB_chunk_slots, len(m.fin)))
+        return 0
+    if args.check:
+        for kind in ('qk', 'pv'):
+            m = BmmModel(kind)
+            m.check_perm()
+            print('%s: model OK' % kind)
+        return 0
+    if args.emit_c:
+        emit_c(check=args.check)
+        return 0
+    if not args.shape or not args.out_dir:
+        ap.error('--shape and --out-dir required (or --emit-c/--check/--list)')
+    m = BmmModel(args.shape)
+    name, ilen, blen = m.write_dir(args.out_dir, args.mode)
+    print('%s mode=%s -> %s (img=%d blob=%d)' % (name, args.mode,
+                                                args.out_dir, ilen, blen))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
