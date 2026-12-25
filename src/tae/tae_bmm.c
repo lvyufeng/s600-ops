@@ -1156,7 +1156,8 @@ static void f16_qk_b_gen(void *vctx, int h)
     }
 }
 
-static void f16_qk_prepare_a(const uint16_t *q, int gqa, float scale)
+static void f16_qk_prepare_a(const uint16_t *q, int gqa, float scale,
+                             int two_chunks)
 {
     for (int h = 0; h < BMM_HEADS; ++h) {
         uint16_t hb[128];
@@ -1186,7 +1187,7 @@ static void f16_qk_prepare_a(const uint16_t *q, int gqa, float scale)
         }
         if (gqa) {
             int g = h / 2, r = h % 2;
-            for (int ci = 0; ci < 2; ++ci) {
+            for (int ci = 0; ci < (two_chunks ? 2 : 1); ++ci) {
                 int base = ci * 24 + g * 3;
                 for (int t = 0; t < 3; ++t) {
                     int8_t *dst =
@@ -1279,12 +1280,14 @@ static int f16_qk_start(s600_ctx *ctx, s600_stream *stream, int L,
     if (bmm_ensure_long() != 0)
         return -2;
     int gqa = n_kv_heads == 8;
-    f16_qk_prepare_a(q_f16, gqa, scale);
-    size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 128;
+    int single = gqa && L <= 64;
+    size_t ns = single ? 24u : (size_t)BMM_SLOTS;
+    f16_qk_prepare_a(q_f16, gqa, scale, L > 64);
+    size_t aq_bytes = ns * 16 * 128;
     memcpy(g_laq_dev, g_laq, aq_bytes);
     hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_laq_dev, aq_bytes,
                            BPU_MEM_CLEAN);
-    size_t bq_bytes = (size_t)BMM_SLOTS * 128 * 64;
+    size_t bq_bytes = ns * 128 * 64;
     struct f16_qk_ctx qc;
     qc.k = k_f16;
     qc.head_stride = k_head_stride;
@@ -1300,7 +1303,7 @@ static int f16_qk_start(s600_ctx *ctx, s600_stream *stream, int L,
     qc.cnt0 = L > 64 ? 64 : L;
     qc.cnt1 = gqa && L > 64 ? (L - 64 > 64 ? 64 : L - 64) : 0;
     if (gqa)
-        s600__tae_parallel_for(&qc, 16, f16_qk_b_gqa);
+        s600__tae_parallel_for(&qc, single ? 8 : 16, f16_qk_b_gqa);
     else
         s600__tae_parallel_for(&qc, 16, f16_qk_b_gen);
     memcpy(g_lbq_dev, g_lbq, bq_bytes);
@@ -1334,12 +1337,14 @@ static int s600_tae_bmm_f16_qk_impl(s600_ctx *ctx, int L,
     if (bmm_ensure_long() != 0)
         return -2;
     int gqa = n_kv_heads == 8;
-    f16_qk_prepare_a(q_f16, gqa, scale);
-    size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 128;
+    int single = gqa && L <= 64;
+    size_t ns = single ? 24u : (size_t)BMM_SLOTS;
+    f16_qk_prepare_a(q_f16, gqa, scale, L > 64);
+    size_t aq_bytes = ns * 16 * 128;
     memcpy(g_laq_dev, g_laq, aq_bytes);
     hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_laq_dev, aq_bytes,
                            BPU_MEM_CLEAN);
-    size_t bq_bytes = (size_t)BMM_SLOTS * 128 * 64;
+    size_t bq_bytes = ns * 128 * 64;
     struct f16_qk_ctx qc;
     qc.k = k_f16;
     qc.head_stride = k_head_stride;
@@ -1356,7 +1361,7 @@ static int s600_tae_bmm_f16_qk_impl(s600_ctx *ctx, int L,
                       ? (L - st - 64 > 64 ? 64 : L - st - 64)
                       : 0;
         if (gqa)
-            s600__tae_parallel_for(&qc, 16, f16_qk_b_gqa);
+            s600__tae_parallel_for(&qc, single ? 8 : 16, f16_qk_b_gqa);
         else
             s600__tae_parallel_for(&qc, 16, f16_qk_b_gen);
         memcpy(g_lbq_dev, g_lbq, bq_bytes);
@@ -1646,13 +1651,15 @@ static int f16_pv_start(s600_ctx *ctx, s600_stream *stream, int L,
     qc.sb = g_long_sb;
     qc.nkv = n_kv_heads;
     void *bufs[3] = { g_lbq_dev, g_laq_dev, g_lcq_dev };
-    size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 64;
-    size_t bq_bytes = (size_t)BMM_SLOTS * 64 * 128;
+    int single = gqa && L <= 64;
+    size_t ns = single ? 24u : (size_t)BMM_SLOTS;
+    size_t aq_bytes = ns * 16 * 64;
+    size_t bq_bytes = ns * 64 * 128;
     qc.st = 0;
     qc.cnt0 = L > 64 ? 64 : L;
     qc.cnt1 = gqa && L > 64 ? (L - 64 > 64 ? 64 : L - 64) : 0;
     if (gqa)
-        s600__tae_parallel_for(&qc, 16, f16_pv_task_gqa);
+        s600__tae_parallel_for(&qc, single ? 8 : 16, f16_pv_task_gqa);
     else
         s600__tae_parallel_for(&qc, 16, f16_pv_task_gen);
     memcpy(g_laq_dev, g_laq, aq_bytes);
@@ -1702,8 +1709,10 @@ static int s600_tae_bmm_f16_pv_impl(s600_ctx *ctx, int L,
     float acc[BMM_HEADS * 128];
     memset(acc, 0, sizeof(acc));
     void *bufs[3] = { g_lbq_dev, g_laq_dev, g_lcq_dev };
-    size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 64;
-    size_t bq_bytes = (size_t)BMM_SLOTS * 64 * 128;
+    int single = gqa && L <= 64;
+    size_t ns = single ? 24u : (size_t)BMM_SLOTS;
+    size_t aq_bytes = ns * 16 * 64;
+    size_t bq_bytes = ns * 64 * 128;
     for (int st = 0; st < L; st += step) {
         qc.st = st;
         qc.cnt0 = L - st > 64 ? 64 : L - st;
@@ -1711,7 +1720,7 @@ static int s600_tae_bmm_f16_pv_impl(s600_ctx *ctx, int L,
                       ? (L - st - 64 > 64 ? 64 : L - st - 64)
                       : 0;
         if (gqa)
-            s600__tae_parallel_for(&qc, 16, f16_pv_task_gqa);
+            s600__tae_parallel_for(&qc, single ? 8 : 16, f16_pv_task_gqa);
         else
             s600__tae_parallel_for(&qc, 16, f16_pv_task_gen);
         memcpy(g_laq_dev, g_laq, aq_bytes);
@@ -2115,6 +2124,38 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const float *a,
     size_t bq_bytes = (size_t)BMM_SLOTS * 128 * 64;
     void *bufs[3] = { g_lbq_dev, g_laq_dev, g_lcq_dev };
     float sa[16 * 16];
+    if (M <= 16) {
+        /* Single Q block: quantize/upload A once and reuse it for every
+         * key chunk (A is independent of the key axis). */
+        struct prefill_qk_a_ctx ac;
+        ac.a = a;
+        ac.M = M;
+        ac.m0 = 0;
+        ac.rmax = M;
+        ac.sa = sa;
+        s600__tae_parallel_for(&ac, 16, prefill_qk_a_task);
+        memcpy(g_laq_dev, g_laq, aq_bytes);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_laq_dev, aq_bytes,
+                               BPU_MEM_CLEAN);
+        for (int n0 = 0; n0 < N; n0 += 64) {
+            int cnt = N - n0 > 64 ? 64 : N - n0;
+            struct prefill_qk_b_ctx bc;
+            bc.b = b;
+            bc.N = N;
+            bc.n0 = n0;
+            bc.cnt = cnt;
+            bc.sb = g_long_sb;
+            s600__tae_parallel_for(&bc, 16, prefill_qk_b_task);
+            memcpy(g_lbq_dev, g_lbq, bq_bytes);
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_lbq_dev,
+                                   bq_bytes, BPU_MEM_CLEAN);
+            if (s600_run_ext_ex(ctx, ks->kernel, bufs, 3, 0ull,
+                                (1ull << 2), NULL) != 0)
+                return -2;
+            prefill_qk_combine(M, N, 0, M, n0, cnt, sa, c);
+        }
+        return 0;
+    }
     for (int n0 = 0; n0 < N; n0 += 64) {
         int cnt = N - n0 > 64 ? 64 : N - n0;
         struct prefill_qk_b_ctx bc;

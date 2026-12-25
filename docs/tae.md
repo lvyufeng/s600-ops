@@ -652,6 +652,37 @@ torchfl 在首次 step 前调用 `s600_reset(main_ctx)` 后，Runtime ntasks
 Runtime 的 task budget（`S600_MAX_TASKS` 仍可用 `-DS600_MAX_TASKS=N`
 编译期覆盖，运行期 `S600_TASK_BUDGET` 仅作后续可选项）。
 
+#### 6.6.2 M=16 融合并行 combine 与线程池调优（decode/prefill 关键）
+
+M=16 batch（197 jobs ≈ 28 层 ×7 + lm_head，4 核）此前实测 107.1ms
+（本轮 4 核复测 113.6ms），而 M=1 rowstack 同 197 jobs 仅 30–40ms。
+`S600_TAE_BATCH_PROF=1` 分解（单层 4 次 batch：QKV3/o/GU2/down1）：
+- M=16 每 job 是 3-term 普通路径（3 launch，无 rowstack），A 要吐 16 行，
+  host 还要对每个 term 做 BPU→host `memcpy` + `lin_apply` + `finalize`
+  （QKV3 combine 759µs、GU2 933µs、o/down 144–158µs，单层 combine≈2ms，
+  ×28≈56ms；这是 M=16 比 M=1 慢 2.7× 的主因）。
+- 线程池默认按 `sysconf` 开 18 个 ARM 线程；M=16 batch 每次调用有多个
+  小并行区（split/combine），18 路线程唤醒开销反而大于并行收益。
+
+优化（`src/tae/tae_mm_f16.c`）：
+1. **融合并行 combine**：对所有非 rowstack job（M=16/普通）只做一遍
+   chunked 遍历，直接把 3 个 term 的 BPU 输出读入局部 buffer，按原顺序
+   `acc=o0*65536; acc+=256*o1; acc+=256*o2; v=acc*(sa*scale)` 后写
+   `c_f16`/`c_f32`；用工作线程池按 `(job,row,chunk)` 并行。算术顺序与
+   旧 `lin_apply`+`finalize_output` 完全一致，`test_tae_mm_batch` 新增
+   M=16 7 个 shape 的 batch-vs-single 断言全部 `maxdiff=0`。
+2. **线程池默认上限 8**：`S600_TAE_THREADS` 仍可覆盖（1..32）。M=16
+   197-job 探针（4 核，含 lm_head M=16）实测：18 线程 68.3ms、8 线程
+   53.3ms（host 并行区唤醒减少 ~15ms）；M=1 rowstack 不受影响（30.1 vs
+   30.4ms）。prefill bmm 若想用满 16/18 线程可显式设 `S600_TAE_THREADS=18`。
+
+优化后 197-job 探针（4 核，28 层按 QKV3/o/GU2/down 四次 batch + lm_head，
+含 M=16 lm_head）：**113.6→53.5ms（4 核/默认 8 线程，~53% 下降）**；
+若 lm_head 用 M=1（见下）再省约 1.9ms（M=16 lm_head 4.86→M=1 2.97ms）。
+torchfl 107.1ms 的对应版本按比例约降到 ~50ms 量级（以 torchfl 实测为准）。
+**lm_head prefill 只需最后一行输出**：torchfl 可直接用 M=1 lm_head，
+省掉 15 行（~1.9ms/步/预填充）。
+
 ## 7. Qwen3 attention 批矩阵乘（bmm）：TAE 矩阵单元
 
 用户明确要求 bmm 必须走矩阵单元（TAE），不能再用 VPU 的 `mul + red.sum`
@@ -1028,6 +1059,12 @@ prefill M=16 且 `kv_len!=16` 返回 -1，Torch-FL 会回退 `s600_vpu_bmm_f32`
   避免大 prompt 重复做 B 量化；M=1 仍走原 decode 长路径（GQA/通用），
   4 个原生 shape 仍走原 exact 快路径；`s600_tae_bmm_plan_*` 仍用于
   exact/decode，async f16 plan 仍用于 decode M=1。
+- **M≤16 的 A 复用**：QK 的 A 与 key 轴无关，M≤16 只有一个 Q 块，
+  因此在 key 块循环外只量化/上传一次 A（`bmm_prefill_qk`），
+  后续每个 key 块只重做 B；M=16,N=256 的 QK 从 ~3.5ms 降到 ~3.0ms，
+  N=2048 从 ~28.6ms 降到 ~24.1ms（默认 8 线程；16/18 线程下 PV 会再快
+  ~10%，可用 `S600_TAE_THREADS=18` 覆盖）。PV 的 P 行 scale 依赖当前
+  key 块，不能做同样的 A 复用。
 - 所有 A/B 读取和 C 写回都是整块 `memcpy`，不做逐元素标量访问，
   flag-0 device 内存安全；`M=16,K=128,N=128` 这类形状走 QK 通用路由
   （`bmm48_m16_k128_n64`），数学上仍是同一 `A@B`。
@@ -1062,6 +1099,25 @@ M=16 prefill shape 返回 -1，旧代码才回退；M=16,N=32 和 PV K=64 可测
 TAE 耗时 QK32 0.71ms / PV64 0.84ms，VPU 分别 10.3ms / 15.6ms
 （TAE 快 14–18×，精度满足 3-term 预期）；其余 prefill shape 现在
 TAE 直接支持、不再需要 VPU fallback。
+
+**prefill attention M=16 速度评估**：
+- 当前 QK（`bmm48_m16_k128_n64`）和 PV（`bmm48_m16_k64_n128`）都是
+  16 行 ×64 key 一次 launch；M=16,N=256 需 4 次 QK launch，PV K=256
+  需 4 次 launch，host 每块还要量化/上传 48-slot B（393KB）和 A
+  （49–98KB），实测 QK≈3.0ms、PV≈3.3ms/layer（8 线程；18 线程时
+  QK≈2.8ms、PV≈2.6ms），28 层≈150–180ms/chunk。
+- **GQA 配对对 prefill 不适用**：M=16 的 16 行已经全部用于 query 行，
+  没有空行放另一 head（decode M=1 才有 row0/row1 的 GQA 配对）。
+- **多核可行**：QK 可按 key 块/N 列拆到 2–4 个 ctx/stream；PV 可按
+  key 块拆到多核后对部分 `O` 做 host 归约，无需新 kernel；但当前
+  `s600_tae_bmm_f32` 只接收单 ctx，需新增 multi-ctx 入口和每核
+  scratch（现有 host 量化池全局串行，多核主要重叠设备与上传），
+  预估大 N/K 可获 2–4×；**新增 kernel** 方面，若用 hbdk 再捕获
+  N=128/256 的 QK、K=128/256 的 PV，可把 launch 次数和 A 量化/上传
+  再降 2–4×，是比 16-chunk 逐块 prefill 更根本的优化。
+- 因此 prefill L=256 的 16 个 16-row chunk 每层仍需 ~150ms（28 层
+  不可行）；建议 chunked prefill 尽量增大 chunk、或先做 multi-ctx
+  多核/新 kernel；`lm_head` 可只算 M=1（见 §6.6.2）。
 
 **Qwen3 bmm 形状覆盖结论**：prefill M=16/多块（含任意 prompt 长度、
 chunked prefill 的 `kv_len>q_len`）走上述 TAE prefill 路径；decode
@@ -1116,6 +1172,39 @@ int s600_tae_bmm_f16_pv_finish(s600_tae_bmm_f16_plan_t *plan,
   （L=19 C 探针约 QK 0.47ms / PV 0.40ms，含调用测量波动）；收益来自
   消除调用方在同步 API 前后额外的 ctx sync，以及未来软件流水时把
   submit 与独立 host/其他 stream 工作交叠。`pv_f32` 仅提供同步版。
+
+**decode bmm 优化与多核/交叠评估**
+- 当前 `s600_tae_bmm_f16_qk/pv` 只使用调用方传入的单个 `ctx`（torchfl
+  传 `RuntimeContext()`，即 core0），设备端是单核单 launch；host 的
+  A/B 量化已用 TAE 线程池并行（B 按 head 16/8 个任务）。
+- **GQA 单块（L≤64）裁剪上传**：`n_kv_heads=8` 且 L≤64 时只使用 ci=0
+  的 24 个 slot（8 组 ×3 term），此前仍复制/clean 全部 48 slot 的 A/B；
+  现在只做 8 个 B 任务并只上传前 24 slot 的 A/B（QK AQ 98→49KB、BQ
+  393→196KB；PV AQ 49→24KB、BQ 393→196KB），L>64 或 nkv=16 保持全 48
+  slot/16 任务。`cmp_f16_cpu_probe` L=19（nkv=8, flag0）实测：PV 0.337→
+  0.311ms、async plan QK 0.405→0.376ms、PV 0.333→0.311ms，QK/PV 合计
+  0.742→0.687ms；L=19/128/129/256 与旧 f32 path 的 exact 断言不变。
+- **为什么不能按 head 拆到 2–4 核**：现有 4 个 bmm kernel 的 batch 维
+  固定为 `B=48 slots`（16 head ×3 hi/lo term），kernel image 里 batch
+  是固定形状；把部分 head 清零仍会执行全部 48 slot，不减少设备时间。
+  要按 head 并行需新捕获 `B=24`（2 核、8 head/核）或 `B=12`（4 核、4
+  head/核）的 4 个 prefill kernel，当前仓库只有 B=48 版本，无法用现有
+  image 模板直接切分。
+- **与 TAE batch 的交叠**：bmm 只用 1 个 ctx（1 核），batch 可配 1–4 核；
+  若 batch 用 3 核、bmm 用 core0，单请求 decode 的依赖链是
+  `QKV→rope→QK→softmax→PV→o→…`，bmm 与同层/下一层 batch 无独立工作
+  可重叠（下一层 batch 依赖 PV→o/residual）。只有多请求批处理/投机
+  decode 或把部分层投影提前才有跨核交叠空间；否则并行只会争用同一条
+  依赖链。async plan 的收益是去掉每层调用方额外的 `AsyncCtxSync` 并
+  允许未来调度器在 submit 与 finish 之间插入独立工作；单请求串行时
+  `submit+finish` 的 wall 与同步调用基本相同。
+- 设备下限评估：L=19 单次 launch 约 0.20–0.25ms，56 次/步即 ~11–14ms
+  （纯设备/enqueue），加 host 量化/上传/combine 后当前 0.687ms×28≈
+  19.2ms（C 探针）；torchfl 端到端 14.4+12.5=26.9ms 中还含 handler 的
+  额外同步/分配/softmax 衔接。**26.9→≤15ms 单靠现有 kernel/单请求
+  无法达到**，需要新 kernel（B=24/B=12 多核、或 QK+softmax+PV 融合）
+  或跨请求交叠；当前可先在 torchfl 侧接入 async plan/去掉多余 sync，
+  预期先降到 ~20–22ms 量级并以其实测为准。
 
 **长 kv_len softmax（复用现有 VPU 桶，已落到 `src/vpu/vpu_reduce.c`）**
 

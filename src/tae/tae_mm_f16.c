@@ -326,7 +326,13 @@ static int tae_pool_threads(void)
         pthread_mutex_unlock(&g_pool_init_mu);
         return n;
     }
+    /* Cap the default host worker pool at 8: the board has 18 ARM CPUs but
+     * small TAE host regions (A split, B quant, combine) wake more threads
+     * than there is work for, and 18-way wakeups are slower than 4-8 for
+     * both decode bmm and M=16 batch.  S600_TAE_THREADS overrides. */
     int n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    if (n > 8)
+        n = 8;
     const char *e = getenv("S600_TAE_THREADS");
     if (e && *e) {
         int v = atoi(e);
@@ -1495,6 +1501,7 @@ struct batch_job_state {
     int use_cat;
     int N2;                 /* 2N for cat, N otherwise */
     const s600_kernel_t *k16, *kcat;
+    int term_ti[3];         /* task index of each normal term */
 };
 
 struct batch_task_state {
@@ -1534,6 +1541,79 @@ static int batch_prof_on(void)
 {
     const char *e = getenv("S600_TAE_BATCH_PROF");
     return e && e[0] && e[0] != '0';
+}
+
+/* Fused, parallel normal-path combine (M=16 / non-rowstack jobs).
+ * Replaces serial BPU->host copies + lin_apply passes + finalize with one
+ * chunked pass per output element, keeping the exact arithmetic order of
+ * the old combine: acc=o0*65536; acc+=256*o1; acc+=256*o2;
+ * out=acc*(sa[m]*w_scale[n]). */
+#define BATCH_COMBINE_CHUNK 512
+
+struct batch_combine_job {
+    int M, N, nterms, chunks;
+    const float *out[3];
+    const float *scale;
+    const float *sa;
+    uint16_t *c16;
+    float *c32;
+    int start, count;
+};
+
+struct batch_combine_ctx {
+    const struct batch_combine_job *jobs;
+    int njobs, total, ntasks;
+};
+
+static void batch_combine_task(void *vctx, int tid)
+{
+    struct batch_combine_ctx *c = (struct batch_combine_ctx *)vctx;
+    for (int item = tid; item < c->total; item += c->ntasks) {
+        int j = 0;
+        while (j < c->njobs && item >= c->jobs[j].start + c->jobs[j].count)
+            ++j;
+        if (j >= c->njobs)
+            break;
+        const struct batch_combine_job *cj = &c->jobs[j];
+        int local = item - cj->start;
+        int m = local / cj->chunks;
+        int ch = local % cj->chunks;
+        int n0 = ch * BATCH_COMBINE_CHUNK;
+        int n1 = n0 + BATCH_COMBINE_CHUNK;
+        if (n1 > cj->N)
+            n1 = cj->N;
+        int len = n1 - n0;
+        if (len <= 0)
+            continue;
+        float o0[BATCH_COMBINE_CHUNK], o1[BATCH_COMBINE_CHUNK],
+            o2[BATCH_COMBINE_CHUNK];
+        const size_t roff = (size_t)m * (size_t)cj->N + (size_t)n0;
+        memcpy(o0, cj->out[0] + roff, (size_t)len * sizeof(float));
+        if (cj->nterms > 1)
+            memcpy(o1, cj->out[1] + roff, (size_t)len * sizeof(float));
+        if (cj->nterms > 2)
+            memcpy(o2, cj->out[2] + roff, (size_t)len * sizeof(float));
+        float sa = cj->sa[m];
+        const float *scale = cj->scale + n0;
+        uint16_t *out16 =
+            cj->c16 ? cj->c16 + (size_t)m * (size_t)cj->N + (size_t)n0
+                    : NULL;
+        float *out32 =
+            cj->c32 ? cj->c32 + (size_t)m * (size_t)cj->N + (size_t)n0
+                    : NULL;
+        for (int n = 0; n < len; ++n) {
+            float acc = o0[n] * 65536.0f;
+            if (cj->nterms > 1)
+                acc = acc + 256.0f * o1[n];
+            if (cj->nterms > 2)
+                acc = acc + 256.0f * o2[n];
+            float v = acc * (sa * scale[n]);
+            if (out16)
+                out16[n] = f2h(v);
+            if (out32)
+                out32[n] = v;
+        }
+    }
 }
 
 /* Run n_jobs independent M=1/M=16 GEMMs across ncores core-bound contexts.
@@ -1838,6 +1918,7 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             tk->core = 0;
             order[ntasks].task = ntasks;
             order[ntasks].cost = (double)jb->K * (double)jb->N + 65536.0;
+            jb->term_ti[t] = ntasks;
             ntasks++;
         }
     }
@@ -1921,71 +2002,73 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
         prof[3] = t - prof_t;
         prof_t = t;
     }
-    /* Copy each task output to host and combine into the final result. */
+    /* Combine: rowstack M=1 jobs (tiny, serial) and normal jobs (M=16 /
+     * non-rowstack) in one fused parallel pass over all normal jobs. */
+    struct batch_combine_job cbj[TAE_BATCH_MAX_JOBS];
+    struct batch_combine_ctx cbc;
+    int ncbj = 0;
+    cbc.jobs = cbj;
+    cbc.njobs = 0;
+    cbc.total = 0;
+    cbc.ntasks = 0;
     for (int i = 0; i < n_jobs; ++i) {
         struct batch_job_state *jb = &jst[i];
+        if (!jb->rs) {
+            struct batch_combine_job *cj = &cbj[ncbj++];
+            cj->M = jb->M;
+            cj->N = jb->N;
+            cj->nterms = jb->nterms;
+            for (int t = 0; t < jb->nterms; ++t)
+                cj->out[t] = (const float *)tasks[jb->term_ti[t]].out;
+            cj->scale = jb->w->scale;
+            cj->sa = jb->sa;
+            cj->c16 = jb->c_f16;
+            cj->c32 = jb->c_f32;
+            cj->chunks = (jb->N + BATCH_COMBINE_CHUNK - 1) /
+                         BATCH_COMBINE_CHUNK;
+            cj->start = cbc.total;
+            cj->count = jb->M * cj->chunks;
+            cbc.total += cj->count;
+            continue;
+        }
         size_t n_out = (size_t)jb->M * (size_t)jb->N;
         float *acc = g_acc_host;
         float *tmp = g_tmp_host;
-        if (jb->rs) {
-            if (jb->use_cat) {
-                int ti = -1;
-                for (int q = 0; q < ntasks; ++q)
-                    if (tasks[q].job == i && tasks[q].kind == 3)
-                        ti = q;
-                if (ti < 0) {
-                    fprintf(stderr, "s600_tae_mm_f16_batch: internal rs map\n");
-                    goto cleanup_streams;
-                }
-                int n2 = jb->N2;
-                memcpy(tmp, tasks[ti].out, (size_t)n2 * sizeof(float));
-                memcpy(tmp + n2, (float *)tasks[ti].out + n2,
-                       (size_t)n2 * sizeof(float));
-                for (int n = 0; n < jb->N; ++n)
-                    acc[n] = 65536.0f * tmp[n] +
-                             256.0f * (tmp[jb->N + n] + tmp[n2 + n]);
-            } else {
-                int thi = -1, tlo = -1;
-                for (int q = 0; q < ntasks; ++q) {
-                    if (tasks[q].job == i && tasks[q].kind == 1)
-                        thi = q;
-                    if (tasks[q].job == i && tasks[q].kind == 2)
-                        tlo = q;
-                }
-                if (thi < 0 || tlo < 0) {
-                    fprintf(stderr, "s600_tae_mm_f16_batch: internal rs map\n");
-                    goto cleanup_streams;
-                }
-                memcpy(tmp, tasks[thi].out, (size_t)jb->N * sizeof(float));
-                memcpy(tmp + jb->N,
-                       (float *)tasks[thi].out + jb->N,
-                       (size_t)jb->N * sizeof(float));
-                memcpy(acc, tasks[tlo].out, (size_t)jb->N * sizeof(float));
-                for (int n = 0; n < jb->N; ++n)
-                    acc[n] = 65536.0f * tmp[n] +
-                             256.0f * (tmp[jb->N + n] + acc[n]);
+        if (jb->use_cat) {
+            int ti = -1;
+            for (int q = 0; q < ntasks; ++q)
+                if (tasks[q].job == i && tasks[q].kind == 3)
+                    ti = q;
+            if (ti < 0) {
+                fprintf(stderr, "s600_tae_mm_f16_batch: internal rs map\n");
+                goto cleanup_streams;
             }
+            int n2 = jb->N2;
+            memcpy(tmp, tasks[ti].out, (size_t)n2 * sizeof(float));
+            memcpy(tmp + n2, (float *)tasks[ti].out + n2,
+                   (size_t)n2 * sizeof(float));
+            for (int n = 0; n < jb->N; ++n)
+                acc[n] = 65536.0f * tmp[n] +
+                         256.0f * (tmp[jb->N + n] + tmp[n2 + n]);
         } else {
-            for (int t = 0; t < jb->nterms; ++t) {
-                int ti = -1;
-                for (int q = 0; q < ntasks; ++q) {
-                    if (tasks[q].job == i && tasks[q].term == t) {
-                        ti = q;
-                        break;
-                    }
-                }
-                if (ti < 0) {
-                    fprintf(stderr, "s600_tae_mm_f16_batch: internal task map\n");
-                    goto cleanup_streams;
-                }
-                if (t == 0) {
-                    memcpy(acc, tasks[ti].out, (size_t)jb->out_bytes);
-                    lin_apply(acc, NULL, n_out, 65536.0f, 0);
-                } else {
-                    memcpy(tmp, tasks[ti].out, (size_t)jb->out_bytes);
-                    lin_apply(acc, tmp, n_out, 256.0f, 1);
-                }
+            int thi = -1, tlo = -1;
+            for (int q = 0; q < ntasks; ++q) {
+                if (tasks[q].job == i && tasks[q].kind == 1)
+                    thi = q;
+                if (tasks[q].job == i && tasks[q].kind == 2)
+                    tlo = q;
             }
+            if (thi < 0 || tlo < 0) {
+                fprintf(stderr, "s600_tae_mm_f16_batch: internal rs map\n");
+                goto cleanup_streams;
+            }
+            memcpy(tmp, tasks[thi].out, (size_t)jb->N * sizeof(float));
+            memcpy(tmp + jb->N, (float *)tasks[thi].out + jb->N,
+                   (size_t)jb->N * sizeof(float));
+            memcpy(acc, tasks[tlo].out, (size_t)jb->N * sizeof(float));
+            for (int n = 0; n < jb->N; ++n)
+                acc[n] = 65536.0f * tmp[n] +
+                         256.0f * (tmp[jb->N + n] + acc[n]);
         }
         size_t res_bytes = n_out * sizeof(float);
         if (jb->c_f16) {
@@ -1997,6 +2080,16 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
             finalize_output(acc, jb->w->scale, jb->sa, jb->M, jb->N, NULL, 0);
             memcpy(jb->c_f32, acc, res_bytes);
         }
+    }
+    if (ncbj > 0) {
+        cbc.njobs = ncbj;
+        int nt = tae_pool_threads();
+        if (nt > cbc.total)
+            nt = cbc.total;
+        if (nt < 1)
+            nt = 1;
+        cbc.ntasks = nt;
+        tae_parallel_for(&cbc, nt, batch_combine_task);
     }
     if (prof_on) {
         double t = batch_now_us();

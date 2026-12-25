@@ -150,7 +150,7 @@ static int check_jobs(s600_ctx **ctxs, int ncores, struct jobbuf *jobs,
     }
     for (int i = 0; i < njobs; ++i) {
         struct jobbuf *j = &jobs[i];
-        float *ref = (float *)malloc((size_t)j->N * 4);
+        float *ref = (float *)malloc((size_t)j->M * (size_t)j->N * 4);
         if (!ref)
             return 1;
         if (s600_tae_mm_f16_f32out(ctxs[0], j->M, j->K, j->N, j->a,
@@ -276,6 +276,31 @@ int main(int argc, char **argv)
         if (rc) {
             printf("FAIL correctness\n");
             return 1;
+        }
+        printf("-- M=16 correctness (fused combine, batch vs single) --\n");
+        {
+            struct jobbuf q16[3], g16[2], o16, d16;
+            job_init(&q16[0], &wq, 16);
+            job_init(&q16[1], &wk, 16);
+            job_init(&q16[2], &wv, 16);
+            job_init(&g16[0], &wg, 16);
+            job_init(&g16[1], &wu, 16);
+            job_init(&o16, &wo, 16);
+            job_init(&d16, &wd, 16);
+            rc |= check_jobs(ctxs, ncores, q16, 3, NULL, "M16-QKV");
+            rc |= check_jobs(ctxs, ncores, g16, 2, NULL, "M16-gate/up");
+            rc |= check_jobs(ctxs, ncores, &o16, 1, NULL, "M16-o");
+            rc |= check_jobs(ctxs, ncores, &d16, 1, NULL, "M16-down");
+            for (int i = 0; i < 3; ++i)
+                job_free(&q16[i]);
+            for (int i = 0; i < 2; ++i)
+                job_free(&g16[i]);
+            job_free(&o16);
+            job_free(&d16);
+            if (rc) {
+                printf("FAIL M=16 correctness\n");
+                return 1;
+            }
         }
         printf("-- batch timings (wall ms) --\n");
         for (int nc = 1; nc <= ncores; ++nc) {
