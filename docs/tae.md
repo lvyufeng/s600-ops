@@ -1699,6 +1699,15 @@ ACU text 不含 image 绝对地址，rodata/text 地址通过 blob 的 `IMG*` pa
 - 注意：per-weight compact kernel 的 image 地址在生命周期内必须唯一/常驻；若 free 后
   重新 malloc 复用同一地址但 rodata 不同，当前 runtime session cache 可能按指针
   命中旧 image（测试中表现为新 kernel 乘了旧 a_scale）；weight handle 常驻即可避免。
+- **quant device 端到端（`s600_own_quant_f16` + w8）**：
+  `tests/test_tae_w8_proj_quant.c`（M=1,K=N=1024）：
+  * fixed：`s600_own_quant_f16(ctx,1,1024,fixed=1,a_scale,x_dev,a8_dev,NULL)` 输出与
+    主机参考 int8 **qmaxdiff<=1**（RN tie）；quant 一次 488µs（冷；稳态 ~180µs）；
+    w8 `run_dev` kernel **0.200ms**；端到端 relL2 **5.431e-3** maxabs2.31e-2；
+  * dyn：`fixed=0` + `a_scale_dev`，quant 200.8µs、scale=0.0118033（ref 一致），
+    w8 `run_dev` 200µs + 标量 a_scale，relL2 **5.431e-3**。
+  * 单投影稳态 ~0.2ms（TAE kernel）+ 量化（共享 A 时可 1 次/层）；
+    attention device-int8 待 quant 扩展 K=64/128/256/512 + 1-term/3-term bmm 内核。
 - 单投影原型/大 N 实测：
   * `tests/test_tae_w8_proj.c`（M=1,K=N=1024，固定 a_scale 烘进 q[1] +
     device A_i8/C）：relL2 **5.431e-3**，maxabs2.31e-2；image 36,864B；
