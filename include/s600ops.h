@@ -53,15 +53,17 @@ extern "C" {
 #ifndef S600_ARENA_ALIGN
 #define S600_ARENA_ALIGN 0x1000u
 #endif
-/* Maximum number of async submissions kept in flight in one ctx.  The BPU
- * driver accepted >=128 queued TRIG_TASKs in board tests; 256 leaves headroom
- * while bounding the queue and guaranteeing evictable idle bindings under the
- * S600_MAX_TASKS budget.  Override with -D... if needed. */
+/* Maximum number of async submissions kept in flight in one ctx.  Board
+ * measurement on S600 (libbpu 2.2.15) shows the per-core TRIG_TASK hardware
+ * queue holds 64 tasks: submitting the 65th with hb_bpu_core_process() returns
+ * BPU_INVAL (-2).  Keep a safety margin (56) and let the runtime backpressure
+ * by draining the oldest job.  S600_MAX_INFLIGHT may be lowered with -D...;
+ * runtime.c clamps the effective limit at 56 even if it is overridden higher. */
 #ifndef S600_MAX_CORES
 #define S600_MAX_CORES 4
 #endif
 #ifndef S600_MAX_INFLIGHT
-#define S600_MAX_INFLIGHT 256
+#define S600_MAX_INFLIGHT 56
 #endif
 /* Number of copy-path ring slots per kernel for s600_run_async().  Each slot
  * is an independent cached COPY session (device buffers + task), so up to

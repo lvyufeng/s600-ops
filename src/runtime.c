@@ -84,6 +84,15 @@
 #if S600_MAX_INFLIGHT < 1
 #error "S600_MAX_INFLIGHT must be >= 1"
 #endif
+
+/* Hardware/queue limit observed on S600 with libbpu 2.2.15: the per-core
+ * TRIG_TASK queue accepts 64 tasks; the 65th hb_bpu_core_process() returns
+ * BPU_INVAL (-2).  Keep a margin below 64 and never let a compile-time
+ * override push the effective in-flight limit above the safe value. */
+#define S600_HW_QUEUE_DEPTH 64u
+#define S600_SAFE_INFLIGHT 56u
+#define S600_INFLIGHT_LIMIT     ((uint32_t)(S600_MAX_INFLIGHT) < S600_SAFE_INFLIGHT ? \
+     (uint32_t)(S600_MAX_INFLIGHT) : S600_SAFE_INFLIGHT)
 #if S600_COPY_RING_SLOTS < 1
 #error "S600_COPY_RING_SLOTS must be >= 1"
 #endif
@@ -1845,8 +1854,8 @@ static void clean_ext_all(s600_session *s, s600_binding *b)
     for (size_t j = 0; j < s->nbuf; ++j) {
         if (!s->present[j] || !s->alloc_sz[j])
             continue;
-        if (s->usage[j] == S600_USAGE_OUT && !binding_buf_cacheable(b, j))
-            continue; /* write-only non-cacheable output */
+        if (!binding_buf_cacheable(b, j))
+            continue; /* non-cacheable: CPU writes are visible to the device */
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
                                s->alloc_sz[j], BPU_MEM_CLEAN);
     }
@@ -1861,8 +1870,8 @@ static void clean_ext_mask(s600_session *s, s600_binding *b, uint64_t mask)
             continue;
         if (!((mask >> j) & 1ull))
             continue;
-        if (s->usage[j] == S600_USAGE_OUT && !binding_buf_cacheable(b, j))
-            continue; /* write-only non-cacheable output: CLEAN is a no-op */
+        if (!binding_buf_cacheable(b, j))
+            continue; /* non-cacheable: no CLEAN needed */
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
                                s->alloc_sz[j], BPU_MEM_CLEAN);
     }
@@ -2079,11 +2088,33 @@ static int async_check_owner(s600_ctx *ctx, const char *who)
 static int ctx_enqueue_job(s600_ctx *ctx, s600_stream *st, s600_job *job,
                            s600_session *s, s600_binding *b)
 {
-    hb_bpu_err_t rc = hb_bpu_core_process(ctx->core, b->task);
-    if (rc != BPU_OK) {
-        fprintf(stderr, "s600: hb_bpu_core_process (async) failed rc=%d\n",
-                (int)rc);
-        return -1;
+    /* Backpressure: the per-core hardware TRIG_TASK queue is finite (64 on
+     * S600).  The callers cap ctx->ninflight at S600_INFLIGHT_LIMIT (<=56),
+     * but if hb_bpu_core_process() still reports a failure (e.g. BPU_INVAL
+     * -2 when the queue is full, or a transient error), drain the oldest
+     * in-flight job and retry rather than returning an unenqueued task. */
+    unsigned drained = 0;
+    hb_bpu_err_t rc;
+    for (;;) {
+        rc = hb_bpu_core_process(ctx->core, b->task);
+        if (rc == BPU_OK)
+            break;
+        if (!ctx->jobs_head) {
+            fprintf(stderr, "s600: hb_bpu_core_process (async) failed rc=%d "
+                            "(no in-flight job to drain)\n", (int)rc);
+            return -1;
+        }
+        if (drained >= S600_HW_QUEUE_DEPTH * 2u) {
+            fprintf(stderr, "s600: hb_bpu_core_process (async) still failed "
+                            "rc=%d after draining %u jobs\n", (int)rc, drained);
+            return -1;
+        }
+        if (ctx_drain_one(ctx) != 1) {
+            fprintf(stderr, "s600: hb_bpu_core_process (async) failed rc=%d; "
+                            "draining oldest job failed\n", (int)rc);
+            return -1;
+        }
+        drained++;
     }
     b->inflight = 1;
     job->magic = S600_JOB_MAGIC;
@@ -2629,7 +2660,7 @@ int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
         return -1;
     if (ensure_core(ctx, who) != 0)
         return -1;
-    while (ctx->ninflight >= (uint32_t)S600_MAX_INFLIGHT) {
+    while (ctx->ninflight >= S600_INFLIGHT_LIMIT) {
         if (ctx_drain_one(ctx) != 1) {
             fprintf(stderr, "%s: queue full and no in-flight job to drain\n",
                     who);
@@ -2693,7 +2724,7 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
         return -1;
     if (ensure_core(ctx, who) != 0)
         return -1;
-    while (ctx->ninflight >= (uint32_t)S600_MAX_INFLIGHT) {
+    while (ctx->ninflight >= S600_INFLIGHT_LIMIT) {
         if (ctx_drain_one(ctx) != 1) {
             fprintf(stderr, "%s: queue full and no in-flight job to drain\n",
                     who);

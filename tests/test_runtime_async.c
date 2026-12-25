@@ -674,6 +674,136 @@ static void test_async_task_budget(s600_ctx *ctx)
     s600_reset(ctx);
 }
 
+static void test_queue_backpressure(void)
+{
+    printf("\n== queue backpressure: prewarmed >64 async ext + multistream + "
+           "copy ring (S600_MAX_INFLIGHT=%d) ==\n", S600_MAX_INFLIGHT);
+    enum { N = 112 };
+    const size_t set_bytes = 3 * 4096;
+    s600_ctx *qctx = s600_open();
+    s600_stream *qst = qctx ? s600_stream_create(qctx) : NULL;
+    unsigned char *arena = bpu_alloc0((size_t)N * set_bytes);
+    CHECK(qctx && qst && arena, "queue test setup failed");
+    if (!qctx || !qst || !arena) {
+        if (qst) s600_stream_destroy(qst);
+        if (qctx) s600_close(qctx);
+        bpu_free(arena);
+        return;
+    }
+    memset(arena, 0, (size_t)N * set_bytes);
+    for (int i = 0; i < N; ++i) {
+        unsigned char *base = arena + (size_t)i * set_bytes;
+        float *a = (float *)base;
+        float *b = (float *)(base + 4096);
+        float *o = (float *)(base + 8192);
+        for (int t = 0; t < 1024; ++t) {
+            a[t] = 2.0f + (float)(i % 5);
+            b[t] = 3.0f;
+            o[t] = 0.0f;
+        }
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)a, 4096, BPU_MEM_CLEAN);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)b, 4096, BPU_MEM_CLEAN);
+    }
+    /* Warm up all N pointer sets synchronously so their bindings/tasks are
+     * already cached.  Only then can enqueueing outrun the 64-deep hardware
+     * queue and exercise the runtime's in-flight backpressure. */
+    for (int i = 0; i < N; ++i) {
+        unsigned char *base = arena + (size_t)i * set_bytes;
+        void *bufs[3] = { base, base + 4096, base + 8192 };
+        CHECK(s600_run_ext_ex(qctx, &s600_kernel_vpu_mul, bufs, 3, 0, 0,
+                              NULL) == 0, "queue warmup %d failed", i);
+    }
+    double t0 = now_ms();
+    int enq_bad = 0;
+    for (int i = 0; i < N; ++i) {
+        unsigned char *base = arena + (size_t)i * set_bytes;
+        void *bufs[3] = { base, base + 4096, base + 8192 };
+        if (s600_run_ext_async(qst, &s600_kernel_vpu_mul, bufs, 3, 0, 0) != 0)
+            enq_bad++;
+    }
+    CHECK(enq_bad == 0, "%d/%d async enqueues failed", enq_bad, N);
+    CHECK(s600_stream_sync(qst) == 0, "queue stress stream sync");
+    double t1 = now_ms();
+    int bad = 0;
+    for (int i = 0; i < N; ++i) {
+        unsigned char *base = arena + (size_t)i * set_bytes;
+        float exp = (2.0f + (float)(i % 5)) * 3.0f;
+        if (!closef(((float *)(base + 8192))[0], exp))
+            bad++;
+    }
+    CHECK(bad == 0, "queue stress outputs bad=%d/%d", bad, N);
+    printf("  single stream ext: %d tasks enqueued (cap=%d), wall %.2f ms, "
+           "bad=%d\n", N, S600_MAX_INFLIGHT > 56 ? 56 : S600_MAX_INFLIGHT,
+           t1 - t0, bad);
+
+    /* Two streams on the same ctx: enqueues alternate between them; both
+     * must complete and all outputs must be correct. */
+    s600_stream *qst2 = s600_stream_create(qctx);
+    CHECK(qst2 != NULL, "second stream create");
+    if (qst2) {
+        for (int i = 0; i < N; ++i) {
+            unsigned char *base = arena + (size_t)i * set_bytes;
+            void *bufs[3] = { base, base + 4096, base + 8192 };
+            s600_stream *st = (i & 1) ? qst2 : qst;
+            if (s600_run_ext_async(st, &s600_kernel_vpu_mul, bufs, 3, 0, 0) != 0)
+                enq_bad++;
+        }
+        CHECK(enq_bad == 0, "multistream async enqueues failed=%d", enq_bad);
+        CHECK(s600_stream_sync(qst) == 0, "multistream sync st");
+        CHECK(s600_stream_sync(qst2) == 0, "multistream sync st2");
+        bad = 0;
+        for (int i = 0; i < N; ++i) {
+            unsigned char *base = arena + (size_t)i * set_bytes;
+            float exp = (2.0f + (float)(i % 5)) * 3.0f;
+            if (!closef(((float *)(base + 8192))[0], exp))
+                bad++;
+        }
+        CHECK(bad == 0, "multistream outputs bad=%d/%d", bad, N);
+        printf("  two streams shared ctx: %d tasks, bad=%d\n", N, bad);
+        CHECK(s600_stream_destroy(qst2) == 0, "destroy second stream");
+    }
+
+    /* Copy-path async stress: 80 submissions through the 4-slot ring. */
+    enum { NCOPY = 80 };
+    float *in0 = malloc((size_t)NCOPY * 1024 * sizeof(float));
+    float *in1 = malloc((size_t)NCOPY * 1024 * sizeof(float));
+    float *out = malloc((size_t)NCOPY * 1024 * sizeof(float));
+    CHECK(in0 && in1 && out, "copy stress host alloc");
+    if (in0 && in1 && out) {
+        for (int i = 0; i < NCOPY; ++i) {
+            for (int t = 0; t < 1024; ++t) {
+                in0[(size_t)i * 1024 + t] = 2.0f + (float)(i % 4);
+                in1[(size_t)i * 1024 + t] = 4.0f;
+                out[(size_t)i * 1024 + t] = 0.0f;
+            }
+        }
+        int copy_bad = 0;
+        for (int i = 0; i < NCOPY; ++i) {
+            void *ins[2] = { in0 + (size_t)i * 1024, in1 + (size_t)i * 1024 };
+            if (s600_run_async(qst, &s600_kernel_vpu_mul, ins, 2,
+                               out + (size_t)i * 1024, 4096) != 0)
+                copy_bad++;
+        }
+        CHECK(copy_bad == 0, "copy async enqueues failed=%d", copy_bad);
+        CHECK(s600_stream_sync(qst) == 0, "copy async sync");
+        bad = 0;
+        for (int i = 0; i < NCOPY; ++i) {
+            float exp = (2.0f + (float)(i % 4)) * 4.0f;
+            if (!closef(out[(size_t)i * 1024], exp))
+                bad++;
+        }
+        CHECK(bad == 0, "copy async outputs bad=%d/%d", bad, NCOPY);
+        printf("  copy ring async: %d tasks, bad=%d\n", NCOPY, bad);
+    }
+    free(in0);
+    free(in1);
+    free(out);
+
+    CHECK(s600_stream_destroy(qst) == 0, "destroy queue stream");
+    s600_close(qctx);
+    bpu_free(arena);
+}
+
 #define BENCH_LAYERS 28
 #define BENCH_REPS 3
 #define BENCH_PREP_US 50
@@ -997,6 +1127,7 @@ int main(int argc, char **argv)
     test_multistream(ctx);
     test_errors(ctx, st);
     test_async_task_budget(ctx);
+    test_queue_backpressure();
     test_destroy_reset_close();
     bench_qwen3_like();
 

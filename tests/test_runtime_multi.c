@@ -262,6 +262,107 @@ static void test_parallel(s600_ctx **ctxs, int nc)
     free(img);
 }
 
+#define QS_N 112
+#define QS_BYTES (3u * 4096u)
+typedef struct {
+    int core;
+    uint8_t *arena;
+    s600_stream *st;
+    int fail;
+} qs_arg_t;
+
+static qs_arg_t g_qs[S600_MAX_CORES];
+static uint8_t *g_qs_arena[S600_MAX_CORES];
+
+static void *qs_worker(void *arg)
+{
+    qs_arg_t *a = arg;
+    int bad = 0;
+    double t0 = now_ms();
+    for (int i = 0; i < QS_N; ++i) {
+        uint8_t *base = a->arena + (size_t)i * QS_BYTES;
+        void *bufs[3] = { base, base + 4096, base + 8192 };
+        if (s600_run_ext_async(a->st, &s600_kernel_vpu_mul, bufs, 3, 0, 0) != 0)
+            bad++;
+    }
+    if (s600_stream_sync(a->st) != 0)
+        bad++;
+    double ms = now_ms() - t0;
+    for (int i = 0; i < QS_N; ++i) {
+        uint8_t *base = a->arena + (size_t)i * QS_BYTES;
+        float exp = (2.0f + (float)(i % 5)) * 3.0f;
+        float got = ((float *)(base + 8192))[0];
+        if (!(got > exp - 1e-4f && got < exp + 1e-4f))
+            bad++;
+    }
+    printf("  core%d: %d async tasks, enqueue+sync %.2f ms, bad=%d\n",
+           a->core, QS_N, ms, bad);
+    a->fail = bad;
+    return NULL;
+}
+
+static void test_queue_stress(s600_ctx **ctxs, int nc)
+{
+    printf("== queue stress: %d prewarmed async tasks per core (%d cores) ==\n",
+           QS_N, nc);
+    for (int i = 0; i < nc; ++i) {
+        g_qs_arena[i] = (uint8_t *)(uintptr_t)hb_bpu_mem_alloc(
+            (uint64_t)QS_N * QS_BYTES, 0);
+        CHECK(g_qs_arena[i] != NULL, "core %d queue arena alloc", i);
+        if (!g_qs_arena[i])
+            continue;
+        memset(g_qs_arena[i], 0, (size_t)QS_N * QS_BYTES);
+        for (int s = 0; s < QS_N; ++s) {
+            uint8_t *base = g_qs_arena[i] + (size_t)s * QS_BYTES;
+            float *a = (float *)base;
+            float *b = (float *)(base + 4096);
+            for (int t = 0; t < 1024; ++t) {
+                a[t] = 2.0f + (float)(s % 5);
+                b[t] = 3.0f;
+            }
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)a, 4096,
+                                   BPU_MEM_CLEAN);
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)b, 4096,
+                                   BPU_MEM_CLEAN);
+        }
+        g_qs[i].core = i;
+        g_qs[i].arena = g_qs_arena[i];
+        g_qs[i].st = s600_stream_create(ctxs[i]);
+        g_qs[i].fail = 0;
+        CHECK(g_qs[i].st != NULL, "core %d queue stream", i);
+        for (int s = 0; s < QS_N && g_qs[i].st; ++s) {
+            uint8_t *base = g_qs_arena[i] + (size_t)s * QS_BYTES;
+            void *bufs[3] = { base, base + 4096, base + 8192 };
+            int rc = s600_run_ext_ex(ctxs[i], &s600_kernel_vpu_mul, bufs, 3,
+                                     0, 0, NULL);
+            CHECK(rc == 0, "core %d queue warmup %d failed", i, s);
+        }
+    }
+    pthread_t th[S600_MAX_CORES];
+    int created[S600_MAX_CORES] = { 0 };
+    for (int i = 0; i < nc; ++i) {
+        if (!g_qs[i].st)
+            continue;
+        if (pthread_create(&th[i], NULL, qs_worker, &g_qs[i]) == 0)
+            created[i] = 1;
+        else
+            g_qs[i].fail = 1;
+    }
+    for (int i = 0; i < nc; ++i) {
+        if (created[i])
+            pthread_join(th[i], NULL);
+        if (g_qs[i].st) {
+            CHECK(g_qs[i].fail == 0, "core %d queue stress fail=%d", i,
+                  g_qs[i].fail);
+            s600_stream_destroy(g_qs[i].st);
+        }
+        if (g_qs_arena[i]) {
+            hb_bpu_mem_free((bpu_addr_t)(uintptr_t)g_qs_arena[i]);
+            g_qs_arena[i] = NULL;
+        }
+    }
+}
+
 int main(void)
 {
     s600_ctx *ctxs[S600_MAX_CORES] = { 0 };
@@ -295,6 +396,7 @@ int main(void)
     test_open_and_correctness(ctxs, nc);
     if (nc >= 2)
         test_parallel(ctxs, nc);
+    test_queue_stress(ctxs, nc);
 
     for (int i = 0; i < nc; ++i)
         s600_close(ctxs[i]);
