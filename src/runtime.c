@@ -4,12 +4,16 @@
  * The sequence mirrors tools/mk_run.cpp of the research repo:
  *   alloc buffers -> load inputs -> alloc image + memcpy -> patch blob copy
  *   -> cache CLEAN -> task_alloc(TASK_TYPE_SYNC) -> task_pt_config
- *   -> core_open(mask 0xffffffff, CHOOSE_BY_CAP) -> core_process
+ *   -> core_open(1 << core_index, CHOOSE_BY_CAP) -> core_process
+ *      (one ctx per core; s600_open() binds core0, s600_open_on_core(i)/
+ *       s600_open_multi() bind each core with its own SMMU/IOVA domain)
  *   -> cache INVALIDATE output -> copy to caller.
  *
  * Resource reuse (ctx cache):
  *   - the BPU core handle is opened lazily once per ctx and kept until
  *     s600_close() (core_open is the expensive part: seconds on the board);
+ *     each ctx is bound to one core index, so its session patches use that
+ *     core's device/host IOVA (each BPU core has its own SMMU);
  *   - a bounded LRU cache (S600_MAX_SESSIONS slots, default 256) of prepared
  *     sessions keyed by (mode, kernel identity) is kept in ctx.  Alternating
  *     kernels (Qwen3 projections, torchfl ops) hit cached sessions instead of
@@ -52,6 +56,7 @@
 #include <hb_bpu.h>
 #include <hb_bpu_mem.h>
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +69,9 @@
 
 #define S600_CTX_MAGIC 0x53363030u /* "S600" */
 
+#if S600_MAX_CORES < 1
+#error "S600_MAX_CORES must be >= 1"
+#endif
 #if S600_MAX_SESSIONS < 1
 #error "S600_MAX_SESSIONS must be >= 1"
 #endif
@@ -101,8 +109,17 @@ typedef struct {
     uint32_t slot_idx;  /* arena slot index when !legacy */
 } image_place_t;
 
+struct s600_session;
+typedef struct s600_blob_chunk {
+    struct s600_blob_chunk *next;
+    uint8_t *base;     /* BPU allocation base (host mapping) */
+    size_t cap;        /* total bytes in base */
+    size_t used;       /* bump offset for next slice */
+} s600_blob_chunk;
+
 typedef struct {
     void **ext_ptrs;    /* EXT: snapshot of caller pointers by idx; COPY: NULL */
+    struct s600_session *owner; /* session owning this binding's pooled blob */
     uint8_t *blob_copy;
     hb_bpu_task_t task;
     int task_ok;
@@ -111,6 +128,7 @@ typedef struct {
     uint64_t last_used; /* LRU stamp within session/ctx */
     uint32_t blob_cap;  /* allocated bytes in blob_copy */
     uint32_t ext_cap;   /* allocated entries in ext_ptrs */
+    int blob_pooled;    /* 1: blob_copy is a slice of owner's BPU pool */
 } s600_binding;
 
 typedef struct s600_session {
@@ -131,6 +149,7 @@ typedef struct s600_session {
     uint32_t image_off;   /* byte offset of this kernel's image in shared arena */
     int image_legacy;     /* 1: legacy base-0 single-image path */
     uint32_t slot_idx;    /* arena slot index when !image_legacy */
+    uint32_t core_index;  /* BPU core this session's bindings are patched for */
     uint64_t last_used;   /* LRU stamp within ctx */
 
     size_t nbuf;
@@ -145,6 +164,16 @@ typedef struct s600_session {
 
     size_t nbindings;
     s600_binding bindings[S600_MAX_BINDINGS];
+
+    /* Binding blobs are pooled in a few larger BPU allocations instead of
+     * one hb_bpu_mem_alloc() per binding.  The S600 process has a hard limit
+     * of 2048 BPU memory/IOMMU mappings; per-binding blobs would cap total
+     * bindings across all cores at <2048, defeating independent per-core
+     * task budgets.  Slices are fixed-stride and recycled via blob_free. */
+    uint32_t blob_stride;
+    s600_blob_chunk *blob_chunks;
+    s600_blob_chunk *blob_cur;
+    void *blob_free;    /* singly-linked list of free slices */
 } s600_session;
 
 #define S600_STREAM_MAGIC 0x53365054u /* "S6PT" */
@@ -177,6 +206,7 @@ typedef struct s600_job {
 
 struct s600_ctx {
     uint32_t magic;
+    uint32_t core_index; /* logical BPU core 0..S600_MAX_CORES-1 */
     hb_bpu_core_t core;
     int core_ok;
     s600_session *sessions[S600_MAX_SESSIONS];
@@ -222,8 +252,8 @@ typedef struct {
 typedef struct {
     int state; /* 0 = uninitialised, 1 = ready, -1 = failed */
     void *base;
-    uint64_t dev;
-    uint64_t host;
+    uint64_t dev[S600_MAX_CORES];
+    uint64_t host[S600_MAX_CORES];
     size_t size;
     /* Legacy (reloc == NULL) image at base offset 0. */
     int legacy_active;
@@ -239,11 +269,21 @@ typedef struct {
 } s600_shared_image_t;
 
 static s600_shared_image_t g_shared_image;
+/* Serialises image arena metadata/publication across contexts and threads.
+ * Normal arena hits are revalidated under this lock; slot table reallocation
+ * and legacy base-0 writes also happen under it. */
+static pthread_mutex_t g_image_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* Number of async tasks in flight across all ctxs in this process.  The BPU
- * core and shared image is process-wide; only one ctx may have in-flight
- * tasks at a time. */
+/* Number of async tasks in flight across all ctxs in this process.  Multiple
+ * core-bound contexts may have tasks in flight in parallel; image writes that
+ * would overwrite shared data (legacy base-0, stale slot refresh) still check
+ * this counter and refuse/cross-drain conservatively. */
 static uint64_t g_inflight_total;
+
+static uint64_t inflight_total_load(void)
+{
+    return __atomic_load_n(&g_inflight_total, __ATOMIC_RELAXED);
+}
 
 static int ctx_drain_one(s600_ctx *ctx);
 static int ctx_drain_all(s600_ctx *ctx);
@@ -377,8 +417,20 @@ static int shared_image_acquire(const s600_kernel_t *k, const char *who)
                 (unsigned)S600_SHARED_IMAGE_SIZE, got);
     }
     g_shared_image.base = (void *)(uintptr_t)a;
-    g_shared_image.dev = hb_bpu_mem_device_iova(a, 0);
-    g_shared_image.host = hb_bpu_mem_host_iova(a, 0);
+    {
+        uint32_t ncores = hb_bpu_core_num();
+        if (ncores > S600_MAX_CORES)
+            ncores = S600_MAX_CORES;
+        for (uint32_t i = 0; i < S600_MAX_CORES; ++i) {
+            if (i < ncores) {
+                g_shared_image.dev[i] = hb_bpu_mem_device_iova(a, i);
+                g_shared_image.host[i] = hb_bpu_mem_host_iova(a, i);
+            } else {
+                g_shared_image.dev[i] = 0;
+                g_shared_image.host[i] = 0;
+            }
+        }
+    }
     g_shared_image.size = got;
     size_t start = arena_align_up(S600_ARENA_START, S600_ARENA_ALIGN);
     if (start > got)
@@ -390,8 +442,6 @@ static int shared_image_acquire(const s600_kernel_t *k, const char *who)
     g_shared_image.legacy_active = 0;
     g_shared_image.active_src = NULL;
     g_shared_image.active_len = 0;
-    g_shared_image.legacy_active = 0;
-    g_shared_image.legacy_bytes = 0;
     g_shared_image.legacy_bytes = 0;
     g_shared_image.legacy_inflight = 0;
     g_shared_image.state = 1;
@@ -399,10 +449,13 @@ static int shared_image_acquire(const s600_kernel_t *k, const char *who)
 }
 
 /* Drain the ctx queue before an image write that could affect in-flight
- * tasks.  Other ctxs with in-flight tasks are not supported. */
+ * tasks.  Other contexts with in-flight tasks are not supported while
+ * overwriting shared image bytes; fresh arena slot allocation does not take
+ * this path, so independent core-bound contexts can otherwise run in
+ * parallel. */
 static int arena_drain_for_write(s600_ctx *ctx, const char *who)
 {
-    if (g_inflight_total != ctx->ninflight) {
+    if (inflight_total_load() != ctx->ninflight) {
         fprintf(stderr, "%s: another context has async tasks in flight; "
                         "call s600_ctx_sync() on it first\n", who);
         return -1;
@@ -450,7 +503,7 @@ static int legacy_image_activate(s600_ctx *ctx, const s600_kernel_t *k,
 }
 
 /* Copy/relocate k's image into arena slot `idx` (same offset; refresh or
- * initial fill).  Does not change slot identity/offset. */
+ * initial fill).  Caller holds g_image_lock. */
 static int arena_write_slot(s600_ctx *ctx, size_t idx, const s600_kernel_t *k,
                             uint64_t hash, const char *who)
 {
@@ -471,7 +524,7 @@ static int arena_write_slot(s600_ctx *ctx, size_t idx, const s600_kernel_t *k,
      * overlaps [0, legacy_bytes); if a legacy task is still in flight we must
      * drain before touching it. */
     if (g_shared_image.legacy_inflight > 0 ||
-        (sl->inflight > 0 && g_inflight_total > 0)) {
+        (sl->inflight > 0 && inflight_total_load() > 0)) {
         if (arena_drain_for_write(ctx, who) != 0)
             return -1;
     }
@@ -491,26 +544,18 @@ static int arena_write_slot(s600_ctx *ctx, size_t idx, const s600_kernel_t *k,
     return 0;
 }
 
-static int arena_find_slot(const s600_kernel_t *k)
-{
-    int found = -1;
-    for (size_t i = 0; i < g_shared_image.nslots; ++i) {
-        const s600_arena_slot_t *sl = &g_shared_image.slots[i];
-        if (sl->image == k->image && sl->image_len == k->image_len &&
-            sl->blob == k->blob && sl->blob_len == k->blob_len &&
-            sl->reloc == k->reloc && sl->nreloc == k->nreloc)
-            found = (int)i;
-    }
-    return found;
-}
-
 /* Ensure k's image is valid somewhere in the shared arena (or legacy base 0
  * for reloc==NULL / arena-full fallback).  On a session miss this is the only
  * place where the image hash is computed and compared against an existing
- * slot.  *out_legacy is 1 when base offset 0 is used. */
-static int arena_ensure_kernel(s600_ctx *ctx, const s600_kernel_t *k,
-                               uint32_t *out_off, int *out_legacy,
-                               uint32_t *out_slot_idx, const char *who)
+ * slot.  Caller holds g_image_lock.
+ *
+ * A matching identity+hash valid slot is reused.  If the same identity exists
+ * but image bytes changed, the slot is refreshed in place when it has no
+ * in-flight users; if another context is using it, a new slot is allocated so
+ * existing bindings keep their original bytes. */
+static int arena_ensure_kernel_locked(s600_ctx *ctx, const s600_kernel_t *k,
+                                      uint32_t *out_off, int *out_legacy,
+                                      uint32_t *out_slot_idx, const char *who)
 {
     if (shared_image_acquire(k, who) != 0)
         return -1;
@@ -528,13 +573,32 @@ static int arena_ensure_kernel(s600_ctx *ctx, const s600_kernel_t *k,
         return -1;
     }
     uint64_t hash = arena_kernel_hash(k);
-    int found = arena_find_slot(k);
+    int found = -1, stale = -1;
+    for (size_t i = 0; i < g_shared_image.nslots; ++i) {
+        s600_arena_slot_t *sl = &g_shared_image.slots[i];
+        if (sl->image != k->image || sl->image_len != k->image_len ||
+            sl->blob != k->blob || sl->blob_len != k->blob_len ||
+            sl->reloc != k->reloc || sl->nreloc != k->nreloc)
+            continue;
+        if (sl->valid && sl->hash == hash) {
+            found = (int)i;
+            break;
+        }
+        if (stale < 0)
+            stale = (int)i;
+    }
+    if (found < 0 && stale >= 0) {
+        s600_arena_slot_t *sl = &g_shared_image.slots[stale];
+        int other_inflight = (sl->inflight > 0 &&
+                              inflight_total_load() != ctx->ninflight);
+        if (!other_inflight) {
+            if (arena_write_slot(ctx, (size_t)stale, k, hash, who) != 0)
+                return -1;
+            found = stale;
+        }
+    }
     if (found >= 0) {
         s600_arena_slot_t *sl = &g_shared_image.slots[found];
-        if (!sl->valid || sl->hash != hash) {
-            if (arena_write_slot(ctx, (size_t)found, k, hash, who) != 0)
-                return -1;
-        }
         *out_off = sl->off;
         *out_legacy = 0;
         *out_slot_idx = (uint32_t)found;
@@ -599,12 +663,10 @@ static int arena_ensure_kernel(s600_ctx *ctx, const s600_kernel_t *k,
     return 0;
 }
 
-/* Validate/refresh the image for an existing session (session hit).  Hot path
- * is O(1) and does not re-hash: for arena sessions it only checks sl->valid
- * (cleared when a legacy base-0 image overwrote the arena); for legacy
- * sessions it checks the active base-0 image identity. */
-static int arena_validate_session(s600_ctx *ctx, s600_session *s,
-                                  const s600_kernel_t *k, const char *who)
+/* Locked session-image validation.  Caller holds g_image_lock. */
+static int arena_validate_session_locked(s600_ctx *ctx, s600_session *s,
+                                         const s600_kernel_t *k,
+                                         const char *who)
 {
     if (s->image_legacy) {
         if (g_shared_image.legacy_active &&
@@ -623,6 +685,26 @@ static int arena_validate_session(s600_ctx *ctx, s600_session *s,
         return 0;
     uint64_t hash = arena_kernel_hash(k);
     return arena_write_slot(ctx, s->slot_idx, k, hash, who);
+}
+
+static int arena_ensure_kernel(s600_ctx *ctx, const s600_kernel_t *k,
+                               uint32_t *out_off, int *out_legacy,
+                               uint32_t *out_slot_idx, const char *who)
+{
+    pthread_mutex_lock(&g_image_lock);
+    int rc = arena_ensure_kernel_locked(ctx, k, out_off, out_legacy,
+                                        out_slot_idx, who);
+    pthread_mutex_unlock(&g_image_lock);
+    return rc;
+}
+
+static int arena_validate_session(s600_ctx *ctx, s600_session *s,
+                                  const s600_kernel_t *k, const char *who)
+{
+    pthread_mutex_lock(&g_image_lock);
+    int rc = arena_validate_session_locked(ctx, s, k, who);
+    pthread_mutex_unlock(&g_image_lock);
+    return rc;
 }
 
 static int ctx_valid(const s600_ctx *ctx)
@@ -801,6 +883,77 @@ static int binding_task_alloc(s600_ctx *ctx, s600_binding *b, const char *who)
     return 0;
 }
 
+/* Allocate one fixed-stride blob slice from the session's BPU blob pool.
+ * The first 8 bytes of a free slice hold the next free-list pointer. */
+static uint8_t *session_alloc_blob(s600_session *s, size_t need,
+                                   const char *who)
+{
+    if (need > s->blob_stride) {
+        fprintf(stderr, "%s: blob %zu exceeds session stride %u\n",
+                who, need, s->blob_stride);
+        return NULL;
+    }
+    if (s->blob_free) {
+        uint8_t *p = (uint8_t *)s->blob_free;
+        memcpy(&s->blob_free, p, sizeof(void *));
+        return p;
+    }
+    if (!s->blob_cur || s->blob_cur->used + s->blob_stride > s->blob_cur->cap) {
+        size_t slots = 65536u / (s->blob_stride ? s->blob_stride : 1u);
+        if (slots < 4)
+            slots = 4;
+        if (slots > 256)
+            slots = 256;
+        size_t cap = slots * (size_t)s->blob_stride;
+        bpu_addr_t a = hb_bpu_mem_alloc((uint64_t)cap, BPU_CACHEABLE);
+        if (!a) {
+            fprintf(stderr, "%s: hb_bpu_mem_alloc(%zu, BPU_CACHEABLE) failed "
+                            "for blob pool\n", who, cap);
+            return NULL;
+        }
+        s600_blob_chunk *ch = calloc(1, sizeof(*ch));
+        if (!ch) {
+            hb_bpu_mem_free(a);
+            fprintf(stderr, "%s: out of memory allocating blob chunk\n", who);
+            return NULL;
+        }
+        ch->base = (uint8_t *)(uintptr_t)a;
+        ch->cap = cap;
+        ch->used = 0;
+        ch->next = s->blob_chunks;
+        s->blob_chunks = ch;
+        s->blob_cur = ch;
+    }
+    uint8_t *p = s->blob_cur->base + s->blob_cur->used;
+    s->blob_cur->used += s->blob_stride;
+    return p;
+}
+
+static void session_free_blob(s600_session *s, uint8_t *p)
+{
+    if (!p || !s)
+        return;
+    memcpy(p, &s->blob_free, sizeof(void *));
+    s->blob_free = p;
+}
+
+/* Give up a binding's blob without touching its task.  Used when a binding is
+ * moved between sessions (its pooled slice must go back to the old owner
+ * before that session is freed) and on resize/free. */
+static void binding_release_blob(s600_binding *b)
+{
+    if (!b || !b->blob_copy)
+        return;
+    if (b->blob_pooled && b->owner)
+        session_free_blob(b->owner, b->blob_copy);
+    else
+        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)b->blob_copy);
+    b->blob_copy = NULL;
+    b->blob_cap = 0;
+    b->blob_pooled = 0;
+    b->owner = NULL;
+}
+
 static void binding_free(s600_ctx *ctx, s600_binding *b)
 {
     if (!b)
@@ -810,8 +963,7 @@ static void binding_free(s600_ctx *ctx, s600_binding *b)
         b->inflight = 0;
     }
     binding_task_free(ctx, b);
-    if (b->blob_copy)
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)b->blob_copy);
+    binding_release_blob(b);
     free(b->ext_ptrs);
     memset(b, 0, sizeof(*b));
 }
@@ -822,28 +974,24 @@ static void binding_free(s600_ctx *ctx, s600_binding *b)
  * 4 IOMMU mappings per task, exhausting the process around ~250-500 tasks).
  * With a BPU blob 900+ tasks fit comfortably and only one BPU handle is used
  * per binding. */
-static int binding_ensure_blob(s600_binding *b, size_t n, const char *who)
+static int binding_ensure_blob(s600_session *s, s600_binding *b, size_t n,
+                               const char *who)
 {
     if (n > UINT32_MAX) {
         fprintf(stderr, "%s: blob_len %zu too large\n", who, n);
         return -1;
     }
     size_t need = n ? n : 1;
-    if (b->blob_copy && b->blob_cap >= need)
+    if (b->blob_copy && b->owner == s && b->blob_cap >= need)
         return 0;
-    if (b->blob_copy) {
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)b->blob_copy);
-        b->blob_copy = NULL;
-        b->blob_cap = 0;
-    }
-    bpu_addr_t a = hb_bpu_mem_alloc((uint64_t)need, BPU_CACHEABLE);
-    if (!a) {
-        fprintf(stderr, "%s: hb_bpu_mem_alloc(%zu, BPU_CACHEABLE) failed for blob\n",
-                who, need);
+    binding_release_blob(b);
+    uint8_t *p = session_alloc_blob(s, need, who);
+    if (!p)
         return -1;
-    }
-    b->blob_copy = (uint8_t *)(uintptr_t)a;
-    b->blob_cap = (uint32_t)need;
+    b->owner = s;
+    b->blob_copy = p;
+    b->blob_pooled = 1;
+    b->blob_cap = s->blob_stride;
     return 0;
 }
 
@@ -873,6 +1021,7 @@ static void patch_binding_blob(s600_session *s, s600_binding *b,
                                const s600_kernel_t *k)
 {
     void **ptrs = binding_ptrs(s, b);
+    uint32_t ci = s->core_index < S600_MAX_CORES ? s->core_index : 0u;
     for (size_t i = 0; i < k->npatches; ++i) {
         const s600_patch_t *p = &k->patches[i];
         uint8_t *dst = b->blob_copy + p->off;
@@ -886,16 +1035,16 @@ static void patch_binding_blob(s600_session *s, s600_binding *b,
                 v = (uint64_t)(uintptr_t)ptrs[p->buf];
                 break;
             case S600_PATCH_DEV:
-                v = hb_bpu_mem_device_iova((bpu_addr_t)(uintptr_t)ptrs[p->buf], 0);
+                v = hb_bpu_mem_device_iova((bpu_addr_t)(uintptr_t)ptrs[p->buf], ci);
                 break;
             case S600_PATCH_HOST:
-                v = hb_bpu_mem_host_iova((bpu_addr_t)(uintptr_t)ptrs[p->buf], 0);
+                v = hb_bpu_mem_host_iova((bpu_addr_t)(uintptr_t)ptrs[p->buf], ci);
                 break;
             case S600_PATCH_IMGDEV:
-                v = g_shared_image.dev + (uint64_t)s->image_off + p->delta;
+                v = g_shared_image.dev[ci] + (uint64_t)s->image_off + p->delta;
                 break;
             case S600_PATCH_IMGHOST:
-                v = g_shared_image.host + (uint64_t)s->image_off + p->delta;
+                v = g_shared_image.host[ci] + (uint64_t)s->image_off + p->delta;
                 break;
             case S600_PATCH_IMGADDR:
                 v = (uint64_t)(uintptr_t)g_shared_image.base +
@@ -934,7 +1083,7 @@ static int binding_prepare(s600_session *dst, s600_binding *b,
         b->ext_cap = 0;
     }
 
-    if (binding_ensure_blob(b, k->blob_len, who) != 0)
+    if (binding_ensure_blob(dst, b, k->blob_len, who) != 0)
         return -1;
     memcpy(b->blob_copy, k->blob, k->blob_len);
     patch_binding_blob(dst, b, k);
@@ -1043,6 +1192,16 @@ static void session_free(s600_ctx *ctx, s600_session *s)
         return;
     for (size_t i = 0; i < s->nbindings && i < S600_MAX_BINDINGS; ++i)
         binding_free(ctx, &s->bindings[i]);
+    s600_blob_chunk *ch = s->blob_chunks;
+    while (ch) {
+        s600_blob_chunk *next = ch->next;
+        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)ch->base);
+        free(ch);
+        ch = next;
+    }
+    s->blob_chunks = NULL;
+    s->blob_cur = NULL;
+    s->blob_free = NULL;
     if (s->mode == SESSION_COPY && s->ptrs) {
         for (size_t j = 0; j < s->nbuf; ++j) {
             if (s->present && s->present[j] && s->ptrs[j])
@@ -1077,6 +1236,8 @@ static int session_build_shared(s600_session *s, const s600_kernel_t *k,
 
     s->mode = mode;
     s->copy_slot = copy_slot;
+    s->blob_stride = (uint32_t)arena_align_up(k->blob_len ? k->blob_len : 1u,
+                                              64u);
     s->blob = k->blob;
     s->blob_len = k->blob_len;
     s->kimage = k->image;
@@ -1129,10 +1290,16 @@ static int ensure_core(s600_ctx *ctx, const char *who)
 {
     if (ctx->core_ok)
         return 0;
+    if (ctx->core_index >= S600_MAX_CORES) {
+        fprintf(stderr, "%s: invalid core index %u\n", who, ctx->core_index);
+        return -1;
+    }
     memset(&ctx->core, 0, sizeof(ctx->core));
-    hb_bpu_err_t rc = hb_bpu_core_open(&ctx->core, 0xffffffffu, CHOOSE_BY_CAP);
+    uint32_t mask = 1u << ctx->core_index;
+    hb_bpu_err_t rc = hb_bpu_core_open(&ctx->core, mask, CHOOSE_BY_CAP);
     if (rc != BPU_OK) {
-        fprintf(stderr, "%s: hb_bpu_core_open failed rc=%d\n", who, (int)rc);
+        fprintf(stderr, "%s: hb_bpu_core_open(mask=0x%x) failed rc=%d\n",
+                who, mask, (int)rc);
         return -1;
     }
     ctx->core_ok = 1;
@@ -1385,11 +1552,13 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
         s600_binding moved;
         if (vs->nbindings == 1) {
             moved = session_take_binding(vs, 0);
+            binding_release_blob(&moved); /* return slice before vs is freed */
             session_unlink(ctx, vs);
             session_free(ctx, vs); /* nbindings == 0: only shared resources */
             ctx->stats.evictions++;
         } else {
             moved = session_take_binding(vs, vi);
+            binding_release_blob(&moved);
         }
         if (binding_retarget(ctx, s, &moved, k, ki, ext_bufs, who) == 0) {
             moved.last_used = ++ctx->clock;
@@ -1430,6 +1599,7 @@ static s600_session *session_create(s600_ctx *ctx, const s600_kernel_t *k,
             fprintf(stderr, "%s: out of memory allocating session\n", who);
             return NULL;
         }
+        s->core_index = ctx->core_index;
         if (session_build_shared(s, k, ki, mode, copy_slot, place->off,
                                  place->legacy, place->slot_idx, who) != 0) {
             session_free(ctx, s);
@@ -1704,7 +1874,7 @@ static int ctx_drain_one(s600_ctx *ctx)
     if (ctx->ninflight)
         ctx->ninflight--;
     if (g_inflight_total)
-        g_inflight_total--;
+        __atomic_sub_fetch(&g_inflight_total, 1, __ATOMIC_RELAXED);
     if (job->stream && job->stream->pending)
         job->stream->pending--;
     job->magic = 0;
@@ -1734,23 +1904,14 @@ static int ctx_drain_until_seq(s600_ctx *ctx, uint64_t seq)
 
 static int ctx_prepare_sync(s600_ctx *ctx, const char *who)
 {
-    if (ctx_drain_all(ctx) != 0)
-        return -1;
-    if (g_inflight_total != 0) {
-        fprintf(stderr, "%s: another context has async tasks in flight; "
-                        "call s600_ctx_sync() on it first\n", who);
-        return -1;
-    }
-    return 0;
+    (void)who;
+    return ctx_drain_all(ctx);
 }
 
 static int async_check_owner(s600_ctx *ctx, const char *who)
 {
-    if (g_inflight_total != ctx->ninflight) {
-        fprintf(stderr, "%s: another context has async tasks in flight; "
-                        "call s600_ctx_sync() on it first\n", who);
-        return -1;
-    }
+    (void)ctx;
+    (void)who;
     return 0;
 }
 
@@ -1784,7 +1945,7 @@ static int ctx_enqueue_job(s600_ctx *ctx, s600_stream *st, s600_job *job,
         ctx->jobs_head = job;
     ctx->jobs_tail = job;
     ctx->ninflight++;
-    g_inflight_total++;
+    __atomic_add_fetch(&g_inflight_total, 1, __ATOMIC_RELAXED);
     st->pending++;
     st->last_seq = job->seq;
     return 0;
@@ -1885,7 +2046,7 @@ static void runtime_raise_nofile(void)
     struct rlimit rl;
     if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
         return;
-    rlim_t want = (rlim_t)S600_MAX_TASKS * 4u + 1024u;
+    rlim_t want = (rlim_t)S600_MAX_TASKS * 4u * S600_MAX_CORES + 1024u;
     if (rl.rlim_cur >= want)
         return;
     rlim_t target = want;
@@ -1903,18 +2064,72 @@ static void runtime_raise_nofile(void)
 #endif
 }
 
-s600_ctx *s600_open(void)
+s600_ctx *s600_open_on_core(uint32_t core_index)
 {
+    if (core_index >= S600_MAX_CORES) {
+        fprintf(stderr, "s600_open_on_core: core %u out of range (max %d)\n",
+                core_index, S600_MAX_CORES);
+        return NULL;
+    }
+    uint32_t available = hb_bpu_core_num();
+    if (core_index >= available) {
+        fprintf(stderr, "s600_open_on_core: core %u not available (%u cores)\n",
+                core_index, available);
+        return NULL;
+    }
     s600_ctx *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) {
-        fprintf(stderr, "s600_open: out of memory\n");
+        fprintf(stderr, "s600_open_on_core: out of memory\n");
         return NULL;
     }
     runtime_raise_nofile();
     ctx->magic = S600_CTX_MAGIC;
+    ctx->core_index = core_index;
     ctx->default_stream.magic = S600_STREAM_MAGIC;
     ctx->default_stream.ctx = ctx;
     return ctx;
+}
+
+s600_ctx *s600_open(void)
+{
+    return s600_open_on_core(0);
+}
+
+uint32_t s600_ctx_core(const s600_ctx *ctx)
+{
+    if (!ctx || ctx->magic != S600_CTX_MAGIC)
+        return UINT32_MAX;
+    return ctx->core_index;
+}
+
+int s600_open_multi(uint32_t ncores, s600_ctx **out)
+{
+    if (!out) {
+        fprintf(stderr, "s600_open_multi: out is NULL\n");
+        return -1;
+    }
+    uint32_t available = hb_bpu_core_num();
+    if (available > S600_MAX_CORES)
+        available = S600_MAX_CORES;
+    if (ncores == 0)
+        ncores = available;
+    if (ncores < 1 || ncores > available || ncores > S600_MAX_CORES) {
+        fprintf(stderr, "s600_open_multi: invalid ncores %u (available %u, "
+                        "max %d)\n", ncores, available, S600_MAX_CORES);
+        return -1;
+    }
+    uint32_t opened = 0;
+    for (; opened < ncores; ++opened) {
+        out[opened] = s600_open_on_core(opened);
+        if (!out[opened]) {
+            for (uint32_t j = 0; j < opened; ++j) {
+                s600_close(out[j]);
+                out[j] = NULL;
+            }
+            return -1;
+        }
+    }
+    return (int)opened;
 }
 
 void s600_reset(s600_ctx *ctx)
@@ -1930,12 +2145,15 @@ void s600_reset(s600_ctx *ctx)
         }
     }
     ctx->nsessions = 0;
-    /* Force the next run to re-copy the active kernel image, in case the
-     * caller changed kernel image bytes in place and called reset(). */
+    /* Force the next legacy/base-0 run to re-copy the active image, in case
+     * the caller changed kernel image bytes in place and called reset().
+     * Arena slots stay resident; session misses re-hash and refresh them. */
+    pthread_mutex_lock(&g_image_lock);
     g_shared_image.active_src = NULL;
     g_shared_image.active_len = 0;
     g_shared_image.legacy_active = 0;
     g_shared_image.legacy_bytes = 0;
+    pthread_mutex_unlock(&g_image_lock);
 }
 
 void s600_close(s600_ctx *ctx)
@@ -1967,9 +2185,14 @@ void s600_close(s600_ctx *ctx)
             ctx->core_ok = 0;
         }
         /* Shared image is process-wide and intentionally kept until process
-         * exit; clearing the active marker only forces a recopy next run. */
+         * exit; clearing the active marker only forces a legacy recopy next
+         * run (arena slots remain valid). */
+        pthread_mutex_lock(&g_image_lock);
         g_shared_image.active_src = NULL;
         g_shared_image.active_len = 0;
+        g_shared_image.legacy_active = 0;
+        g_shared_image.legacy_bytes = 0;
+        pthread_mutex_unlock(&g_image_lock);
         ctx->magic = 0;
     }
     free(ctx);

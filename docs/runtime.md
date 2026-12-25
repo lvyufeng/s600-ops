@@ -9,7 +9,7 @@
 - **库本身不读任何文件**（`libs600ops` 里没有 `fopen`）：blob / image / buffer 表 / 补丁表都由调用方以内存指针传入；kernel 字节由自研生成器产出，hbdk capture 只当测试 oracle；
 - 提供 C API（`include/s600ops.h`）和 Python ctypes 绑定（`python/s600ops/__init__.py`）；
 - 除了拷贝版 `s600_run`，还提供**调用方提供缓冲区指针的零拷贝接口 `s600_run_ext` / `s600_run_ext_ex`**（给 TAE / torch_fl 的 host-mapped tensor 用）；
-- `s600_ctx` 里缓存 BPU core、最多 256 个按 kernel 缓存的 session（LRU）、EXT 模式下每个 kernel 最多 640 个指针绑定（binding），以及一个 ctx 级 **task 预算（默认 900）**，避免重复 `hb_bpu_core_open`、`task_alloc` 和 `task_pt_config`；超出预算时按 LRU 重绑定/淘汰，task 数不会泄漏；
+- 每个 `s600_ctx` **绑定一个 BPU core**（`s600_open()` 绑定 core0；`s600_open_on_core(i)` / `s600_open_multi(n, out)` 可为 core0..3 各建一个 ctx），缓存该 core 的 handle、最多 256 个按 kernel 缓存的 session（LRU）、EXT 模式下每个 kernel 最多 640 个指针绑定（binding），以及一个 ctx 级 **task 预算（默认 900）**，避免重复 `hb_bpu_core_open`、`task_alloc` 和 `task_pt_config`；超出预算时按 LRU 重绑定/淘汰，task 数不会泄漏；
 - 支持 **异步下发与流语义**：所有 task 用 `TASK_TYPE_TRIG_TASK` 创建，既有同步 API 立即 `task_wait`，新增 `s600_stream` + `s600_run_ext_async` / `s600_run_async` + `s600_stream_sync` / `s600_ctx_sync`；不同 kernel 的任务可连续进入同一条硬件 FIFO 队列（详见 3.8 / 8.7）；
 - **整个进程共享一块 BPU image arena**（`S600_SHARED_IMAGE_SIZE`，默认 64 MiB）：BPU firmware 锁存的是 image 映射基址，而 image 内代码/模板是位置相关的；因此每个 kernel image 按 `s600_reloc_t` 表重定位后放进 arena 里一个固定 slot（默认从非零偏移 `S600_ARENA_START=0x1000` 开始），所有 task 仍指向同一 image 基址，但不同 kernel 可以同时驻留、连续排队，不再需要切图/drain。没有 reloc 表（`reloc==NULL`）的旧 kernel 走 base-0 单 image 兼容路径（详见 3.3 / 3.8 / 8.7）。
 - **每个 binding 的 blob 副本也放在 BPU 内存里**（`hb_bpu_mem_alloc(..., BPU_CACHEABLE)`）：`hb_bpu_task_pt_config` 对 BPU-resident blob 直接引用，不再为每个 task 分配 4 个 per-core task-data buffer（那会消耗 4 个 fd + 4 个 IOMMU mapping/task，约 250–500 个 task 就把进程 fd/IOMMU 耗尽）；改后 900 个 task 实测可用（详见 3.6 / 8.6）。
@@ -50,7 +50,8 @@ $SSH 'cd /tmp/so-runtime && make'
 ```c
 -DS600_MAX_SESSIONS=256  /* ctx 内 session 槽位数，默认 256（LRU 替换） */
 -DS600_MAX_BINDINGS=640  /* 每个 EXT session 的 task/blob 绑定数，默认 640 */
--DS600_MAX_TASKS=900     /* ctx 内所有 session 的 task 总数上限，默认 900（低于实测 ~1010 的硬上限） */
+-DS600_MAX_TASKS=900     /* 每个 ctx 内所有 session 的 task 总数上限，默认 900（低于进程级 ~1016 实测硬上限） */
+-DS600_MAX_CORES=4       /* 支持的最大 BPU core 数，默认 4 */
 -DS600_SHARED_IMAGE_SIZE=67108864 /* 进程级共享 image arena 字节数，默认 64 MiB（必须 >= 最大 kernel image；分配失败会依次降级到 32/16/8/4 MiB） */
 -DS600_ARENA_START=0x1000        /* 第一个 arena slot 的字节偏移，默认 0x1000（非零，确保测试覆盖重定位路径） */
 -DS600_ARENA_ALIGN=0x1000        /* slot 对齐（2 的幂，默认 4 KiB） */
@@ -58,7 +59,7 @@ $SSH 'cd /tmp/so-runtime && make'
 -DS600_COPY_RING_SLOTS=4 /* s600_run_async 每个 kernel 的 copy ring 槽数（每槽独立 session/device buffer/task） */
 ```
 
-`s600_open` 会把进程的 `RLIMIT_NOFILE` 软限制提高到至少 `4 * S600_MAX_TASKS + 1024`（不超过硬限制；失败只告警）。默认 4624：每个 task 即使走非 BPU blob 路径也最多占 4 个 fd，另留 1024 给 BPU buffer/共享 image/普通文件；若需要更多 fd，调用方可在 `s600_open` 之前自行 `setrlimit`。
+`s600_open`/`s600_open_multi` 会把进程的 `RLIMIT_NOFILE` 软限制提高到至少 `4 * S600_MAX_TASKS * S600_MAX_CORES + 1024`（不超过硬限制；失败只告警）。默认 15424：每个 task 即使走非 BPU blob 路径也最多占 4 个 fd，另留 1024 给 BPU buffer/共享 image/普通文件；若需要更多 fd，调用方可在 `s600_open` 之前自行 `setrlimit`。
 
 > 板端 BPU 必须串行使用：本次所有 BPU 命令都套在 `/tmp/bpu_lock.sh` 里。
 
@@ -193,7 +194,7 @@ int s600_run_ext_ex(s600_ctx *ctx, const s600_kernel_t *k,
 ```
 
 - `bufs` **按 buffer idx 索引**：对 `k->bufs` 里的每个描述符，`bufs[idx]` 必须是有效的 BPU 可访问指针；`nbufs` 必须 `>= max(idx)+1`；`k->bufs` 中出现的每个 buffer 都不能为 `NULL`。
-- 指针应来自 `hb_bpu_mem_alloc`（flag 0/1 均可）或已注册/映射、能被 `hb_bpu_mem_device_iova`/`hb_bpu_mem_host_iova` 解析的区域。`ADDR` 直接写该主机虚拟地址，`DEV`/`HOST` 写对应 iova（`core_index=0`）。
+- 指针应来自 `hb_bpu_mem_alloc`（flag 0/1 均可）或已注册/映射、能被 `hb_bpu_mem_device_iova`/`hb_bpu_mem_host_iova` 解析的区域。`ADDR` 直接写该主机虚拟地址；`DEV`/`HOST` 写 **所属 ctx 的 core 索引**对应的 iova（`s600_open()` 即 core0；`s600_open_on_core(i)` 用 `core_index=i`）；`IMGDEV`/`IMGHOST` 同样按该 core 的共享 image iova 回填。每个 core 有独立 SMMU，必须用对应 core 的 iova，否则 task 会 SMMU fault/输出 0。
 - 库**不分配、不清零、不拷贝、不释放**这些数据 buffer；只维护进程共享 image（首次调用分配一次）和 task（binding 级）。
 - `s600_run_ext`（默认语义）：
   - 提交前对**所有 present buffer** 做 `BPU_MEM_CLEAN`；
@@ -269,7 +270,7 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
 1. **同步点之前不要碰 buffer**：`s600_run_ext_async(st, ..., bufs, ...)` 返回后，调用方可以继续准备后续任务，但在 `s600_stream_sync(st)` / `s600_ctx_sync(ctx)` / `s600_stream_destroy(st)` / `s600_reset(ctx)` / `s600_close(ctx)` 之前，不得覆盖/释放/重复使用该任务读写的任何 buffer（除非该 buffer 只被后面的同 stream 任务按顺序使用；torch_fl 负责依赖与 buffer 生命周期）。copy 路径的 `out` 同理。
 2. **同步 API 与异步混用**：旧 `s600_run*`/`s600_bench` 在开始时自动 `ctx_sync`（drain 本 ctx 全部异步任务），然后再执行；因此“先 enqueue 若干异步，再调同步 API”是安全的，同步 API 返回时之前 enqueue 的异步结果都已就绪。
 3. **多 stream**：同一 ctx 的多个 stream 可以交替入队；执行顺序是全局提交顺序；单个 stream 内保证提交顺序。`stream_destroy` 只等待该 stream 已提交的任务（可能连带完成其它 stream 更早的任务），然后释放 stream；其它 stream 的未完成任务继续有效。
-4. **多 ctx**：共享 image 和 BPU core 是进程级资源；**同一时刻只允许一个 ctx 有 in-flight 异步任务**。若 ctx B 有异步任务时在 ctx A 调异步 API 或同步 API，会报错提示先 sync 对方；`s600_ctx_sync` 可清空。普通同步多 ctx 交替（无 in-flight）保持兼容。
+4. **多 ctx / 多核**：不同 core 的 ctx 可以同时有 in-flight 任务；每个 ctx 有独立 core handle、独立 FIFO 队列、独立 session/binding/task 预算和独立 image 补丁（按本 ctx 的 core 索引）。同一 ctx 内仍按提交顺序执行；跨 ctx 没有顺序保证（需要跨核依赖时，先 `s600_ctx_sync()` 写出方 ctx）。详见 3.9。
 5. **reset/close**：`s600_reset` 先 drain 全部异步任务（copy 路径会写回 `out`），再清空 session（arena slot 保留；同一 kernel 元组若 image 内容变了，下次 miss 通过内容指纹刷新）；`s600_close` 先 drain，再释放所有用户 stream、session、core（arena 保留到进程退出）。用户必须在 `s600_close` 之前持有/销毁自己创建的 `s600_stream`（close 会释放它们，之后 stream 指针失效）。
 6. **image/reloc 元组**：`k->image` 和 `k->reloc` 表在 kernel 被缓存/排队期间保持只读；同一个 kernel 元组若原地改 image 内容，必须先 `s600_reset` 再运行。不同 kernel 复用同一块临时 `img` 缓冲（blob/reloc/bufs 指针不同）是安全的。
 
@@ -290,6 +291,38 @@ s600_stream_sync(st);
 s600_stream_destroy(st);
 s600_close(ctx);
 ```
+
+### 3.9 多核（core0..3）与 per-core handle
+
+**根因（2026-06 修复）**：每个 BPU core 有独立 SMMU/IOMMU domain，`hb_bpu_mem_alloc()` 返回的内存对 core0..3 有各自不同的 `device_iova`/`host_iova`。旧 runtime 对所有 task 都写 `hb_bpu_mem_device_iova(ptr, 0)` / `host_iova(ptr, 0)`，且只用 `core_open(0xffffffff)` 一个 handle；task 落到 core1..3 时 blob 里是 core0 的 iova，于是 `bpu1_smmu` fault、输出恒 0。现在改为：
+
+- `hb_bpu_core_open(&core, 1u << core_index, CHOOSE_BY_CAP)`：每个 ctx 只打开自己那一个 core（mask 是单 bit），避免多核选择与 blob 单地址的矛盾。
+- 新增 per-core API（`include/s600ops.h`）：
+
+```c
+s600_ctx *s600_open(void);                         /* = core 0（兼容旧行为） */
+s600_ctx *s600_open_on_core(uint32_t core_index);  /* 绑定到指定 core */
+int       s600_open_multi(uint32_t ncores, s600_ctx **out);
+/* ncores==0 表示所有可用 core（上限 S600_MAX_CORES=4）；成功返回打开的
+ * ctx 数（1..4），out[0..ret-1] 依次绑定 core 0..ret-1；失败返回 -1。
+ * 每个 ctx 独立，用完后分别 s600_close()。 */
+uint32_t  s600_ctx_core(const s600_ctx *ctx);      /* 返回绑定的 core */
+```
+
+- **每个 ctx 的 session 记录自己的 `core_index`**：`S600_PATCH_DEV`/`HOST` 用该 core 的 `hb_bpu_mem_device_iova/host_iova(ptr, core_index)`；`IMGDEV`/`IMGHOST` 用共享 image 的 `dev[core_index]`/`host[core_index]`（共享 image 仍以 `BPU_SHARED|BPU_CACHEABLE` 分配，`dev` 对 4 核相同、`host` 分核）。同一块用户 buffer 可由多个核的 ctx 共享（各自回填自己的 iova）；也可以每核各自分配。
+- **共享 image arena**：进程级一块，所有 ctx 共用；有 reloc 表的 kernel 按身份/指纹占固定 slot，不同核可同时使用不同 slot（新 slot 分配只追加，不覆盖）。slot 元数据/发布用进程级互斥锁保护；`s600_reset`/`s600_close` 只动本 ctx 的 session。
+- **不共享的东西**：core handle、FIFO 队列、session LRU、binding/task 预算、`ntasks`/统计、默认 stream/用户 stream 都是 per-ctx。因此 4 个 ctx 各有独立的 900 task 预算（运行时层面）。
+- **线程模型**：推荐两种用法：
+  1. **每核一个 ctx + 每核一个线程**（同步 `s600_run*`/TAE wrapper）或每核一个 stream + 1 个 host 线程轮询/入队；
+  2. **每核一个 ctx + 每核一个 stream**，在每核线程里异步 enqueue + `s600_stream_sync`。
+  不同 ctx 的 session/binding 缓存互不共享、互不竞争；共享 image 的校验/新 slot 发布有锁。**同一个 ctx 不能被多线程同时调用**；同一线程串行操作多个核的 ctx 也可以，但单线程 enqueue 太快时可能成为吞吐瓶颈（实测小 VPU 任务单线程入队只能到 2.8x，4 线程可达 3.7–3.9x）。
+- **task/blob 资源**：为绕开每 binding 一个 `hb_bpu_mem_alloc` 的 2048 映射上限，binding 的 blob 改为 **per-session BPU blob pool**（固定 stride 切片 + 回收链表；一个 chunk 覆盖几十个 binding），session 释放时整块释放；900 task 预算才真正可用。但 **`hb_bpu_task_alloc` 的 task 句柄仍是进程级硬上限 ~1016**（4 核合计，不是每核 900 独立；进程内多核总 live binding 建议 ≤~1000）。若必须每核 ~900 独立 task，请使用 **每核一个进程**（每进程 `s600_open_on_core(i)`），同时也能避开 TAE 高层模块的进程级全局 scratch。
+- **多核注意事项/限制**：
+  - `reloc == NULL` 的 legacy kernel 走 base-0 写 image，会失效所有 arena slot；多核并发时只支持 reloc kernel。arena 满回退 base-0 同样会打印告警，多核并发场景应保证 `S600_SHARED_IMAGE_SIZE` 足够。
+  - 多核并发只支持“新 slot 分配/命中”；若同一 kernel 元组原地改 image 内容（需 `s600_reset` 后重新注册）与其它核 in-flight 重叠，会先 drain 本 ctx，必要时报错要求先 sync 其它 ctx。
+  - `s600_open()` 仍是 core0（旧测试/单核路径不变）；要 4 核必须显式使用 `s600_open_multi()`/`s600_open_on_core()` 并为每个核分配工作。
+  - TAE 高层 `s600_tae_mm_f16()` 等模块带进程级 scratch/worker pool，头文件已声明 **not thread-safe**；同进程多核线程直接调 TAE wrapper 需要调用方串行或改用底层 `s600_run_ext_async` + 每核 buffer。4 个核各起一个进程调用 TAE wrapper 是当前最稳的 4 核 TAE 用法；runtime 层已支持同进程 4 核各 ctx。
+  - Python 绑定暂未暴露 `s600_open_on_core`/`s600_open_multi`，目前先走 C API 或 4 进程。
 
 ## 4. C 用法
 
@@ -335,6 +368,20 @@ s600_close(ctx);
 - `tests/test_runtime.c`：读取板上 mul 基准 capture，解析 spec 构造 kernel，与 `/tmp/mk_run` 逐字节对比；另验证 CPU `a*b`、bench、32 次重复和错误路径。
 - `tests/test_runtime_ext.c`：覆盖 copy API、EXT 基线与 `hb_bpu_mem_alloc(..., BPU_CACHEABLE)` 零拷贝、A/B 指针绑定缓存、超出 binding 槽位的重绑定（验证数据正确与统计计数）、7 个 kernel × 28 层多 session 命中与「reset 每次」旧行为对比、`clean_mask=0`/越界掩码位、多 OUT buffer invalidate（含 stale cache 可观测性验证）和错误路径。
 
+多核 C 示例：
+
+```c
+s600_ctx *c[S600_MAX_CORES];
+int nc = s600_open_multi(0, c);          /* 4 核 -> nc=4 */
+for (int i = 0; i < nc; i++) {
+    s600_stream *st = s600_stream_create(c[i]);
+    /* 各核准备自己的 bufs[i]（EXT）或直接用 s600_run*(c[i], ...) 同步接口 */
+    /* 4 个线程各自 s600_run_ext_async(st, ...) + s600_stream_sync(st) */
+    s600_stream_destroy(st);
+}
+for (int i = 0; i < nc; i++) s600_close(c[i]);
+```
+
 ## 5. Python 用法
 
 ```python
@@ -371,22 +418,22 @@ with s600ops.open() as ctx:
 | flush | 每个 buffer + image：`BPU_MEM_CLEAN` | 拷贝版每次对数据 buffer；ext 默认对全部 buffer，`ext_ex` 按 `clean_mask`；image 仅在写入/刷新 arena slot 后 CLEAN（热路径不重复） |
 | 回填 | 遍历字段表写 core/addr/dev/host/imgdev/imghost | 同（写 binding 的 BPU 内存 blob 副本，用 `memcpy` + CLEAN；支持 IMGADDR） |
 | 建任务 | `task_alloc(TASK_TYPE_SYNC)` → `task_pt_config(blob)` | 每个 binding 以 `TASK_TYPE_TRIG_TASK` 建一次并缓存；指针变化优先复用 binding；binding 槽满或超过 `S600_MAX_TASKS` 预算时按 LRU 重绑定/跨 session 淘汰 |
-| 开核/执行 | `core_open(0xffffffff, CHOOSE_BY_CAP)` → `core_process` | core 在 ctx 里缓存；同步 API 提交后 `task_wait`，异步 API 入全局 FIFO 队列，`stream_sync`/`ctx_sync` 等待 |
+| 开核/执行 | `core_open(1 << core_index, CHOOSE_BY_CAP)` → `core_process` | core 在 ctx 里缓存；同步 API 提交后 `task_wait`，异步 API 入该 ctx 的 FIFO 队列，`stream_sync`/`ctx_sync` 等待；多核用 `s600_open_multi`/`s600_open_on_core` |
 | 读输出 | 输出 buffer `BPU_MEM_INVALIDATE` 后写文件 | 拷贝版 invalidate 首个 OUT 并拷回；ext 默认 invalidate 全部 OUT，`ext_ex` 按 `invalidate_mask` |
 | 释放 | 未显式释放（进程退出回收） | `s600_reset` 释放全部 session；`s600_close` 释放 session + `core_close`；所有错误路径清理部分构造对象 |
 
 ## 7. 资源管理
 
-- `s600_ctx` 持有：懒打开的 BPU core、最多 `S600_MAX_SESSIONS`（默认 256）个 session（LRU 替换）、`ntasks`（当前 live task 数，上限 `S600_MAX_TASKS` 默认 900）、累计统计，以及异步提交状态（默认 stream、用户 stream 链表、全局 FIFO job 队列、`next_seq/drained_seq/ninflight`）。
+- `s600_ctx` 持有：绑定的 `core_index`、懒打开的对应 BPU core handle、最多 `S600_MAX_SESSIONS`（默认 256）个 session（LRU 替换）、`ntasks`（当前 live task 数，上限 `S600_MAX_TASKS` 默认 900）、累计统计，以及异步提交状态（默认 stream、用户 stream 链表、该 ctx FIFO job 队列、`next_seq/drained_seq/ninflight`）。
 - 进程级：**一块共享 image arena**（`S600_SHARED_IMAGE_SIZE`，默认 64 MiB；失败降级到 32/16/8/4 MiB），首次运行分配，直到进程退出才释放（`s600_reset`/`s600_close` 都不释放，以保证 firmware 侧 image 地址不变）；所有 `s600_ctx` 共享它。arena slot 元数据（偏移/大小/身份/指纹/in-flight 计数）随进程生命周期增长，不回收；默认 64 MiB 覆盖当前 VPU+TAE 全部 kernel image。
-- 每个 session 持有：buffer 元数据；COPY session 还持有自己的 BPU 数据 buffer；每个 binding 持有 **BPU 内存 blob 副本** + task（+ EXT 指针快照）。因此默认配置下最多 900 个 task/blob 对（约 900 个 BPU blob handle，最小按页分配，约 3.6 MiB；加上 task 自身开销）。
+- 每个 session 持有：buffer 元数据；COPY session 还持有自己的 BPU 数据 buffer；binding 的 **blob 副本**从该 session 的 BPU blob pool（默认 ~64 KiB/chunk，固定 stride 切片，回收复用）分配；每个 binding 另持有 task（+ EXT 指针快照）。这样 blob 只占少量 `hb_bpu_mem_alloc` 映射，900 task 预算才可用；session 释放时整块释放 blob pool。
 - 构建失败时在内部释放已分配部分（含 `ntasks` 回退）；session 满时按 LRU 释放（释放其全部 binding/task）；binding 满或 task 预算满时按 LRU 重绑定/跨 session 淘汰（不触碰共享 image）；若原 session 因此失去最后一个 binding，则移除该 session；若构建/绑定创建因资源不足失败，会尝试淘汰其它 session 重试。
 - `s600_reset(ctx)`：先 `ctx_sync` 完成所有异步任务（copy 路径写回 `out`），再释放全部 session（全部 binding/task + COPY buffer），`ntasks` 归零，保留 core、共享 image arena、stream 对象与统计；清空 legacy base-0 活动标记（下次 legacy 运行重拷）；arena slot 保留，下次 session miss 时按内容指纹复用或刷新（原地偏移不变）。
 - `s600_close(ctx)`：先 `ctx_sync`，再释放所有用户 `s600_stream`、全部 session 并关闭 core；共享 image arena 保留到进程退出（若进程还会创建新 ctx，直接复用同一 arena/slots）。
-- `s600_open` 会尝试把进程 `RLIMIT_NOFILE` 软限制提高到 `4 * S600_MAX_TASKS + 1024`（不超过硬限制）；若失败只打印告警。
+- `s600_open`/`s600_open_multi` 会尝试把进程 `RLIMIT_NOFILE` 软限制提高到 `4 * S600_MAX_TASKS * S600_MAX_CORES + 1024`（默认 15424，不超过硬限制）；若失败只打印告警。
 - `s600_run_ext`/`s600_run_ext_ex` 的调用方 buffer 不归库管理：库只读写其地址，绝不 `free`/`hb_bpu_mem_free`；调用方需在 `s600_reset`/`s600_close` 之后才能释放这些内存（或使用 `s600_reset` 后再释放）。
 - 内存/任务数上限：默认 256 session × 640 binding，同时受 ctx 级 `S600_MAX_TASKS=900` 约束（`ntasks` 永不超限、无泄漏）；若 BPU task/内存紧张可编译期调小 `S600_MAX_SESSIONS` / `S600_MAX_BINDINGS` / `S600_MAX_TASKS`（`S600_MAX_BINDINGS=1` 即退化为「每次指针变化原地重绑定」）。
-- 非线程安全；并发访问需要外部串行（本仓库用 `/tmp/bpu_lock.sh`）。多个 `s600_ctx` 各自打开 core 和自己的 session 缓存，但共享同一进程级 image；**同一时刻只允许一个 ctx 有 in-flight 异步任务**（其他 ctx 的异步/同步 API 会报错提示先 sync）；普通同步多 ctx 交替仍然可用。同一进程里不要并行跑两个 ctx。
+- **每个 ctx 不是线程安全的**；多核并行时每个线程使用自己的 core-bound ctx（`s600_open_multi` 返回的 `c[i]`），ctx 之间共享 image arena 的元数据已用互斥锁保护。多个 core-bound ctx 可以同时有 in-flight 任务；跨 ctx 无顺序保证，依赖需 `s600_ctx_sync()` 或额外同步。只需保证不同线程不同时调用同一个 ctx 即可。
 - 跨进程互不影响；每个进程首次运行都会分配自己的共享 image arena（默认 64 MiB，可能降级）。
 
 ## 8. 板上验证记录
@@ -405,6 +452,7 @@ $ ./bin/tests/test_runtime          # 拷贝版（mk_run oracle）
 RESULT: PASS
 
 $ ./bin/tests/test_runtime_ext      # 多 session / 绑定 / 重绑定 / 不同 image / 多 ctx / mask / 多 OUT
+$ ./bin/tests/test_runtime_multi    # 4 核 per-core IOVA 正确性 + 4 线程并行加速
 [ext] 1st: rc=0 wall=1.0 ms process=494.1 us
 [ext] 2nd (cached): rc=0 wall=0.2 ms process=182.2 us
 [ext] 3rd (new inputs): rc=0 process=163.4 us
@@ -592,7 +640,7 @@ PASS (failures=0)
 | 同一 task 先 wait 再提交 | 正常（两次 out 均正确） |
 | 同一 task 不 wait 连续提交两次 | 两次 `core_process` 都 rc=0，第二次 `task_wait` **rc=-4** → 不能并发复用同一 task handle |
 | 同 image 依赖 A→B（A 写 X，B 读 X） | **10/10 正确**（X=6，Z=X×2=12）→ 单核队列按提交顺序执行 |
-| 显式 core mask | `core_open` 对 mask=1/2/4/8/3/15 都 rc=0 且 handle=1；但 **mask 不含 bit0**（2/4/8/6/12/14）时 `core_process`+wait rc=0、耗时相同、输出恒为 0；dmesg 出现 `arm-smmu-v3 ... bpu1_smmu` fault；4 个 core 均 power=1/clk=1.5GHz → 目前**只有 core0 能正确执行**，多核真并行暂不可用（记为后续） |
+| 显式 core mask | `core_open` 对 mask=1/2/4/8/3/15 都 rc=0 且 handle=1；但 **mask 不含 bit0**（2/4/8/6/12/14）时 `core_process`+wait rc=0、耗时相同、输出恒为 0；dmesg 出现 `arm-smmu-v3 ... bpu1_smmu` fault；4 个 core 均 power=1/clk=1.5GHz → 当时**只有 core0 能正确执行**（**已由 8.8 修复**：根因是 blob 用 core0 的 per-core IOVA；现在 per-core ctx 已可 4 核并行） |
 
 > 早期探针曾把「同 core 换 image 输出仍是旧结果、close/reopen 不重置」解释为 firmware 锁存首个 image 地址。后续 imgprobe/reloc 实验推翻了这一解释，见 B：锁存的是 image 映射基址，真正的问题是 image 内代码/模板**位置相关**，未重定位时放到非零偏移/不同 image 必然执行错；重定位后多个 kernel 可以在同一共享分配的不同 slot 同时工作。
 
@@ -639,20 +687,54 @@ PASS (failures=0)
 
 > 与 arena 改造前（旧 base-0 切图）相比，`test_tae_mm_f16_seq` wall 从 ~120–123 ms 降到 ~105.6 ms，`test_tae_prepare_bench` M=1 从 ~128–130 ms 降到 ~108.5 ms、M=16 从 ~207–209 ms 降到 ~187.8 ms：省掉的是 196/196 次（或 M=16 的更多）shape 切换时 image 的 memcpy+CLEAN 与排队阻塞；device 时间基本不变。
 
+### 8.8 多核（core0..3）修复与 4 核并行/带宽记录
+
+**根因**：`hb_bpu_mem_alloc()` 的 `device_iova`/`host_iova` 每核不同；旧 runtime 用 core0 的 iova 回填所有 task 的 blob，task 被调度到 core1..3 时 SMMU 翻译错误 → `bpu1_smmu` fault、输出 0。单核验证（实验副本改 `core_index=i`，mask=1<<i）：core0/1/2/3 跑 `test_runtime` 全 PASS，与 mk_run 数值 IDENTICAL（约 158–160 µs/op）。随后实现 per-core ctx（`s600_open_on_core`/`s600_open_multi`），每个 ctx 的 session 按自己的 core 回填 DEV/HOST/IMGDEV/IMGHOST，并给 binding blob 加 per-session pool。
+
+**4 核正确性**（`tests/test_runtime_multi`）：4 个 ctx 的 core0..3 各自 VPU mul（ext 与 copy 路径）输出 6/9/12/15 全对；每块 flag-0 buffer 的 4 个 core `device_iova`/`host_iova` 均非 0、且各核不同。
+
+**4 核并行吞吐（VPU mul）**：
+
+| 方式 | 单线程/单核 | 4 核 | 聚合倍数 |
+|---|---|---|---|
+| 4 线程，每核异步 stream（`test_runtime_multi`，n=16384，12 轮） | 工作 11.45 ms | wall 12.47 ms（worker max 12.12） | **3.67x** |
+| 4 线程，每核同步 API（n=131072，160 task/线程） | 30.73 ms | 32.94 ms | **3.73x** |
+| 4 线程，每核异步 stream（n=131072，160 task/线程） | 21.38 ms | 21.99 ms | **3.89x** |
+| 单线程串行给 4 个 ctx 的 stream 入队（n=131072，160 task/核） | 9.90 ms（单核 80 task） | 14.32 ms（4 核共 320 task） | 2.76x（host 入队瓶颈） |
+
+即：4 个 core 可以真正并行；小任务时单线程入队成为瓶颈（每任务入队 ~40 µs），每核一线程/每核一 stream 可到 ~3.7–3.9x。多核吞吐提升对 TAE 投影/大 kernel 更明显（host 开销摊薄）。
+
+**4 核聚合带宽（TAE lm_head 1024×151936 w8，每进程/核跑 5 次平均；hi+lo 权重 311.2 MB）**：
+
+| 场景 | 单核 dev 均值 | 单核带宽 | 4 核并发每核 dev 均值 | 每核带宽 | 4 核聚合带宽 |
+|---|---|---|---|---|---|
+| core0 单进程（最新构建） | 4.533 ms | 68.6 GB/s | — | — | — |
+| core0..3 各一进程并发 | — | — | 9.90–11.09 ms（min 7.17–10.26） | 28.1–31.4 GB/s | **~119 GB/s**（4×~30） |
+| 较早一次构建（TAE 尚慢，单核 45.9 GB/s） | 6.774 ms | 45.9 GB/s | 9.23–10.10 ms | 30.8–33.7 GB/s | ~134 GB/s |
+
+最新一次实测：4 核并发时单核带宽从 68.6 GB/s 降到 ~30 GB/s，**聚合 ~119 GB/s，仅约 1.74x**（之前一次为 134 GB/s、2.9x）——远低于 4x，也**没有达到 150 GB/s**，说明已撞到共享 DRAM 带宽上限。如果按 fp16 权重 155.6 MB 计，单核 34.3 GB/s、聚合 ~60 GB/s。结论：tensor-parallel 把 N 摊到 4 核时，单 token/小 M 的权重读取收益会被共享带宽限制在约 **1.7–1.8x** 左右（具体随系统负载/TAE 实现变化），需要同时用 compute-bound 的 prefill 或减少权重读取（4-bit/复用）才能接近 4x；decode 还要算跨核通信/同步。
+
+**每核 task 预算/资源上限实测**：
+
+- 进程级 **BPU 内存映射上限 2048**（`hb_bpu_mem_alloc` 次数，Raising RLIMIT_NOFILE 后仍存在；空循环到 2048 次报 `Set BPU Core0 IOMMU MAP failed`）。因此不能每 binding 一次 `hb_bpu_mem_alloc`；改 per-session blob pool 后，blobs 只占少量映射。
+- 进程级 **task 句柄上限 ~1016**（`hb_bpu_task_alloc` 到约 1016 报 `ioctl to get id failed`；2-3 个 core 各 300 task 可到 900，第 4 个 core 到 116 就满）。所以「每核 ~900 独立 task」在**同一进程**里不可实现；运行时每 ctx 预算仍独立 900，但总 live binding 建议 ≤~1000；要每核 900 必须**每核一进程**。`test_runtime_multi` 目前只验证每核正确性 + 并行度，不强制 4×900。
+
+**备注**：TAE 高层 `s600_tae_mm_f16_oneshot` 在 core0..3 单核依次调用全部 rc=0 且 sum 完全一致；其模块 scratch/worker pool 是进程级、头文件声明 not thread-safe，所以同进程 4 核并行 TAE 需要改成每核一进程，或由 TAE owner 做 per-thread 化。
+
 ## 9. 限制与后续
 
 - 拷贝版 `s600_run` 仍只返回首个 OUT buffer；多 OUT 目前只在 ext 路径全部 invalidate（应由调用方直接读各 OUT buffer）。
-- 异步/stream 已支持：任务统一用 `TASK_TYPE_TRIG_TASK`，单硬件核上一条 FIFO 队列；但**只有 core0 能正确执行**（显式 mask 2/4/8 无输出且触发 bpu1_smmu fault，见 8.7），所以目前没有多核真并行；多 stream 只是逻辑队列，硬件上串行。
-- Packed arena 已经消除**有 reloc 表的 kernel** 之间切图/drain：不同 kernel 各自在固定 slot，同一条硬件 FIFO 队列里可以连续排队（含跨 kernel 数据依赖），目前只有 core0 一个硬件核真正执行，多 stream 仍是逻辑队列。后续多核（core1..3 当前 SMMU fault）可进一步真并行。
+- 多核已支持（2026-06 修复）：根因是每个 core 的 SMMU/IOVA 不同，旧代码用 core0 iova 回填所有 blob；现在 `s600_open_on_core(i)`/`s600_open_multi()` 每核一个 core-bound ctx + 自己的 handle/session/binding 缓存，补丁按 core 回填。`s600_open()` 仍只绑定 core0；4 核必须用多核 API 并给每个 ctx 分配工作。4 核并行实测 3.67–3.89x（每核一线程/一 stream），单线程入队约 2.76–2.9x；TAE lm_head 4 核聚合约 119–134 GB/s（受共享 DRAM 带宽限制，最新一次 ~119 GB/s）。详见 3.9 与 8.8。
+- 多核限制：`reloc==NULL` legacy/arena 满 base-0 路径不能与其它核并发（会失效全部 slot）；`hb_bpu_task_alloc` 是进程级 ~1016 上限（不是每核 900）；TAE 高层 wrapper 模块 scratch 非线程安全，同进程 4 核 TAE 需每核一进程或改底层 async；Python 绑定暂只暴露单核同步接口。
 - 仍会触发 drain/切图的情况：① `k->reloc == NULL` 的旧/手写 image kernel（走 base-0 兼容路径）；② arena 满（默认 64 MiB 覆盖当前 VPU+TAE 全部 image；小配置或未来更大 image 集合可能触发）时回退 base-0 并打印告警；③ legacy 与 arena 交错时若 legacy task 仍在飞或覆盖了 slot 区域，会按需 drain 以保证不覆盖在用 image。④ 同一 kernel 元组内容变化且在原 slot 刷新时，若该 slot/legacy 仍有 in-flight 会先 drain。
 - 重定位表由 VPU/TAE 生成器维护，runtime 只校验 `kind<=2`、`off+4<=image_len` 并按编码应用；若某个 image 还包含未列出的位置相关字，会表现出输出错误。当前 VPU（kind 0/1）和 TAE mm（kind 0/1）已验证；TAE bmm/i8 目前 `nreloc=0` 占位（按 arena 路径放入 slot，无重定位）。
 - `s600_run_ext_async`/`s600_run_async` 的调用方必须在 sync 前保持 buffer 有效且不被覆盖；copy 路径的 `out` 和 ext 路径的输入/输出都受此约束（详见 3.8）。同指针集在 in-flight 时再次提交会等待前一个 task（串行），不会并发执行。
 - 异步任务上限为 `S600_MAX_INFLIGHT`（默认 256）；超过时 enqueue 会自动 drain 最旧任务（可能阻塞）。板测至少 128 个任务可无阻塞入队；硬件队列真实深度未探到硬上限。
-- 同一时刻只允许一个 `s600_ctx` 有 in-flight 异步任务（共享 image/单核）；多 ctx 异步需先 `s600_ctx_sync`。`s600_close` 会释放用户未显式销毁的 `s600_stream`，close 之后 stream 指针失效。
+- 每个 ctx 的 API 非线程安全；多核时每个线程使用自己的 core-bound ctx（不同 ctx 可同时 in-flight，image arena 元数据有锁）；`s600_close` 会释放用户未显式销毁的 `s600_stream`，close 之后 stream 指针失效。
 - Python 绑定目前仍只有同步 API（`s600_run*` / `s600_bench`），`KernelStruct` 已补 `reloc/nreloc` 字段（ABI 88 B）但 Python 构造的 `Kernel` 默认 `reloc=NULL`（走 base-0 路径）；异步/stream 与 reloc arena 先只暴露 C API，后续如需 Python 可加薄封装。高层 TAE f16 wrapper（`s600_tae_mm_f16` 等）、bmm/reduce 等仍是同步 API，内部调用 `s600_run_ext_ex` 时会自动 drain；如需客户端重排/异步，需按 3-term 使用 `s600_run_ext_async` 或后续增加 async wrapper。
 - 缓存 key 基于 kernel 字段指针/长度（含 `reloc/nreloc`）与 ext 指针值；有 reloc 表的 kernel 在 session miss/刷新时会额外比较 image 内容 64 位指纹（SplitMix64；热路径 session 命中不重算）。缓存期间原地修改同一 kernel 元组的 image/reloc 内容必须 `s600_reset`；不同 kernel 复用同一 `img` 缓冲（blob/reloc 等不同）会分配独立 slot。若调用方每次都分配全新的 ext 指针（不复用），binding 槽满后会持续重绑定（每次约 0.38 ms），此时可考虑调大 `S600_MAX_BINDINGS` 或复用 buffer。
-- 默认 `S600_MAX_SESSIONS=256`、`S600_MAX_BINDINGS=640`、`S600_MAX_TASKS=900` 是为了覆盖 Qwen3（6 个 TAE kernel × 56 权重 × 3 指针集 = 591 binding/M，M=1+M=16 共 1182）+ torchfl 40+ op（~100 sessions）；默认每 binding 多一个 BPU blob handle，900 个最小按页约 3.6 MiB。可用编译宏调小（`S600_MAX_BINDINGS=1` 即严格的一次绑定/重绑定模型）。
-- `S600_MAX_TASKS` 是 **每个 `s600_ctx`** 的预算，不是进程级全局上限；同一进程创建多个 `s600_ctx` 时各自最多 900 task，硬件 `hb_bpu_task_alloc` 的 ~1010 上限和 fd 可能被多个 ctx 合计超过。torchfl/TAE 单 ctx 使用即可；多 ctx 场景需自行降低 `S600_MAX_TASKS`。
+- 默认 `S600_MAX_SESSIONS=256`、`S600_MAX_BINDINGS=640`、`S600_MAX_TASKS=900` 是为了覆盖 Qwen3（6 个 TAE kernel × 56 权重 × 3 指针集 = 591 binding/M，M=1+M=16 共 1182）+ torchfl 40+ op（~100 sessions）；blob 已改 per-session pool（chunk 64 KiB / session，按需增长），不再每 binding 一个 BPU handle。可用编译宏调小（`S600_MAX_BINDINGS=1` 即严格的一次绑定/重绑定模型）。
+- `S600_MAX_TASKS` 是 **每个 `s600_ctx`** 的预算，运行时会分别限制；但 `hb_bpu_task_alloc` 本身是 **进程级 ~1016 上限**，4 核同进程总 live task 不能达到 4×900（实测 3×300+116≈1016 即满；数据 buffer 还受进程级 2048 BPU 内存映射上限约束）。多核同进程建议总 binding ≤~1000（~250/核）；要每核 ~900 独立 task，使用每核一个进程。
 - 只要 `S600_MAX_TASKS` 设得接近 ~1010，就需要依赖 BPU-resident blob 路径（当前实现）和 `RLIMIT_NOFILE` 足够大；若把 `S600_MAX_TASKS` 调得超过硬件 task 上限，失败会打印 `hb_bpu_task_alloc failed` 并返回 -1，不会泄漏计数。
 - 共享 image 是进程级 **arena**，默认 64 MiB（`S600_SHARED_IMAGE_SIZE`）；分配失败按 32/16/8/4 MiB 依次降级并告警，全部失败才报错。arena slot 元数据不回收（进程退出才释放），默认容量按当前 VPU + TAE 全部 kernel image 之和留有余量；若 kernel image 集合更大，需调大 `S600_SHARED_IMAGE_SIZE`，否则 arena 满时新 kernel 回退 base-0（打印告警、正确性保持但切图重新串行/drain）。`S600_ARENA_START`（默认 0x1000，非零）和 `S600_ARENA_ALIGN`（默认 0x1000）可编译期覆盖；`S600_ARENA_START` 为 0 时也支持，但默认非零以确保测试覆盖重定位路径。
 - 性能上，有 reloc 表的 kernel 在 session 稳态下无 image 拷贝/drain 开销；`reloc==NULL` 的 kernel 或 arena 满回退时每次切换仍有 `memcpy`+CLEAN（1.4MB 约 0.09–0.13 ms）。

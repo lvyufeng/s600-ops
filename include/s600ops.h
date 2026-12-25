@@ -57,6 +57,9 @@ extern "C" {
  * driver accepted >=128 queued TRIG_TASKs in board tests; 256 leaves headroom
  * while bounding the queue and guaranteeing evictable idle bindings under the
  * S600_MAX_TASKS budget.  Override with -D... if needed. */
+#ifndef S600_MAX_CORES
+#define S600_MAX_CORES 4
+#endif
 #ifndef S600_MAX_INFLIGHT
 #define S600_MAX_INFLIGHT 256
 #endif
@@ -156,6 +159,27 @@ typedef struct {
  * the legacy base-0 single-image path.  s600_close() releases the sessions
  * and the core (the arena stays for address stability). */
 s600_ctx *s600_open(void);
+/* Open a context bound to one specific BPU core (0 .. S600_MAX_CORES-1).
+ * Each core has its own SMMU/IOVA domain, so blob patches use that core's
+ * device/host IOVA; sessions, task budget and streams are per context.
+ * Returns NULL on failure.  The caller owns the returned handle and must
+ * release it with s600_close(). */
+s600_ctx *s600_open_on_core(uint32_t core_index);
+/* Open one core-bound context per core: out[0..ret-1] on success, returning
+ * the number opened (1..S600_MAX_CORES), or -1 on failure.  ncores == 0 means
+ * "all available BPU cores" (capped at S600_MAX_CORES).  out must have room
+ * for at least ncores (or S600_MAX_CORES when ncores == 0) pointers.  Each
+ * returned context is independent and must be closed with s600_close(); use
+ * separate threads or streams per context to run all cores in parallel.
+ * Example:
+ *   s600_ctx *c[S600_MAX_CORES];
+ *   int n = s600_open_multi(0, c);
+ *   for (int i = 0; i < n; i++) { ... use c[i] ... s600_close(c[i]); }
+ */
+int       s600_open_multi(uint32_t ncores, s600_ctx **out);
+/* Logical core index bound to ctx (0 for s600_open()), or UINT32_MAX if the
+ * context is invalid/NULL. */
+uint32_t  s600_ctx_core(const s600_ctx *ctx);
 void      s600_close(s600_ctx *ctx);
 
 /* Drop all cached sessions in ctx (the open BPU core and the process-wide
@@ -271,9 +295,11 @@ int s600_bench(s600_ctx *ctx, const s600_kernel_t *k,
  *     task completes, the runtime either uses another free binding with the
  *     same pointer set or waits for that task before reusing it.
  *   - All async submissions of a ctx must be accounted for before
- *     s600_reset()/s600_close(); both drain the queue internally.  A single
- *     process may have in-flight tasks in only one ctx at a time (the shared
- *     image is process-wide); other ctxs must be synced first.
+ *     s600_reset()/s600_close(); both drain the queue internally.  Different
+ *     core-bound ctxs (s600_open_multi/s600_open_on_core) may have tasks in
+ *     flight at the same time; they share the process-wide image arena but
+ *     have independent core handles, FIFOs and session caches.  A single ctx
+ *     is still not thread-safe: use one ctx per thread/core.
  */
 s600_stream *s600_stream_create(s600_ctx *ctx);
 /* Wait for all submissions of st and release st.  Does not release the ctx
