@@ -793,3 +793,82 @@ no lock removal; no commit/push.
    PV cast+transpose+out-layout, masked softmax.
 5. Lead: add the three new headers to `tools/gen_symmap.py`; accept/commit
    files after review.
+
+---
+
+## 10. Delivered: own masked f32 softmax (prefill/decode)
+
+Files: `include/s600own_softmax.h`, `kernels/own/own_softmax.py` (+ `own_softmax_wrap.inc`), `src/own/own_softmax.c`, `tests/test_own_softmax.c`.
+
+### 10.1 API and layout
+
+* `scores_dev`, `probs_dev`: f32 **dense `[T, Lpad]`** row-major, where
+  `Lpad = next_pow2(max(256, kv_len))` for T=16 and `Lpad = 2048` for T=1,
+  `kv_len <= 2048`.  For each head of a Qwen3 score tensor `[16,T,Lpad]`,
+  pass `scores_h = scores + h*T*Lpad`, `probs_h = probs + h*T*Lpad`
+  (or use the stride-Lpad view).  Pad columns `c >= kv_len` are masked and
+  written as 0.
+* `param_dev`: `s600_own_softmax_slice_bufsize(T, kv_len)` bytes (8192 for
+  T=1, 16384 for Lpad=256, 32768 otherwise), filled by `run()` /
+  `fill_param()` per 16 KiB pass.  Header = `((kv_len-1)<<16) |
+  (past + row_base + pass*rows_per_pass)`; the kernel reads it from A
+  input at `pass_size-1024` and broadcasts it.  This gives the kernel the
+  causal row offset without needing a pass-index register inside the VPU
+  template.
+* `s600_own_softmax_lpad`, `_bufsize` (full T*Lpad*4), `_slice_bufsize`,
+  `_slices`, `_make`, `_fill_param`, `_run(ctx,scores,probs,param,T,kv_len,
+  past,&us)`, `_f32(scores,probs,T,kv_len,past)` (internal ctx/param).
+* One VPU task computes one `[rows, Lpad]` slice with in-kernel causal
+  mask, f32 max/sum/exp/rec; masked entries use `-2^100` (not `-inf`,
+  matching `vpu_reduce.c`'s exp handling).
+* **Row slicing**: tasks with more than two 16 KiB passes in a single
+  packed call were unreliable for this kernel (a 4-pass/8-pass task with
+  large template silently produced zeros on odd passes, while a tiny
+  4-pass probe and all 1/2-pass tasks worked).  We therefore cap every
+  task at a 32 KiB bucket (<=2 passes) and split rows:
+  - T=16, Lpad=256/512: 1 task (16 rows; 16 KiB / 32 KiB container = 1/2
+    passes of 16 KiB);
+  - T=16, Lpad=1024: 2 tasks (8 rows each, 32 KiB bucket 8192, 2 passes);
+  - T=16, Lpad=2048: 4 tasks (4 rows each, 32 KiB bucket 8192, 2 passes);
+  - T=1, Lpad=2048: 1 task (8 KiB bucket 2048).
+  This is the robust configuration that passed three consecutive board
+  runs; using 64/128 KiB buckets (4/8 passes) is left as a future
+  optimization pending the >2-pass/template interaction.
+
+### 10.2 Board verification (`c4edafd`, `~/s600-ops-extra5`)
+
+CPU f64 reference `softmax_c(score + mask)`; `relL2`/`maxabs` over the
+full `[T,Lpad]` (zero for masked/pad entries).  Three consecutive runs
+all `ALL OK` (`/tmp/own_softmax_final.log`):
+
+| T | kv_len | past | Lpad | relL2 | maxabs | task_us (all slices) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 16 | 0 | 256 | 4.372e-08 | 3.002e-08 | 158.9 |
+| 16 | 128 | 112 | 256 | 7.047e-08 | 8.175e-09 | 158.9 |
+| 16 | 256 | 240 | 256 | 5.713e-08 | 3.248e-09 | 158.2 |
+| 16 | 384 | 368 | 512 | 5.882e-08 | 2.020e-09 | 159.1 |
+| 16 | 512 | 496 | 512 | 6.139e-08 | 1.688e-09 | 159.4 |
+| 16 | 1024 | 1008 | 1024 | 6.972e-08 | 1.075e-09 | 339.2 |
+| 16 | 2048 | 2032 | 2048 | 7.163e-08 | 4.960e-10 | 1508.1 |
+| 16 | 256 | 0 | 256 | 3.890e-08 | 3.551e-08 | 158.9 |
+| 1 | 16 | 15 | 2048 | 1.401e-07 | 4.394e-08 | 225.3 |
+| 1 | 256 | 255 | 2048 | 5.519e-08 | 1.896e-09 | 194.5 |
+| 1 | 2048 | 2047 | 2048 | 4.429e-08 | 1.942e-10 | 262.6 |
+
+Numerics are ~1e-7 relL2 vs f64 (the VPU exp/rec match the existing
+softmax path's precision).  T=16 Lpad=2048 task_us varies ~1.0-2.0 ms
+(4 slices, each ~250-500 us depending on board load).
+
+### 10.3 Integration note (heads)
+
+A task covers **one head's** `[T,Lpad]` (or a row slice of it).  For
+Qwen3 prefill the 16 heads are 16 calls at Lpad<=512 (~2.5 ms per
+layer-chunk at Lpad=256) — this is the comparison against the existing
+`mask_add` 10.4 ms + softmax 8.2 ms (whole-forward profile), not a single
+call for all 16 heads.  TAE's `_qk_gqa_tm_pad/_pv_gqa_tm_pad` take
+`[16,M,Lpad]` with per-head stride Lpad; pass `scores_h = scores +
+h*T*Lpad` to `s600_own_softmax_f32` and feed the resulting `probs_h` to
+PV (TAE changing PV probs to device pointers / head stride was requested
+and agreed).  If an all-heads single-task version is needed, a larger
+bucket/image support or an ACU-level multi-row body would be required; the
+current design trades tasks for reliable 32 KiB templates.
