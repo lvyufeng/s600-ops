@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INCLUDE = ROOT / "include"
 HEADERS = ["s600ops.h", "s600vpu.h", "s600tae.h", "s600own.h",
-           "s600own_multiadd.h"]
+           "s600own_multiadd.h", "s600own_qknorm_big.h"]
 
 
 def strip_comments(text: str) -> str:
