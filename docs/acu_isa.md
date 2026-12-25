@@ -651,9 +651,11 @@ values=[1,2,3,4,0xffff]`，qwen i8；memspace 顺序 `[text, C, rodata, B, A]`�
 3. **GPR 号不是上限 6**：模板 patch 上 7/8/9 全部 PASS；superlayer 的 relabel 扫描
    （m1）给 GPR **7,8,9,10,11,12,15,16,20,31 全 PASS**（~0.283ms）；0/1 结果错；
    **3 保留**（=image / `0xffff`）且 F5=3 挂死。
-4. **挂死会污染后续探针**：`neg_f5_7`/`f5_3` 这类非法 GPR 会挂；**一个探针挂死
-   （被 timeout 杀）后，同一 session 紧接着跑的探针也会挂**（我早先的 gpr7/8/9
-   误判即由此而来）。⇒ 每个变体单独进程 + timeout，挂死后该批不要再跑。
+4. **挂死会污染后续探针（必须单独进程 + 外层 timeout）**：`neg_f5_7`/`f5_3` 这类
+   非法 GPR 会挂；**一个探针挂死（被 timeout `-k 2 N` 杀）后，同一 session 紧接着
+   跑的任何探针也会挂**（我早先的 gpr7/8/9 误判即由此而来）。⇒ **每个 F5/GPR 变体
+   必须独立进程 + 外层 timeout**，前一个挂死后该批不要再跑；重测前先确认板上没有
+   残留进程、重新拿锁。
 5. **多 GPR / 多 memspace 走“捕获模板原地 patch”**，不要重建 secA：
    - ≤6 GPR：qwen 的 detail 模板（560B，5 GPR）原地 patch `reg/type/value` 槽位；
    - >6 GPR：VPU pow 6-GPR 模板（592B）+ 在 detail 尾部追加新 GPR 向量
@@ -664,9 +666,24 @@ values=[1,2,3,4,0xffff]`，qwen i8；memspace 顺序 `[text, C, rodata, B, A]`�
    - `super_emit.build_blob()` 早期“从零重建 secA”的 5-memspace 版本（1288→1360B，
      footer 第二字 0x9e402948→0x000c0024、多 aux 表）在板上**直接挂死**
      （`ms5_rebuilt`）——不要用重建 secA 的路径。
+   - **追加条数无上限**：superlayer 实测到 **28 个 GPR 条目**
+     （`layer`: 23 buffer + 4 ro + special = 28；`layer2`: 24+4+special = 29）均板测
+     PASS，`sandwich` 12 条 PASS；只要 `reg` 不冲突、uoffset 前向即可。
 6. **同 task 两段不同 A/B/C 已板测 PASS**（superlayer `super_two`）：8 GPR
    （A0=2, B0=4, C0=6, ro=5, A1=7, B1=8, C1=9），两段 TAE bit-exact 0.198ms。
    ⇒ 一个 task 内用 GprDesc 绑定 7/8/9 给第二段的 A/B/C 可行。
+
+#### 8.1.2 多段 ACU text 拼接（superlayer 板测）
+
+- **多段 ACU text（TAE 段 + own VPU 段）直接逐字拼接、每段 16B 对齐、段间无需
+  S1/S2**：每段自带 `START`/`FIN`+`S4`（§6.3）。`TAE→VPU→TAE` 三段与 10 段混合
+  （`layer`/`layer2`，28/29 GPR）都板测 PASS。
+- VPU 段：`f8c10001`（`VPU_PTR`）的 imm 重写为该段 cmd 地址（reloc kind 0），
+  并重定位 cmd 块里的 `f0003048`/`f000401c`（`@VTEXT4`/`@VTEXT8`，kind 0/1）。
+- 板测复现：`python3 kernels/tae/emit/build_super_model.py --case layer2 --out DIR`
+  （299008B image / 5424B blob / 140+ patches / 9 reloc）→ 板上
+  `~/bpu_lock.sh timeout -k 2 40 stdbuf -oL ~/test_tae_super DIR 10`；`super_two` 用
+  `--case two`。
 
 ---
 
