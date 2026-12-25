@@ -1037,6 +1037,12 @@ PASS (failures=0)
   - `tae_mm64_si8`（ACU+VPU 基础 hybrid）：image 1,376,256B、blob 1288B、relocs=12、patches=26；graph 输出 vs 静态 `s600_tae_mm64_si8`：`relL2=0.000e+00 bitdiff=0/4096`，**PASS**。
   - `tae_mm64_si8_plus1`（额外插入 1 个 VPU call 段）：image 1,376,256B、relocs=15；graph 输出 vs 静态：`relL2=0.000e+00 bitdiff=0/4096`，**PASS**。
   - 说明 `s600_graph_add_node_ex` 对 hybrid super-task（单 task 多段 ACU/VPU）无需特殊处理；graph 预构建/pin/retarget 流程与普通 kernel 一致。
+- **retarget / copy-node retarget 开销实测**（独立基准，56 个 `vpu_mul` 节点/步、32 个 4KiB copy 节点）：
+  - 普通 56 节点 graph launch（`TRUST_IOVA`，无 retarget）：**10.70 µs/node**（launch-only 599 µs/56 节点）。
+  - 每步对全部 56 节点 `set_node_arg`（dirty）后 launch：**30.83 µs/node**（1726.6 µs/56 节点）→ 每个 retarget 节点约 **+20.1 µs**（`binding_prepare` 重算 IOVA/blob patch/CLEAN + `hb_bpu_task_pt_config`；复用同一 task，不新建 task / 不增加 live task）。
+  - 整步 wall（56 节点设备执行 ~6.2ms）：无 retarget **6292 µs** vs 全 retarget **6855 µs**（**+563 µs，+8.9%**；设备执行与 host 重 patch 部分重叠）；输出正确（maxerr=0）。
+  - 32 个 copy 节点每步全 retarget：整步 996 µs（31.14 µs/node，含 32×4KiB DMA + launch/sync），retarget 本身只改节点字段，额外开销接近 0；输出正确。
+  - 结论：qknorm 每步 56 个 per-pos 表 retarget 的 host 开销约 **1.1ms/步 launch / +0.56ms/步 wall**（相对 97ms FD 约 +0.6%）；若后续成为瓶颈，可做“基址+pos/scalar”kernel 参数（本步零重 patch）或按 changed-arg 的增量 blob patch 优化（当前为全量 patch+pt_config，单次约 20µs）。launch 前统一批量应用（当前实现）已避免 56 次 API 往返。
 - **重试/错误回收**：全局预算满时新 binding 自动走 retarget/回收；`hb_bpu_task_alloc` 若因其它原因失败，`session_acquire_binding` 仍在有 free binding 时回退 retarget（有边界重试），不会泄漏 `ctx->ntasks`/`g_live_tasks`；`test_runtime_capacity` 的 1200 唯一指针集仍按 per-ctx 900 淘汰。
 
 ## 9. 限制与后续
@@ -1079,7 +1085,7 @@ PASS (failures=0)
 
 - **进程级 task 预算**：`S600_MAX_TASKS_GLOBAL=1000` 低于实测 ~1016 硬上限；若进程里还有其它 runtime 之外的 `hb_bpu_task_alloc` 调用或固件可用 task 少于预期，可能仍会失败；此时应降低全局预算或减少 live graph pin。跨 ctx 的 task 回收目前只在同一 ctx 内进行（不跨线程抢占其它 ctx 的 free binding）；若 4 个 ctx 各自强制新绑定且全局满，需要先 sync/关闭/减少某 ctx 的 pin。
 - **hybrid super-task**：runtime 已验证单节点混合 image 可跑、可重复 launch、可 retarget 输出；当前 hybrid emitter 的 `plus2`（无 sync flags 的连续 VPU call）仍会挂起（需 llc-isa 的 ACU↔VPU barrier 协议）；graph 不改变这一硬件/协议限制。`hybrid_emit.py` 的 `plus1` 已验证。
-- **retarget/copy 节点开销**：retarget 复用 task（无新 task）但每次 dirty 节点仍需 `binding_prepare`（重算 IOVA + 重拷/重 patch blob + CLEAN）+ `hb_bpu_task_pt_config`；copy 节点 retarget 只改节点字段，开销接近 0（下一 launch 生效）。实测数据见 §8.13 补充/后续。
+- **retarget/copy 节点开销**：retarget 复用 task（无新 task）但每次 dirty 节点仍需 `binding_prepare`（重算 IOVA + 重拷/重 patch blob + CLEAN）+ `hb_bpu_task_pt_config`，实测约 **+20 µs/retarget 节点**（56 节点/步：launch 30.83 vs 10.70 µs/node；整步 wall +563µs/+8.9%）；copy 节点 retarget 只改节点字段，额外开销接近 0。后续优化方向：kernel 接受“基址+pos/scalar”（避免每步改指针）、或仅对 changed-arg 做增量 blob patch（省掉全量 memcpy/IOVA 重算，仅剩 pt_config）。
 - **arena**：`s600_arena` 是简单 bump allocator，不支持单个子块 free（只能 reset 整块/destroy）；单块仍受 libbpu 单次映射 ~1.7GiB 上限，KV 请按层/块拆分；arena 的 flags 在创建时固定（cacheable 与否），混合 cacheable/non-cacheable 需拆多个 arena。
 - **多核 helper**：`s600_graph_launch_multi`/`sync_multi` 在调用线程顺序操作各 ctx，不创建线程；真正的 4 核并行需要 4 个线程各操作一个 ctx（或由各 ctx 已有 in-flight 重叠）；`stream_wait_events` 跨核仍为 host 等待（无设备 event）。TAE/own 的 4 核 TAE batch 仍按原路径运行。
 - **文档/接口**：`s600_copy_segs_async` 与 `s600_arena_*`、多核 helper 为 7c8a10a 之后新增导出，SDK 需重新打包（符号数将进一步增加）；`S600_OPS_ABI_VERSION` 仍保持 0x000200（纯增量）。

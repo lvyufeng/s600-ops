@@ -3728,6 +3728,10 @@ int s600_copy_segs_async(s600_stream *st, const s600_copy_seg_t *segs,
         fprintf(stderr, "%s: segs is NULL with nsegs=%zu\n", who, nsegs);
         return -1;
     }
+    if (nsegs > SIZE_MAX / sizeof(s600_copy_seg_t)) {
+        fprintf(stderr, "%s: nsegs overflow\n", who);
+        return -1;
+    }
     for (size_t i = 0; i < nsegs; ++i) {
         if (segs[i].bytes && (!segs[i].dst || !segs[i].src)) {
             fprintf(stderr, "%s: segment %zu has NULL dst/src (bytes=%zu)\n",
