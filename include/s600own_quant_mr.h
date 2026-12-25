@@ -20,6 +20,15 @@
  *   (K=256 M=256 currently uses R=16 => 16 tasks; an R>16 K=256 variant
  *    (2 rows/call) was prototyped but not stable and is not emitted.)
  *   R = rows per task; a call handles g rows (g=1 in all emitted kernels).
+ *   Output buffer size is unchanged (M*K bytes); head-major just permutes
+ *   where the wrapper's compaction copy writes each 128 B slice.
+ *   Copy caveat: per task the hm copy job has R*(K/128) segments, at most
+ *   256 (R=16,K=2048 -> 256; R=64,K=512 -> 256); s600_copy_segs_async has
+ *   no fixed low cap (checked up to 256) and the wrapper syncs per task.
+ *   The task output (scratch) is cleaned before compaction; the destination
+ *   is a device buffer consumed by a subsequent VPU task (no host read is
+ *   needed in between; callers reading from CPU should go through
+ *   copy/cache maintenance).
  *
  * API:
  *   int s600_own_quant_mr_supported(int K);
@@ -51,6 +60,16 @@ int s600_own_quant_mr_supported(int K);
 size_t s600_own_quant_mr_in_bytes(int M, int K);
 int s600_own_quant_f16_mr(s600_ctx *ctx, int M, int K, float fixed_scale,
                           const void *x_dev, void *a_i8_dev, double *us);
+/* Head-major output variant: a_i8_dev is [K/128][M][128] int8 (same M*K
+ * bytes, same M*K task inputs).  Q [M,2048] -> [16][M][128], K/V
+ * [L,1024] -> [8][L][128]; K=128 is identical to token-major.  probs
+ * [16*M,Lpad] is already [16][M][Lpad] in row-major, so use the token-major
+ * function for probs.  Implemented in the wrapper compaction copy (no extra
+ * VPU kernel); requires K % 128 == 0 (all supported Ks). */
+int s600_own_quant_f16_mr_hm(s600_ctx *ctx, int M, int K, float fixed_scale,
+                             const void *x_dev, void *a_i8_dev, double *us);
+int s600_own_quant_mr_hm_supported(int K);
+size_t s600_own_quant_mr_hm_in_bytes(int M, int K); /* same value as _mr_in_bytes */
 
 #ifdef __cplusplus
 }

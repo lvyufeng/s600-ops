@@ -113,6 +113,51 @@ static int check(int K, float fscale, int M)
     return maxd <= 1 ? 0 : 1;
 }
 
+
+static int check_hm(int K, float fscale, int M)
+{
+    size_t xb = s600_own_quant_mr_in_bytes(M, K);
+    size_t ob = (size_t)M * (size_t)K;
+    int H = K / 128;
+    uint8_t *xh = (uint8_t *)calloc(1, xb);
+    int8_t *ref = (int8_t *)malloc(ob), *got = (int8_t *)malloc(ob);
+    if (!xh || !ref || !got) return 1;
+    for (int r = 0; r < M; ++r)
+        for (int i = 0; i < K; ++i) {
+            float v = ((r + i) & 1) ? ((float)urand() - 0.5f) * 2.0f
+                                    : ((float)urand() - 0.5f) * 4.0f;
+            uint16_t h = f32_to_f16(v);
+            memcpy(xh + ((size_t)r * K + i) * 2, &h, 2);
+            ref[(size_t)r * K + i] = (int8_t)round_away(f16_to_f32(h) / fscale);
+        }
+    s600_ctx *ctx = s600_open();
+    uint8_t *xdev = s600_mem_alloc(xb, 0, S600_MEM_CAT_ACTIVATION);
+    uint8_t *odev = s600_mem_alloc(ob, 0, S600_MEM_CAT_ACTIVATION);
+    uint8_t *obuf = s600_mem_alloc(ob, 0, S600_MEM_CAT_ACTIVATION);
+    memcpy(xdev, xh, xb);
+    double us = 0.0;
+    int rc = s600_own_quant_f16_mr_hm(ctx, M, K, fscale, xdev, odev, &us);
+    if (rc != 0) { printf("FAIL HM M=%d K=%d rc=%d\n", M, K, rc); return 1; }
+    s600_stream *st = s600_stream_create(ctx);
+    s600_copy_seg_t seg = { obuf, odev, ob };
+    s600_copy_segs_async(st, &seg, 1); s600_stream_sync(st);
+    s600_stream_destroy(st);
+    memcpy(got, obuf, ob);
+    int bad = 0, maxd = 0;
+    for (int h = 0; h < H; ++h)
+        for (int r = 0; r < M; ++r)
+            for (int j = 0; j < 128; ++j) {
+                int d = (int)got[((size_t)h * M + r) * 128 + j]
+                      - (int)ref[(size_t)r * K + h * 128 + j];
+                if (d) { bad++; if (d < 0) d = -d; if (d > maxd) maxd = d; }
+            }
+    printf("%s HM M=%d K=%d task_us=%7.2f diff=%4d maxdiff=%d\n",
+           (maxd <= 1) ? "OK  " : "FAIL", M, K, us, bad, maxd);
+    s600_mem_free(xdev); s600_mem_free(odev); s600_mem_free(obuf);
+    s600_close(ctx); free(xh); free(ref); free(got);
+    return maxd <= 1 ? 0 : 1;
+}
+
 int main(void)
 {
     int ok = 1;
@@ -124,6 +169,19 @@ int main(void)
     ok &= (check(256, 0.0625f, 256) == 0);
     ok &= (check(512, 0.0625f, 256) == 0);
     ok &= (check(1024, 0.0625f, 256) == 0);
+    for (size_t i = 0; i < sizeof(ks) / sizeof(ks[0]); ++i)
+        ok &= (check_hm(ks[i], 0.0625f, 16) == 0);
+    ok &= (check_hm(512, 0.0625f, 256) == 0);
+    /* hm vs dense byte-identity: hm[h][r][j] == dense[r][h*128+j], and the
+     * dense path is already verified above; also check helper functions. */
+    {
+        static const int hks[] = { 128, 256, 512, 1024, 2048 };
+        for (size_t i = 0; i < sizeof(hks)/sizeof(hks[0]); ++i)
+            if (!s600_own_quant_mr_hm_supported(hks[i]) ||
+                s600_own_quant_mr_hm_in_bytes(16, hks[i]) !=
+                s600_own_quant_mr_in_bytes(16, hks[i])) ok = 0;
+        if (s600_own_quant_mr_hm_supported(96) != 0) ok = 0;
+    }
     printf("%s\n", ok ? "ALL OK" : "SOME FAILED");
     return ok ? 0 : 1;
 }

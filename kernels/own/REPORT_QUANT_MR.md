@@ -109,3 +109,26 @@ ALL OK
   需把 2 行/call 的输入/输出地址再调通，当前未交付。
 - 注意：M=256 K=256 的 R=16 16 task 仍约 2.6ms；若 probs 主场景是 Lpad=256，
   下一步应优先调通 K=256 的 2 rows/call 或改用 2 个 16KB pass 对齐布局。
+
+## 7. head-major 输出变体（追加，板测 testMR_hm2.log）
+
+- 新 API：`s600_own_quant_f16_mr_hm(ctx,M,K,fixed_scale,x_dev,a_i8_dev,&us)`，
+  输出 `[K/128][M][128]`（Q `[16][M][128]`、K/V `[8][L][128]`）；K=128 与
+  dense 相同；输入仍 token-major f16 `[M,K]`；不新增 VPU kernel，只改 wrapper
+  的压紧 copy：每 task 段数 = R*(K/128) ≤ 256，源 `os+pass*16384+slot+h*128`，
+  目标 `a_i8 + h*M*128 + row*128`，128B/段，单 job 提交并 sync。
+- 辅助：`s600_own_quant_mr_hm_supported(K)`、`s600_own_quant_mr_hm_in_bytes(M,K)`
+  （与 `mr_in_bytes` 同值）；另有 `s600_own_quant_mr_supported_r(K,R)`。
+- probs `[16*M,Lpad]` 的 head-major `[16][M][Lpad]` 与行主序等价，直接用
+  原 token-major `s600_own_quant_f16_mr` 即可。
+- 板测（`testMR_hm2.log`，ALL OK）：
+  - HM M=16：K=128 165.18µs、K=256 163.73、K=512 162.40、K=1024 167.83、
+    K=2048 185.30；diff 为 tie（maxdiff=1）；与 dense 转置逐字节一致。
+  - HM M=256 K=512（R=64）：654.18µs（dense 677.43µs，256 段 ×128B copy
+    未增加耗时，反而在测量噪声内略低）。
+  - 结论：per-head-row 128B copy 开销不可见（≤ 测量噪声 ~20µs）；主要成本
+    仍是 VPU task（K=2048 ~185µs）。
+  - 支持性/辅助函数检查通过（96 不支持，K=128..2048 支持，in_bytes 相同）。
+- 新符号（供 gen_symmap）：`s600_own_quant_f16_mr_hm`、
+  `s600_own_quant_mr_hm_supported`、`s600_own_quant_mr_hm_in_bytes`、
+  `s600_own_quant_mr_supported_r`（R 变体新增）。

@@ -12440,8 +12440,8 @@ size_t s600_own_quant_mr_in_bytes(int M, int K)
     need = (size_t)(M - p->R) * 2u * (size_t)K + (size_t)p->bucket;
     return need > (size_t)M * 2u * (size_t)K ? need : (size_t)M * 2u * (size_t)K;
 }
-int s600_own_quant_f16_mr(s600_ctx *ctx, int M, int K, float fixed_scale,
-                         const void *x_dev, void *a_i8_dev, double *us)
+static int oqm_run(s600_ctx *ctx, int M, int K, float fixed_scale,
+                   const void *x_dev, void *a_i8_dev, double *us, int hm)
 {
     const oqm_prog_t *p = NULL;
     uint8_t *img = NULL, *bscr = NULL, *os = NULL;
@@ -12484,16 +12484,36 @@ int s600_own_quant_f16_mr(s600_ctx *ctx, int M, int K, float fixed_scale,
         rc = s600_run_ext(ctx, &k, bufs, 3u, &ug);
         if (rc) break;
         total += ug;
-        for (pass = 0; pass < p->passes; ++pass)
-            for (c = 0; c < p->rpp; ++c)
-                for (j = 0; j < p->g; ++j, ++n) {
-                    int row = pass * p->rpp * p->g + c * p->g + j;
-                    size_t slot = (size_t)pass * 16384u + (size_t)(c * p->g + j) * 2u * (size_t)K;
-                    segs[n].dst = (uint8_t *)a_i8_dev + (size_t)(row0 + row) * (size_t)K;
-                    segs[n].src = os + slot;
-                    segs[n].bytes = (size_t)K;
-                }
-        if (n != p->R) { rc = -1; break; }
+        if (!hm) {
+            for (pass = 0; pass < p->passes; ++pass)
+                for (c = 0; c < p->rpp; ++c)
+                    for (j = 0; j < p->g; ++j, ++n) {
+                        int row = pass * p->rpp * p->g + c * p->g + j;
+                        size_t slot = (size_t)pass * 16384u + (size_t)(c * p->g + j) * 2u * (size_t)K;
+                        segs[n].dst = (uint8_t *)a_i8_dev + (size_t)(row0 + row) * (size_t)K;
+                        segs[n].src = os + slot;
+                        segs[n].bytes = (size_t)K;
+                    }
+            if (n != p->R) { rc = -1; break; }
+        } else {
+            int H = K / 128;
+            for (pass = 0; pass < p->passes; ++pass)
+                for (c = 0; c < p->rpp; ++c)
+                    for (j = 0; j < p->g; ++j) {
+                        int row = pass * p->rpp * p->g + c * p->g + j;
+                        size_t slot = (size_t)pass * 16384u + (size_t)(c * p->g + j) * 2u * (size_t)K;
+                        int h;
+                        for (h = 0; h < H; ++h, ++n) {
+                            if (n >= 256) { rc = -1; break; }
+                            segs[n].dst = (uint8_t *)a_i8_dev +
+                                (size_t)h * (size_t)M * 128u + (size_t)(row0 + row) * 128u;
+                            segs[n].src = os + slot + (size_t)h * 128u;
+                            segs[n].bytes = 128u;
+                        }
+                        if (rc) break;
+                    }
+            if (rc || n != p->R * (K / 128)) { rc = rc ? rc : -1; break; }
+        }
         s600_copy_segs_async(st, segs, (size_t)n);
         if (s600_stream_sync(st) != 0) { rc = -1; break; }
     }
@@ -12504,4 +12524,26 @@ out:
     if (bscr) s600_mem_free(bscr);
     if (os) s600_mem_free(os);
     return rc;
+}
+
+int s600_own_quant_f16_mr(s600_ctx *ctx, int M, int K, float fixed_scale,
+                         const void *x_dev, void *a_i8_dev, double *us)
+{
+    return oqm_run(ctx, M, K, fixed_scale, x_dev, a_i8_dev, us, 0);
+}
+
+int s600_own_quant_f16_mr_hm(s600_ctx *ctx, int M, int K, float fixed_scale,
+                            const void *x_dev, void *a_i8_dev, double *us)
+{
+    /* head-major output: [K/128][M][128] */
+    return oqm_run(ctx, M, K, fixed_scale, x_dev, a_i8_dev, us, 1);
+}
+int s600_own_quant_mr_hm_supported(int K)
+{
+    return (K > 0 && (K % 128) == 0 && oqm_pick(K, 0) != NULL) ? 1 : 0;
+}
+size_t s600_own_quant_mr_hm_in_bytes(int M, int K)
+{
+    if ((K % 128) != 0) return 0;
+    return s600_own_quant_mr_in_bytes(M, K);
 }
