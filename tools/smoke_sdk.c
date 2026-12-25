@@ -31,6 +31,13 @@ static const char *const KEY_SYMS[] = {
     "s600_own_rmsnorm_make_rows",
     "s600_own_rope_make_rows",
     "s600_own_silu_mul_make",
+    "s600_own_add_make",
+    "s600_own_add_rows_make",
+    "s600_own_add_rmsnorm_make_rows",
+    "s600_own_qknorm_make_rows",
+    "s600_own_qknorm_big_make_rows",
+    "s600_vpu_tanh_make",
+    "s600_tae_bmm_f32_multi",
     "s600_kernel_vpu_add",
     "s600_kernel_tae_mm64_si8",
 };

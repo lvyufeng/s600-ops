@@ -6,7 +6,8 @@
 核心原则：
 
 - **ISA 编码/生成器、逆向文档、测试与 kernel 源码是私有资产，永远不进入发布包。**
-- 发布包只包含 `libs600ops.so`、`ABI.txt`、`VERSION`、`README.txt`（外加 tarball 的 `.sha256`）。
+- 发布包只包含 `libs600ops.so`、`ABI.txt`、`VERSION`、`README.txt`；对外发布目录
+  `dist/release/` 只放 tarball、`.sha256`、`README.md` 与 `RELEASE_NOTES.md`。
 - 公开仓不能直接沿用当前 `s600-ops` 的历史：当前 git 历史里已经提交过
   `kernels/` 下的生成器与 `docs/` 内部资料。公开仓必须**新开一个仓**，或
   **重写历史**后再公开；见「私有仓 vs 对外发布」。
@@ -23,16 +24,24 @@
 | `dist/ABI.txt` | 导出的 C ABI 符号清单（函数 + `const` 内核数据表），每行一个 |
 | `dist/s600ops-sdk-<ver>-aarch64.tar.gz` | 发布 tarball，内容为 `s600ops-sdk-<ver>-aarch64/` 目录 |
 | `dist/s600ops-sdk-<ver>-aarch64.tar.gz.sha256` | tarball 的 sha256（`sha256sum` 格式，路径为相对名） |
+| `dist/s600ops-sdk-<ver>-aarch64-obf.tar.gz` | 可选：内核字节混淆版 tarball（重建普通版后会被 `dist/` 清理；由 `make_release.sh` 固化） |
+| `dist/release/` | `tools/make_release.sh` 整理的最终上传目录（见 2.5） |
 
 tarball 内目录：
 
 ```
 s600ops-sdk-0.2.0-aarch64/
   libs600ops.so    stripped shared library（依赖 /usr/hobot/lib/libbpu.so）
-  ABI.txt          192 个导出符号（134 个函数 + 58 个 const 内核数据表）
+  ABI.txt          202 个导出符号（144 个函数 + 58 个 const 内核数据表）
   VERSION          0.2.0
   README.txt       简短使用说明
 ```
+
+当前 SDK 版本 **0.2.0**，ABI **0x000200**。相对上一版（192 符号）新增 12 个
+符号、移除 2 个旧的 add_rmsnorm 单行入口（净增 10，共 202）：新增主要来自
+`include/s600own_multiadd.h`、`include/s600own_qknorm_big.h` 两个公开头对应的
+own 融合算子（多行 add、fused add+RMSNorm、qknorm_big），以及
+`s600_tae_bmm_f32_multi`（详见 2.2）。
 
 **SDK 不直接携带 `include/*.h`。** 现有 `include/s600*.h` 带有大量面向内部开发的
 布局/逆向说明注释，不适合原样发布。SDK 消费者可以：
@@ -59,21 +68,22 @@ tar czf - --exclude=.git --exclude=__pycache__ --exclude='*.o' \
     'rm -rf ~/s600-ops-verify && mkdir -p ~/s600-ops-verify && tar xzf - -C ~/s600-ops-verify'
 ```
 
-板端构建与打包：
+板端构建与打包（`make_dist.sh` 自己编译 release 目标，不依赖先 `make`；
+建议从 clean HEAD 构建，避免带上未提交的并发改动）：
 
 ```bash
 cd ~/s600-ops-verify
-make -j8                      # 普通调试/测试库（含 -g）
-bash tools/make_dist.sh       # 生成 dist/ 发布 SDK
+bash tools/make_dist.sh                         # 普通发布 SDK -> dist/
+S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh    # 混淆版 -> 覆盖 dist/
 ```
 
-也可以 `make dist`（等价于 `bash tools/make_dist.sh`）。
+也可以 `make dist` / `make dist-obf`（等价于上面两条）。
 
-可选的内核字节混淆原型（默认关闭，不影响普通 `make dist` 结果）：
+注意 `make_dist.sh` 每次会 `rm -rf dist`，所以连续构建两种版本时后一次会覆盖
+前一次的 tarball。最终整理发布目录请用 `tools/make_release.sh`（见 2.5），它会把
+普通/混淆两种 tarball 都固化到 `dist/release/`。
 
-```bash
-S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh    # 或 make dist-obf
-```
+调试/单元测试库（含 `-g`）仍可用 `make -j8` 后跑 `make bin/tests/<name>`。
 
 ### 2.1 Release 编译参数
 
@@ -105,6 +115,8 @@ S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh    # 或 make dist-obf
 - 头文件及其递归 `#include` 的本地 `.inc` 中的 `extern` 数据声明
   （`s600_kernel_vpu_*`、`s600_kernel_tae_*`）；
 - 单 token-pasting 声明宏（`S600_VPU_OP_DECL(op)` → `s600_vpu_<op>_make[_n]`）；
+- `static inline` 头文件辅助函数（如 `s600_own_add_rmsnorm_fill_in`、
+  `s600_own_qknorm_big_fill_table`）先在头文件里剥掉函数体，不进入导出表；
 - 先剥离注释，因此只出现在注释里的内部 helper 名字不会被误导出。
 
 生成 `dist/s600.map`（`global: ...; local: *;`）和 `dist/ABI.txt`。
@@ -114,9 +126,24 @@ S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh    # 或 make dist-obf
 - 导出但不在头文件声明 → 失败；
 - 实测要求 `nm -D --defined-only` 的结果与 `ABI.txt` 完全一致。
 
-当前为 **192 个符号**（134 个函数 + 58 个 `const s600_kernel_*` 数据表）。
-旧的仅按正则提取函数名的原型会漏掉宏生成的 44 个 `s600_vpu_<op>_make*`
-和 58 个内核数据表；已修复并纳入上述校验。
+公开头列表为：`s600ops.h`、`s600vpu.h`、`s600tae.h`、`s600own.h`、
+`s600own_multiadd.h`、`s600own_qknorm_big.h`。
+
+当前为 **202 个符号**（144 个函数 + 58 个 `const s600_kernel_*` 数据表）。
+相对上一版（192）：
+
+- 新增 12 个：`s600_own_add_bufsize`、`s600_own_add_make`、
+  `s600_own_add_rows_bufsize`、`s600_own_add_rows_make`、`s600_own_add_rows`、
+  `s600_own_add_rmsnorm_rows_bufsize`、`s600_own_add_rmsnorm_make_rows`、
+  `s600_own_qknorm_bufsize`、`s600_own_qknorm_make_rows`、
+  `s600_own_qknorm_big_bufsize`、`s600_own_qknorm_big_make_rows`、
+  `s600_tae_bmm_f32_multi`；
+- 移除 2 个旧的单行 add_rmsnorm 入口：`s600_own_add_rmsnorm_bufsize`、
+  `s600_own_add_rmsnorm_make`；
+- 净增 10，共 202。
+
+旧的仅按正则提取函数名的原型会漏掉宏生成的 `s600_vpu_<op>_make*` 和
+58 个内核数据表，也会误把 `static inline` 辅助函数算进来；现已修复并纳入上述校验。
 
 ### 2.3 Release 暴露面审计
 
@@ -126,19 +153,23 @@ S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh    # 或 make dist-obf
 nm -D --defined-only dist/libs600ops.so | awk '{print $2}' | sort | uniq -c
 readelf -SW dist/libs600ops.so | grep -E '\.(debug|zdebug|symtab|comment)'
 readelf -n dist/libs600ops.so | grep NT_GNU_BUILD_ID
-strings -a dist/libs600ops.so | grep -E '/home/|/Users/|/root/|/tmp/|devbox|drobot|lvyufeng|sunrise|s600-ops|kernels/|docs/|src/|\.py|\.md|GCC:|Ubuntu|clang'
+strings -a dist/libs600ops.so | grep -E '/home/|/Users/|/root/|/tmp/|devbox|drobot|lvyufeng|sunrise|s600-ops|kernels/|docs/|src/|GCC:|Ubuntu|clang'
 ```
 
 当前 release 库的结果：
 
 - 无 `.debug*` / `.symtab` / `.comment` 节；无 `NT_GNU_BUILD_ID`；
 - 上述路径/用户名/主机名/编译器标识 `strings` 检查为空；
-- 动态导出只有 `T`（函数）和 `D`（`const` 数据表）；
+- 动态导出只有 `T`（函数）和 `D`（`const` 数据表）：普通版与混淆版均为
+  `144 T + 58 D = 202`；
 - 仍会保留的字符串是：公开 API 的错误信息（`s600_...: ...`）以及
   `vpu_add`、`tae_bmm48_...` 等内核表调试名（它们在数据表 `.name` 字段里，
   属于运行时数据结构的一部分）。这些不含 ISA 编码/生成器/路径信息，当前接受；
   如后续要进一步收敛，可在私有侧给 `.name` 字段做发布期替换，但那是源码级改动，
   不在本次范围。
+- 审计以**普通版**为准；混淆版的 `.rodata` 是高熵随机字节，`strings` 可能偶然
+  出现极短的类路径片段（如 `.pyQn`），属于随机噪声，不代表字符串泄漏；对混淆版
+  仍应检查完整路径前缀/用户名/工具链标识（上述命令已去掉裸 `.py` 匹配）。
 
 ### 2.4 板端 smoke 测试
 
@@ -156,13 +187,62 @@ gcc -O2 -Wall -Wextra /tmp/smoke_sdk.c -o /tmp/smoke_sdk -ldl
 - `s600_abi_version() == 0x000200`、`s600_version() == "0.2.0"`；
 - 关键符号 `s600_open`/`s600_close`/`s600_run`/`s600_tae_mm_f16`/
   `s600_tae_bmm_f32`/`s600_tae_bmm_f16_qk`/`s600_own_rmsnorm_make_rows`/
-  `s600_own_rope_make_rows`/`s600_own_silu_mul_make` 以及 `s600_kernel_*` 数据表；
+  `s600_own_rope_make_rows`/`s600_own_silu_mul_make`/`s600_own_add_make`/
+  `s600_own_add_rows_make`/`s600_own_add_rmsnorm_make_rows`/
+  `s600_own_qknorm_make_rows`/`s600_own_qknorm_big_make_rows`/
+  `s600_vpu_tanh_make`/`s600_tae_bmm_f32_multi` 以及 `s600_kernel_*` 数据表；
 - `ABI.txt` 中每个符号均可 `dlsym`；
 - 真实执行一次 `s600_open()` + `s600_close()`。
 
 **BPU 纪律**：任何会打开 BPU 的测试（包括 smoke 的 open/close）都必须通过
 `~/bpu_lock.sh <cmd>` 串行执行；不要删除不属于自己的 `/tmp/bpu.lock`，
 不要 `kill -9` BPU 进程（锁脚本通过 `trap EXIT` 清理）。
+
+### 2.5 整理发布目录（`dist/release/`）
+
+`tools/make_release.sh` 负责把最终产物整理成可直接上传发布目录：
+
+```bash
+# 推荐：一次构建混淆版 + 普通版（普通版最后构建，dist/ 根为普通版）
+bash tools/make_release.sh
+
+# 只发普通版（不构建/不附带混淆版）
+bash tools/make_release.sh --no-obf
+
+# 用已经构建好的 tarball 直接整理（不再重编，保持现有 sha256）
+bash tools/make_release.sh \
+  --normal /path/to/s600ops-sdk-0.2.0-aarch64.tar.gz \
+  --obf    /path/to/s600ops-sdk-0.2.0-aarch64-obf.tar.gz
+```
+
+生成的 `dist/release/` 包含：
+
+| 文件 | 说明 |
+|------|------|
+| `s600ops-sdk-0.2.0-aarch64.tar.gz` | 普通版 SDK（默认推荐） |
+| `s600ops-sdk-0.2.0-aarch64.tar.gz.sha256` | 普通版校验和 |
+| `s600ops-sdk-0.2.0-aarch64-obf.tar.gz` | 可选：内核字节混淆版 |
+| `s600ops-sdk-0.2.0-aarch64-obf.tar.gz.sha256` | 混淆版校验和 |
+| `README.md` | 面向使用者的简短说明（内容/兼容性/Torch-FL 用法） |
+| `RELEASE_NOTES.md` | 版本、ABI、校验和、已支持算子、模型/数值验证摘要、混淆说明与限制 |
+
+`make_release.sh` 会校验 tarball 内 `ABI.txt` 的条目数与 `nm -D` 导出一致，
+并重新计算 `.sha256`。**对外发布只上传 `dist/release/` 里的 tarball、`.sha256`、
+`README.md`（可附 `RELEASE_NOTES.md`）；不要上传源码、`ABI.txt` 以外的内部文件
+或私有仓历史。**
+
+本次 0.2.0 发布实测（HEAD `bb18c6d`，板端）：
+
+- 普通版 tarball：910,629 B，`99e02ae00023136d9a4f98cb6afbd8302989eead26a9c1c650c9125e041cb995`；
+  `libs600ops.so` 5,113,768 B；
+- 混淆版 tarball：4,927,862 B，`45826460ece2603f2ec74a46fb42089bfd032b055334c6c3b594e1b048d6e601`；
+  `libs600ops.so` 5,179,304 B。
+
+> 说明：以上 sha256/大小是 clean `bb18c6d` 板端构建并固化到本次 `dist/release/`
+> 的结果。重新构建会因 tar/gzip 时间戳产生不同的 tarball sha256（`--normal/--obf`
+> 复用旧 tarball 时保持不变）；正式发布一律以 `dist/release/*.sha256` 为准，并同步
+> 更新 Torch-FL 的 `DEFAULT_SDK_SHA256`。若基于更新后的 HEAD 发布（例如后续运行时
+> 提交新增了导出符号），需重新运行 `make_release.sh` 并同步更新本节的符号数/校验和。
 
 ---
 
@@ -207,9 +287,10 @@ const char *s600_version(void);       /* 返回 S600_OPS_VERSION */
 ### 方案 A：新开公开发布仓（推荐）
 
 1. 新建空仓（例如 `lvyufeng/s600-ops-sdk` 或组织仓），默认分支如 `main`。
-2. 只提交发布资产：`README.md`（面向用户）、`VERSION`、`ABI.txt`、
-   `s600ops-sdk-<ver>-aarch64.tar.gz` 与 `.sha256`，或把解包后的
-   `libs600ops.so` 放在 `v0.2.0/` 目录并由 release 附件托管。
+2. 只提交发布资产：`README.md`、`RELEASE_NOTES.md`、
+   `s600ops-sdk-<ver>-aarch64[-obf].tar.gz` 与对应 `.sha256`
+   （即 `tools/make_release.sh` 生成的 `dist/release/` 内容）；也可以把
+   tarball 放 release 附件、仓里只留 README 和校验和。
    建议把大文件放 GitHub/OpenI Release 附件，而不是塞进 git 历史。
 3. 首次提交从零开始，**不**把私有仓的 git 历史 push 过去。
 4. 发布前在全新 clone 里复核：无 `kernels/`、`docs/` 内部文档、`src/`、
@@ -232,26 +313,67 @@ const char *s600_version(void);       /* 返回 S600_OPS_VERSION */
 
 ---
 
-## 5. Torch-FL 侧加载约定
+## 5. Torch-FL 侧加载约定（已与 `sdk_loader.py` 对齐）
 
-Torch-FL 的加载器（不在本仓范围）建议按以下优先级解析：
+Torch-FL 的加载器 `torch_fl/accelerator/bpu/sdk_loader.py`（不在本仓范围）已实现，
+当前行为与本节约定一致：
 
-1. `S600OPS_LIB`：直接指向 `libs600ops.so` 的绝对路径；若存在则直接 `dlopen`。
-2. `S600OPS_ROOT`：指向解包后的 SDK 目录（或 tarball 解包根），使用其中的
-   `libs600ops.so`。
-3. `S600OPS_SDK_URL`：远端 tarball URL（例如发布仓 release 资产）。
-   - 校验：`S600OPS_SDK_SHA256` 指定期望 sha256；若未设置，可下载同名
-     `.sha256` 文件解析。校验失败必须拒绝加载。
-   - 缓存路径：`~/.cache/torch_fl/s600ops/<ver>/libs600ops.so`，
-     `<ver>` 取自 tarball 内 `VERSION`（当前 `0.2.0`）；解压时先落到临时目录、
-     校验 sha256 后再原子 rename，避免半包。
-   - 离线/无缓存时回退到 `S600OPS_LIB`/`S600OPS_ROOT`；都不可用时给出明确报错
-     （包含要求的 ABI `0x000200` 与实际库版本）。
-4. 加载后验证：`dlsym("s600_abi_version")` 与 `dlsym("s600_version")` 必须存在，
-   且 `s600_abi_version() == 0x000200`；所有实际使用的符号都应按需 `dlsym`，
-   缺失时报出缺少的符号名。
+解析顺序：
 
-缓存目录只存 `libs600ops.so`（以及可选 `VERSION`/`ABI.txt`），不缓存源码。
+1. `S600OPS_LIB`：显式指向 `libs600ops.so` 的路径；存在则直接使用。
+2. `S600OPS_ROOT`：目录 + `/libs600ops.so`。
+3. `~/.cache/torch_fl/s600ops/<ver>/libs600ops.so`（已有缓存）；`<ver>` 默认
+   `DEFAULT_SDK_VERSION = "0.2.0"`，可用 `S600OPS_SDK_VER` 覆盖。
+4. 下载 `S600OPS_SDK_URL`（`file://` 或 `http(s)`），用 `S600OPS_SDK_SHA256`
+   或内嵌 `DEFAULT_SDK_SHA256` 校验 sha256，加锁解压到临时目录后原子发布到缓存。
+
+相关开关/常量（均已对齐）：
+
+- `S600OPS_SDK_SHA256`（必填或使用内嵌值；64 位十六进制，校验失败拒绝加载）；
+- `S600OPS_SDK_OFFLINE=1` 禁止下载（只用本地/缓存）；无缓存时报错含
+  `network download disabled`；
+- `S600OPS_SDK_CACHE` 覆盖缓存根（默认 `~/.cache/torch_fl/s600ops`）；
+- `S600OPS_SDK_VERBOSE=1` 输出下载/校验日志；
+- `DEFAULT_SDK_ABI = 0x000200`、`DEFAULT_SDK_VERSION = "0.2.0"`、`DEFAULT_SDK_URL`、
+  `DEFAULT_SDK_SHA256` 为 `sdk_loader.py` 顶部常量。
+
+校验与解包：
+
+- 加载后若库导出 `s600_abi_version` / `s600_version`，要求
+  `s600_abi_version() == 0x000200` 且 `s600_version() == 期望版本`（默认 `"0.2.0"`）；
+  旧私有库没有这两个符号时跳过检查。当前 202 符号 SDK 两者都存在，会严格校验。
+- 解包只接受常规文件/目录，拒绝绝对路径、`..`、symlink；在 tarball 内查找
+  `libs600ops.so`，把其同目录的常规文件（`ABI.txt`、`VERSION`、`README.txt`）一起
+  拷入 `<cache>/<ver>/`。本 SDK tarball 的目录结构满足要求。
+- 解析结果写回 `S600OPS_LIB`，随后由 C++ runtime 懒加载。
+
+**发布前需要更新 Torch-FL 内嵌常量**：当前 `sdk_loader.py` 中
+`DEFAULT_SDK_URL = ""`、`DEFAULT_SDK_SHA256 = "6375bdda…"` 仍是旧值。
+发布时把 `DEFAULT_SDK_URL` 指向 `dist/release/s600ops-sdk-0.2.0-aarch64.tar.gz`
+的发布地址，把 `DEFAULT_SDK_SHA256` 换成 `dist/release/` 中普通版 `.sha256`
+（混淆版 `-obf` 不作为默认下载；需要时用户可用 `S600OPS_LIB`/`S600OPS_ROOT`
+或 `S600OPS_SDK_URL` 指定）。在 Torch-FL 仓根执行的一条命令：
+
+```bash
+URL='https://<release-host>/s600ops-sdk-0.2.0-aarch64.tar.gz' \
+SHA='99e02ae00023136d9a4f98cb6afbd8302989eead26a9c1c650c9125e041cb995' \
+python3 - <<'PY'
+import os, re, pathlib
+p = pathlib.Path("torch_fl/accelerator/bpu/sdk_loader.py")
+s = p.read_text()
+url, sha = os.environ["URL"], os.environ["SHA"]
+s, n1 = re.subn(r'^DEFAULT_SDK_URL = .*$', f'DEFAULT_SDK_URL = "{url}"', s, flags=re.M)
+s, n2 = re.subn(r'^DEFAULT_SDK_SHA256 = .*$', f'DEFAULT_SDK_SHA256 = "{sha}"', s, flags=re.M)
+assert n1 == 1 and n2 == 1, (n1, n2)
+p.write_text(s)
+PY
+```
+
+环境变量 `S600OPS_SDK_URL` / `S600OPS_SDK_SHA256` 可在不改代码时覆盖内嵌值，
+但 sha256 必须始终与发布 `.sha256` 一致。板上已验证 loader 用
+`S600OPS_SDK_URL=file:///…/s600ops-sdk-0.2.0-aarch64.tar.gz` +
+`S600OPS_SDK_SHA256=<普通版 sha>` 可完成下载→校验→解压到缓存→加载并通过
+ABI/版本检查。
 
 ---
 
@@ -262,7 +384,9 @@ Torch-FL 的加载器（不在本仓范围）建议按以下优先级解析：
 - 真正敏感的是 **ISA 指令编码/生成器**（`kernels/own/*.py`、`kernels/vpu/*.py`、
   `kernels/tae/*.py` 及 IR），它们只在私有仓，**不进入 SDK**。
 - `libs600ops.so` 里仍以明文/压缩形式嵌入了 kernel image/blob 字节：
-  - own：`own_*_img_*` / `own_*_blob_*`（raw）；
+  - own：`own_*_img_*` / `own_*_blob_*`（raw；包括 silu/rmsnorm/rope/qknorm/
+    qknorm_big/multiadd/add 等 `own_silu_*`、`own_rms_*`、`own_rope_*`、
+    `own_qkn_*`、`own_qknb_*`、`own_madd_*`、`own_add_*`）；
   - TAE：`blob_*`、`high_*`、`bufs_*`/`patches_*`/`reloc_*` 表，以及
     `shared_*lz4` 共享常量区；
   - VPU：`s600__*` 下的 image/blob/text/cmd/bufs/patches/base_reloc/tpl 表
@@ -280,8 +404,9 @@ Torch-FL 的加载器（不在本仓范围）建议按以下优先级解析：
 
 1. 读取未 strip 的 `dist/build/libs600ops.stage.so`，用 `nm -S -P` 找出
    `.rodata` 中的内核数据符号（`own_*`、`blob_*`、`high_*`、`bufs_*`、
-   `patches_*`、`reloc_*`、`s600__*`、`shared_*`），当前命中 **2694 段、
-   4,090,782 字节**。
+   `patches_*`、`reloc_*`、`s600__*`、`shared_*`），当前命中 **2789 段、
+   4,773,150 字节**（含新增的 `own_madd_*`/`own_qknb_*`/`own_qkn_*`/
+   `own_add_*`；普通版 `.rodata` 中仅剩 45 KB 左右的小型内部表未覆盖）。
 2. `--emit-c` 生成 `dist/build/sdk_unmask.c`：包含每段的文件偏移/长度/种子、
    按 ELF `PT_LOAD` 的 `p_align`（本板 64 KiB 页！）对齐的 mprotect 页表，
    以及一个 `__attribute__((constructor(101)))` 构造器。
@@ -296,13 +421,19 @@ Torch-FL 的加载器（不在本仓范围）建议按以下优先级解析：
 
 - **没有修改任何 `src/` 源码**；只增加了一个发布期生成并链接的构造器对象。
   默认 `make dist` 不启用，库行为与未混淆版本一致。
-- 实测（板端）：混淆后的 `dist/libs600ops.so` 通过 smoke（192 符号、open/close、
-  ABI/版本）以及把 `tests/test_own_silu_mul.c` 直接链接到该 `.so` 的功能测试
-  （7 个 bucket 全部 `OK`，任务耗时与未混淆版本相当）。
+- 实测（板端，HEAD `bb18c6d`）：混淆后的 `dist/libs600ops.so` 通过 smoke
+  （202 符号全部 `dlsym`、open/close、ABI/版本），以及直接链接该 `.so` 的两个
+  own 测试：`tests/test_own_multiadd.c`（add_rows 全部 `bit_mismatch=0`，
+  add_rmsnorm `maxulp=0.50`）与 `tests/test_own_qknorm_big.c`
+  （rows 32/64/128/256 与 rows=16 切分逐位一致 `bit_diff=0`），均 `ALL OK`；
+  task 耗时与普通版同一量级：例如 `add_rows rows=16` 普通版 181.2 µs /
+  混淆版 181.6 µs，`add_rmsnorm rows=1` 342.9 µs / 358.4 µs（板端有并发负载
+  抖动）；混淆只在加载期一次性 XOR 约 4.77 MB，运行期无逐次开销。
 - 明文检查：在未混淆 `.so` 中 `blob_mm32_si8` 的 32 字节片段，在混淆后 `.so` 中
   已不存在。
 - **代价**：混淆后大量原本为 0 的 image padding 变成高熵数据，tarball 从约
-  0.87 MB 涨到约 4.24 MB（`.so` 本身约 4.39 MB → 4.46 MB）。如果发布体积敏感，
+  0.91 MB 涨到约 4.93 MB（普通版 910,629 B / `.so` 5,113,768 B；混淆版
+  4,927,862 B / `.so` 5,179,304 B；本次 0.2.0 构建）。如果发布体积敏感，
   可只混淆非零/已压缩的 blob 段，或保持默认关闭。
 - 构造器在加载时临时把包含 `.text` 的页（本板第一个 `PT_LOAD` 是 `R E` 整体）
   改为 RW，随后恢复 `R|X`；加载期单线程，构造器自身代码位于另一页，实测安全。
