@@ -245,9 +245,15 @@ static int test_f16_headmajor(s600_ctx *ctx)
     }
     for (size_t i = 0; i < 16u * 128u; ++i)
         qh[i] = f2h((float)((urand() * 2 - 1) * 0.8));
-    for (size_t i = 0; i < kvn; ++i) {
-        kh[i] = f2h((float)((urand() * 2 - 1) * 1.5));
-        vh[i] = f2h((float)((urand() * 2 - 1) * 1.5));
+    for (int h = 0; h < 16; h += 2) {
+        for (size_t i = 0; i < stride16; ++i) {
+            uint16_t a = f2h((float)((urand() * 2 - 1) * 1.5));
+            uint16_t b = f2h((float)((urand() * 2 - 1) * 1.5));
+            kh[(size_t)h * stride16 + i] = a;
+            kh[(size_t)(h + 1) * stride16 + i] = a;
+            vh[(size_t)h * stride16 + i] = b;
+            vh[(size_t)(h + 1) * stride16 + i] = b;
+        }
     }
     void *qd = alloc_f0(16u * 128u * 2);
     void *kd = alloc_f0(kvn * 2), *vd = alloc_f0(kvn * 2);
@@ -318,6 +324,61 @@ static int test_f16_headmajor(s600_ctx *ctx)
                 }
             }
             double rpv = rel_l2(gout, acc, 16u * 128u);
+            /* Regression: at L=19 the f16 path must be bit-identical to the
+             * old f32 path (after folding scale into A quantization) for QK
+             * and for both PV outputs. */
+            if (L == 19) {
+                size_t qkn = 16u * 128u * (size_t)L;
+                float *qf = (float *)malloc(16u * 128u * 4);
+                float *kfT = (float *)malloc(qkn * 4);
+                float *vf = (float *)malloc(16u * (size_t)L * 128u * 4);
+                float *old_sc = (float *)malloc(sn * 4);
+                float *old_pv = (float *)malloc(16u * 128u * 4);
+                float *new_pv32 = (float *)malloc(16u * 128u * 4);
+                void *p32d = alloc_f0(16u * 128u * 4);
+                for (int h = 0; h < 16; ++h) {
+                    for (int k = 0; k < 128; ++k)
+                        qf[h * 128 + k] = h2f(qh[h * 128 + k]) * scale;
+                    for (int k = 0; k < 128; ++k)
+                        for (int n = 0; n < L; ++n)
+                            kfT[((size_t)h * 128 + k) * (size_t)L + n] =
+                                h2f(kh[(size_t)h * stride16 +
+                                       (size_t)n * 128 + k]);
+                    for (int n = 0; n < L; ++n)
+                        for (int d = 0; d < 128; ++d)
+                            vf[((size_t)h * (size_t)L + n) * 128 + d] =
+                                h2f(vh[(size_t)h * stride16 +
+                                       (size_t)n * 128 + d]);
+                }
+                s600_tae_bmm_f32(ctx, 16, 1, 128, L, qf, kfT, old_sc);
+                s600_tae_bmm_f32(ctx, 16, 1, L, 128, probs, vf, old_pv);
+                rc |= s600_tae_bmm_f16_pv_f32(ctx, L, pd, vd, nkv, stride,
+                                              (float *)p32d);
+                memcpy(new_pv32, p32d, 16u * 128u * 4);
+                double mqk = 0, mpv32 = 0, mpv16 = 0;
+                for (size_t i = 0; i < sn; ++i) {
+                    double d = fabs((double)scores[i] - old_sc[i]);
+                    if (d > mqk)
+                        mqk = d;
+                }
+                for (int i = 0; i < 16 * 128; ++i) {
+                    double d32 = fabs((double)new_pv32[i] - old_pv[i]);
+                    double d16 = fabs((double)gout[i] -
+                                      (double)h2f(f2h(old_pv[i])));
+                    if (d32 > mpv32)
+                        mpv32 = d32;
+                    if (d16 > mpv16)
+                        mpv16 = d16;
+                }
+                printf("  f16-vs-f32 L19 nkv=%2d QK max=%.3e "
+                       "PV32 max=%.3e PV16 max=%.3e\n",
+                       nkv, mqk, mpv32, mpv16);
+                if (mqk != 0.0 || mpv32 != 0.0 || mpv16 != 0.0)
+                    rc = 1;
+                hb_bpu_mem_free((bpu_addr_t)(uintptr_t)p32d);
+                free(qf); free(kfT); free(vf); free(old_sc);
+                free(old_pv); free(new_pv32);
+            }
             int iters = L <= 64 ? 20 : 10;
             for (int w = 0; w < 2; ++w) {
                 s600_tae_bmm_f16_qk(ctx, L, qd, kd, nkv, stride, scale, sd);

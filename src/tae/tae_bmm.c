@@ -1156,7 +1156,7 @@ static void f16_qk_b_gen(void *vctx, int h)
     }
 }
 
-static void f16_qk_prepare_a(const uint16_t *q, int gqa)
+static void f16_qk_prepare_a(const uint16_t *q, int gqa, float scale)
 {
     for (int h = 0; h < BMM_HEADS; ++h) {
         uint16_t hb[128];
@@ -1165,7 +1165,10 @@ static void f16_qk_prepare_a(const uint16_t *q, int gqa)
         float v[128];
         float amax = 0.0f;
         for (int k = 0; k < 128; ++k) {
-            float x = bmm_h2f(hb[k]);
+            /* Fold scale into A before amax/int8 quantization, matching the
+             * f32 path (qf = q.float() * scale) so both paths quantize the
+             * same f32 values. */
+            float x = bmm_h2f(hb[k]) * scale;
             v[k] = x;
             float ax = x < 0.0f ? -x : x;
             if (ax > amax)
@@ -1216,7 +1219,7 @@ static int s600_tae_bmm_f16_qk_impl(s600_ctx *ctx, int L,
     if (bmm_ensure_long() != 0)
         return -2;
     int gqa = n_kv_heads == 8;
-    f16_qk_prepare_a(q_f16, gqa);
+    f16_qk_prepare_a(q_f16, gqa, scale);
     size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 128;
     memcpy(g_laq_dev, g_laq, aq_bytes);
     hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_laq_dev, aq_bytes,
@@ -1274,7 +1277,7 @@ static int s600_tae_bmm_f16_qk_impl(s600_ctx *ctx, int L,
                                cq + ((size_t)(base_slot + 2) * 16 * 64) +
                                    roff,
                                (size_t)cnt * sizeof(float));
-                        float sa = g_long_sa[h] * scale;
+                        float sa = g_long_sa[h];
                         for (int n = 0; n < cnt; ++n) {
                             float acc = 65536.0f * o0[n] +
                                         256.0f * (o1[n] + o2[n]);
@@ -1296,7 +1299,7 @@ static int s600_tae_bmm_f16_qk_impl(s600_ctx *ctx, int L,
                 memcpy(o2, cq + (size_t)(base_slot + 2) * 16 * 64,
                        (size_t)qc.cnt0 * sizeof(float));
                 const float *sb = g_long_sb + (size_t)h * 64;
-                float sa = g_long_sa[h] * scale;
+                float sa = g_long_sa[h];
                 for (int n = 0; n < qc.cnt0; ++n) {
                     float acc = 65536.0f * o0[n] +
                                 256.0f * (o1[n] + o2[n]);
@@ -1501,9 +1504,9 @@ static void f16_pv_task_gen(void *vctx, int h)
 static int s600_tae_bmm_f16_pv_impl(s600_ctx *ctx, int L,
                                     const float *probs, const uint16_t *v_f16,
                                     int n_kv_heads, size_t v_head_stride,
-                                    uint16_t *out_f16)
+                                    uint16_t *out_f16, float *out_f32)
 {
-    if (!ctx || L < 1 || !probs || !v_f16 || !out_f16 ||
+    if (!ctx || L < 1 || !probs || !v_f16 || (!out_f16 && !out_f32) ||
         (n_kv_heads != 8 && n_kv_heads != 16) ||
         v_head_stride < (size_t)L * 128)
         return -1;
@@ -1608,10 +1611,14 @@ static int s600_tae_bmm_f16_pv_impl(s600_ctx *ctx, int L,
             }
         }
     }
-    uint16_t outbuf[BMM_HEADS * 128];
-    for (int i = 0; i < BMM_HEADS * 128; ++i)
-        outbuf[i] = bmm_f2h(acc[i]);
-    memcpy(out_f16, outbuf, sizeof(outbuf));
+    if (out_f16) {
+        uint16_t outbuf[BMM_HEADS * 128];
+        for (int i = 0; i < BMM_HEADS * 128; ++i)
+            outbuf[i] = bmm_f2h(acc[i]);
+        memcpy(out_f16, outbuf, sizeof(outbuf));
+    }
+    if (out_f32)
+        memcpy(out_f32, acc, sizeof(acc));
     return 0;
 }
 
@@ -1630,7 +1637,16 @@ int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
 {
     s600__tae_bmm_init_static();
     return s600_tae_bmm_f16_pv_impl(ctx, L, probs_f32, v_f16, n_kv_heads,
-                                    v_head_stride, out_f16);
+                                    v_head_stride, out_f16, NULL);
+}
+
+int s600_tae_bmm_f16_pv_f32(s600_ctx *ctx, int L, const float *probs_f32,
+                            const uint16_t *v_f16, int n_kv_heads,
+                            size_t v_head_stride, float *out_f32)
+{
+    s600__tae_bmm_init_static();
+    return s600_tae_bmm_f16_pv_impl(ctx, L, probs_f32, v_f16, n_kv_heads,
+                                    v_head_stride, NULL, out_f32);
 }
 
 /* Exact-shape (four Qwen3 shapes) synchronous helpers, shared by the

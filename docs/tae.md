@@ -643,6 +643,14 @@ torchfl 报告 113 次 `linear_batch`/步共 60–65ms 且 1/2/3/4 核几乎相�
 host A/c_f16 的 `test_tae_mm_batch` 也一致（2 核 30.79+3.27≈34.1ms，
 4 核 28.9+3.1≈32.0ms）；`M=16`/混合 batch 探针 rc=0，采样 rel ~1e-3
 （f16 输出舍入）。torchfl 修复 ctx 后用新库复测 C2≈34.7、C4≈30.7ms。
+后续 executor 集成中还发现：Runtime 主 ctx 在 prefill 后占满
+`S600_MAX_TASKS=900`，全局 `hb_bpu_task_alloc` 约 1016 导致 batch 两 ctx
+只能常驻 49/68 个 binding、rebind≈172/步（`linear_batch` 59.6–64.6ms）。
+torchfl 在首次 step 前调用 `s600_reset(main_ctx)` 后，Runtime ntasks
+900→19，batch 两 ctx 回到 169/169、rebind 停止增长，`linear_batch`
+64.6→43.6ms、单步 351.9→329.6ms（reset 一次性 15.9ms）；当前无需改
+Runtime 的 task budget（`S600_MAX_TASKS` 仍可用 `-DS600_MAX_TASKS=N`
+编译期覆盖，运行期 `S600_TASK_BUDGET` 仅作后续可选项）。
 
 ## 7. Qwen3 attention 批矩阵乘（bmm）：TAE 矩阵单元
 
@@ -902,7 +910,8 @@ sdpa_k 9.61 + sdpa_v 8.75 + sdpa_q 7.90 + sdpa_flat 2.03 + sdpa_cast
 /* QK^T：q_f16=[16,128]；k_f16 为 head-major cache 头指针；L=有效 key 数；
  * n_kv_heads=8（GQA，128 keys/launch）或 16（通用，64 keys/launch）；
  * k_head_stride 为相邻 KV head 之间的 uint16 元素数（>= L*128）；
- * scale 在 host 合并时以 f32 乘到 scores；scores_f32 为 packed [16,L]。 */
+ * scale 在 A 量化前折进 f32 Q（等价旧 f32 路径的 q.float()*scale），
+ * scores_f32 为 packed [16,L]。 */
 int s600_tae_bmm_f16_qk(s600_ctx *ctx, int L,
                         const uint16_t *q_f16, const uint16_t *k_f16,
                         int n_kv_heads, size_t k_head_stride, float scale,
@@ -912,6 +921,11 @@ int s600_tae_bmm_f16_qk(s600_ctx *ctx, int L,
 int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
                         const uint16_t *v_f16, int n_kv_heads,
                         size_t v_head_stride, uint16_t *out_f16);
+/* 可选：PV 输出 f32（packed [16,128]），不做 f16 舍入；调用方自行转 f16
+ * 时与旧 f32 bmm 路径同舍入。 */
+int s600_tae_bmm_f16_pv_f32(s600_ctx *ctx, int L, const float *probs_f32,
+                            const uint16_t *v_f16, int n_kv_heads,
+                            size_t v_head_stride, float *out_f32);
 ```
 
 **布局/stride 约定（单位均为 uint16 元素，不是字节）**：
@@ -949,20 +963,52 @@ s600_tae_bmm_f16_pv(ctx, L, probs,
 **C 探针实测（flag0 f16 head-major cache，`head_stride=2*max_seq*128`，
 非零随机；`test_tae_bmm_long` 已包含该回归）**：
 
-| L | nkv | QK (ms) | PV (ms) | relQK (f32) | relPV (f16 out) |
+| L | nkv | QK (ms) | PV (ms) | relQK vs CPU | relPV (f16 out) vs CPU |
 |---|---|---|---|---|---|
-| 19 | 8 | 0.413 | 0.344 | 2.57e-5 | 2.06e-4 |
-| 64 | 8 | 0.565 | 0.504 | 2.63e-5 | 2.11e-4 |
-| 128 | 8 | 0.757 | 0.713 | 2.66e-5 | 2.12e-4 |
-| 256 | 8 | 1.480 | 1.438 | 2.71e-5 | 2.15e-4 |
-| 19 | 16 | 0.475 | 0.395 | 2.75e-5 | 2.03e-4 |
-| 128 | 16 | 1.249 | 1.076 | 2.77e-5 | 2.24e-4 |
+| 19 | 8 | 0.414 | 0.350 | 2.82e-5 | 2.15e-4 |
+| 128 | 8 | 0.620 | 0.559 | 2.72e-5 | 2.12e-4 |
+| 256 | 8 | 1.160 | 1.128 | 2.71e-5 | 2.10e-4 |
+| 19 | 16 | 0.441 | 0.360 | 2.82e-5 | 2.15e-4 |
+| 128 | 16 | 1.106 | 1.050 | 2.72e-5 | 2.12e-4 |
+| 256 | 16 | 2.120 | 2.109 | 2.71e-5 | 2.10e-4 |
 
-QK 精度 ~2.6e-5（与 f32 长 bmm 同级的 3-term hi/lo）；PV 的 rel 2.1e-4
-来自 f16 输出舍入（内部 f32 累加精度同 f32 路径）。L=19 时 QK+PV=
-0.757ms/layer（28 层≈21.2ms），与旧 f32 bmm 的 0.40+0.36 同速，但整个
-sdpa_extra（30.7ms/步）和 bmm 内 K^T f32 拷贝都省掉；torchfl 接入后由
-其完整 executor 验证 token/logit（预期 0.0）。
+**与旧 f32 path / CPU double 的关系（`cmp_f16_cpu_probe`，nkv=8）**：
+- 早先 f16 QK 在 host combine 处才乘 `scale`，与旧 f32 路径
+  （`q.float()*scale` 后再量化）相比 rel≈2.5e-6；现在把 `scale` 折进 A
+  量化后，**QK 与旧 f32 path 逐位相同**（L=19/65/128/129/256，
+  old-vs-new max=0）；两者 vs CPU double 都是 2.5–2.8e-5（3-term int8
+  量化误差）。
+- PV 在 L=19/65/129/256 时与旧 f32 path 的 f32 累加结果及 f16 输出
+  **逐位相同**；**只有 L=128** 有一处极小的差异，原因已定位：旧
+  `s600_tae_bmm_f32` 的 dispatch 先判断 QK long（`M==1 && K==128 &&
+  N>0`），所以 `(M=1,K=128,N=128)` 的 PV 调用被路由到 QK kernel
+  （`P[1x128] @ V[128x128]`，数学上仍是 P@V，但按一个 128-key 块量化），
+  而新 `s600_tae_bmm_f16_pv` 按 PV-GQA 的 2×64-key 块量化；两者对 CPU
+  double 的 rel 分别为旧 9.88e-5 / 新 7.86e-5（新更准），f32 互差
+  rel=8.82e-5、max=1.65e-4，f16 输出差 1 ULP（4.88e-4）。旧路径只在
+  L=128 有该路由，L=19/65/129/256 都走 PV 分支且与 f16 逐位一致。
+- 因此 L=128 合成重复 KV 的 token 翻转不是 f16 QK 分块/GQA 的另一个
+  scale 错误（QK 在 L=128 已逐位相同），而是上述旧/新 PV 量化分块差异
+  在病态重复输入下经 28 层放大；新路径对 CPU 更准。`s600_tae_bmm_f16_pv_f32`
+  不改变该分块差异，所以也不能“修复” L=128 合成 token。若需与旧 path
+  在 L=128 完全逐位一致，只能让 f16 PV 在 L=128 复刻旧 QK 分支的
+  128-key 量化（不推荐）；当前将其记为已知限制。
+- `s600_tae_bmm_f16_pv_f32`（输出 f32，8KB）与 f16 输出版耗时相同
+  （L=19 0.347ms，L=128 0.566 vs 0.573ms，L=256 1.101 vs 1.097ms），
+  仅多 4KB 写回、省一次 f16 转换；需要与旧 path 完全同舍入时可用它再
+  自行 cast 到 f16。
+
+L=19 时 QK+PV=0.764ms/layer（28 层≈21.4ms），与旧 f32 bmm 的
+0.40+0.36 同速，但整个 sdpa_extra（30.7ms/步）和 bmm 内 K^T f32 拷贝
+都省掉；`test_tae_bmm_long` 已加入 L=19 f16-vs-f32 逐位回归（QK/PV32/PV16
+max=0.0）。torchfl 完整 executor 实测（2 核）：单步 logit 与旧 f32 path
+**逐位相同（max=0.0）**；合成重复 KV 65/256 恢复，L=128 因上述 1-ULP
+差异仍会翻转（病态测试，new 更接近 CPU）；真实 16/64 步生成 token 全
+一致；`pv_f32` 默认关闭（开启后 L=128 仍翻、单步 +14ms，可用
+`FLAGOS_S600_BMM_F16_PV_F32=1` 打开）。
+**已知限制**：L=128 的 PV 与旧 f32 path 存在上述旧 dispatch 路由造成的
+量化分块差异（新更接近 CPU double），合成重复 KV 的 L=128 病态用例可能
+翻转；L=19/65/129/256 以及真实生成与旧 f32 path 逐位一致。
 
 **长 kv_len softmax（复用现有 VPU 桶，已落到 `src/vpu/vpu_reduce.c`）**
 

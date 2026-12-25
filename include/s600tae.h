@@ -261,7 +261,10 @@ int s600_tae_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
  *               include max_seq padding (e.g. max_seq*128, or
  *               2*max_seq*128 to address the even heads of an already
  *               GQA-expanded 16-head cache).  Must be >= L*128.
- *   - scale:    QK score scale (e.g. 1/sqrt(128)); applied on the host.
+ *   - scale:    QK score scale (e.g. 1/sqrt(128)); folded into the f32 Q
+ *               values before amax/int8 quantization, matching the f32
+ *               path's qf = q.float() * scale so both paths quantize the
+ *               same f32 values.
  *   - scores_f32: packed [16, L] f32 output (row stride L).
  *   - probs_f32:  packed [16, L] f32 softmax output (row stride L).
  *   - v_f16:    same head-major layout as k_f16.
@@ -277,6 +280,12 @@ int s600_tae_bmm_f16_qk(s600_ctx *ctx, int L, const uint16_t *q_f16,
 int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
                         const uint16_t *v_f16, int n_kv_heads,
                         size_t v_head_stride, uint16_t *out_f16);
+/* Same as s600_tae_bmm_f16_pv but writes packed [16,128] f32 instead of f16
+ * (no output f16 rounding; caller may cast to f16 itself identically to
+ * the old f32 bmm path).  Exactly one of out_f16 / out_f32 is required. */
+int s600_tae_bmm_f16_pv_f32(s600_ctx *ctx, int L, const float *probs_f32,
+                            const uint16_t *v_f16, int n_kv_heads,
+                            size_t v_head_stride, float *out_f32);
 
 #ifdef __cplusplus
 }
