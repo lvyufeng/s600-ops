@@ -56,6 +56,7 @@
 #include <hb_bpu.h>
 #include <hb_bpu_mem.h>
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -148,6 +149,7 @@ typedef struct {
     hb_bpu_task_t task;
     int task_ok;
     int inflight;       /* 1 while an async job owns this task handle */
+    uint32_t pins;      /* live graph nodes pinning this cached binding */
     uint64_t id;        /* stable id, used to find the binding on completion */
     uint64_t last_used; /* LRU stamp within session/ctx */
     uint32_t blob_cap;  /* allocated bytes in blob_copy */
@@ -228,6 +230,51 @@ struct s600_stream {
     s600_stream *next;
 };
 
+struct s600_event;
+struct s600_graph;
+struct s600_copy_job;
+
+typedef struct {
+    uint32_t off;
+    uint32_t width;
+    uint64_t value;
+} s600_graph_scalar;
+
+typedef struct {
+    const s600_kernel_t *kernel;
+    void **bufs;          /* copied pointer array */
+    size_t nbufs;
+    uint64_t clean_mask;
+    uint64_t invalidate_mask;
+    uint64_t retarget_mask; /* bits of args allowed to change per launch */
+    s600_graph_scalar *scalars;
+    size_t nscalars;
+    size_t scalar_cap;
+    int scalar_dirty;
+    s600_session *session;/* pinned EXT session */
+    uint64_t binding_id;  /* pinned binding id within session */
+    kinfo_t ki;
+    int pinned;
+    int dirty;            /* an arg changed after finalize; retarget at launch */
+    int is_copy;          /* 1: DMA copy node, kernel/session unused */
+    void *copy_dst;
+    const void *copy_src;
+    size_t copy_bytes;
+} s600_graph_node;
+
+struct s600_graph {
+    uint32_t magic;
+    s600_ctx *ctx;        /* NULL after reset/purge/close invalidation */
+    struct s600_graph *next;
+    s600_graph_node *nodes;
+    size_t nnodes;
+    size_t cap;
+    int finalized;
+    uint64_t pending;     /* launched BPU jobs not yet completed */
+    int has_copy;         /* graph contains at least one copy node */
+    int last_error;
+};
+
 typedef struct s600_job {
     uint32_t magic;
     struct s600_job *next;
@@ -243,6 +290,7 @@ typedef struct s600_job {
     uint64_t copy_out_buf_sz;  /* copy: OUT buffer size at submit time */
     int image_legacy;          /* image placement at submit time */
     uint32_t slot_idx;         /* arena slot index at submit time */
+    struct s600_graph *graph;  /* non-NULL for graph-launched jobs */
 } s600_job;
 
 /* Small direct-mapped cache of kernel validation results (scan_kernel()).
@@ -287,6 +335,27 @@ struct s600_ctx {
     uint64_t next_binding_id;
     s600_kinfo_cache_t kinfo_cache[S600_KINFO_CACHE];
     s600_job *job_free; /* recycled async job descriptors */
+
+    /* Event / copy completion state (cross-thread wait support). */
+    pthread_mutex_t sync_mu;
+    pthread_cond_t sync_cv;
+    pthread_t owner_thread;
+    int owner_valid;
+
+    /* Device copy engine: per-ctx worker + FIFO of DMA jobs. */
+    pthread_t copy_thread;
+    int copy_thread_started;
+    int copy_stop;
+    struct s600_copy_job *copy_head;
+    struct s600_copy_job *copy_tail;
+    uint64_t copy_issued;       /* jobs queued so far */
+    uint64_t copy_done;         /* jobs completed (in order) */
+    uint64_t copy_errors;       /* cumulative failed jobs */
+    uint64_t copy_last_fail_seq;/* copy_done value of last failed job */
+
+    /* Live graphs bound to this ctx (invalidated by reset/purge/close). */
+    struct s600_graph *graphs;
+    struct s600_graph *capture_graph; /* non-NULL while graph capture active */
 };
 
 /* Process-wide packed image arena.  The BPU firmware latches the image
@@ -343,6 +412,331 @@ static pthread_mutex_t g_image_lock = PTHREAD_MUTEX_INITIALIZER;
  * this counter and refuse/cross-drain conservatively. */
 static uint64_t g_inflight_total;
 
+/* ------------------------------------------------------------------ */
+/* Unified BPU memory manager                                          */
+/* ------------------------------------------------------------------ */
+/* All runtime-owned BPU allocations and s600_mem_alloc() blocks are tracked
+ * by one process-wide manager.  Freed blocks enter a bounded reuse pool by
+ * default; s600_mem_purge_pool() returns them to libbpu.  Per-category
+ * accounting covers weights/KV/activations/tables allocated through the
+ * public API (TAE/own pools that still call hb_bpu_mem_alloc directly are not
+ * tracked until they migrate). */
+#ifndef S600_MEM_POOL_LIMIT
+#define S600_MEM_POOL_LIMIT (16u * 1024u * 1024u)
+#endif
+#define S600_MEM_POOL_MAX_BLOCKS 256u
+
+typedef struct {
+    void *ptr;
+    size_t bytes;
+    uint32_t flags;
+    uint8_t cat;
+    uint8_t pooled; /* 1: owned by manager but free in reuse pool */
+} s600_mem_rec;
+
+static pthread_mutex_t g_mem_lock = PTHREAD_MUTEX_INITIALIZER;
+static s600_mem_rec *g_mem_recs;
+static size_t g_mem_nrecs;
+static size_t g_mem_cap;
+static s600_mem_stats_t g_mem_stats = {
+    .pool_limit_bytes = S600_MEM_POOL_LIMIT,
+};
+
+static void mem_update_peaks_locked(uint8_t cat)
+{
+    if (g_mem_stats.in_use_bytes > g_mem_stats.peak_in_use_bytes)
+        g_mem_stats.peak_in_use_bytes = g_mem_stats.in_use_bytes;
+    if (g_mem_stats.mapped_bytes > g_mem_stats.peak_mapped_bytes)
+        g_mem_stats.peak_mapped_bytes = g_mem_stats.mapped_bytes;
+    if (cat < S600_MEM_CAT_COUNT) {
+        uint64_t cur = g_mem_stats.cat[cat].in_use_bytes +
+                       g_mem_stats.cat[cat].pooled_bytes;
+        if (cur > g_mem_stats.cat[cat].peak_bytes)
+            g_mem_stats.cat[cat].peak_bytes = cur;
+    }
+}
+
+static s600_mem_rec *mem_find_locked(const void *ptr)
+{
+    for (size_t i = 0; i < g_mem_nrecs; ++i) {
+        if (g_mem_recs[i].ptr == ptr)
+            return &g_mem_recs[i];
+    }
+    return NULL;
+}
+
+static void mem_remove_locked(size_t idx)
+{
+    if (idx != g_mem_nrecs - 1)
+        g_mem_recs[idx] = g_mem_recs[g_mem_nrecs - 1];
+    g_mem_nrecs--;
+}
+
+/* Return one pooled record to libbpu.  Caller holds g_mem_lock. */
+static void mem_evict_one_locked(size_t idx)
+{
+    s600_mem_rec r = g_mem_recs[idx];
+    mem_remove_locked(idx);
+    if (r.bytes <= g_mem_stats.pooled_bytes)
+        g_mem_stats.pooled_bytes -= r.bytes;
+    else
+        g_mem_stats.pooled_bytes = 0;
+    if (r.bytes <= g_mem_stats.mapped_bytes)
+        g_mem_stats.mapped_bytes -= r.bytes;
+    else
+        g_mem_stats.mapped_bytes = 0;
+    if (r.cat < S600_MEM_CAT_COUNT) {
+        if (r.bytes <= g_mem_stats.cat[r.cat].pooled_bytes)
+            g_mem_stats.cat[r.cat].pooled_bytes -= r.bytes;
+        else
+            g_mem_stats.cat[r.cat].pooled_bytes = 0;
+    }
+    g_mem_stats.n_pool_frees++;
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)r.ptr);
+}
+
+static void mem_evict_all_pool_locked(void)
+{
+    for (size_t i = g_mem_nrecs; i > 0; --i) {
+        if (g_mem_recs[i - 1].pooled)
+            mem_evict_one_locked(i - 1);
+    }
+}
+
+static int mem_evict_until_fits_locked(uint64_t bytes)
+{
+    while (g_mem_stats.limit_bytes &&
+           g_mem_stats.mapped_bytes + bytes > g_mem_stats.limit_bytes) {
+        size_t idx = SIZE_MAX;
+        for (size_t i = 0; i < g_mem_nrecs; ++i) {
+            if (g_mem_recs[i].pooled) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx == SIZE_MAX)
+            break;
+        mem_evict_one_locked(idx);
+    }
+    return (g_mem_stats.limit_bytes == 0 ||
+            g_mem_stats.mapped_bytes + bytes <= g_mem_stats.limit_bytes) ? 0 : -1;
+}
+
+static void *mem_alloc_internal(size_t bytes, uint32_t flags, uint8_t cat)
+{
+    if (bytes == 0) {
+        fprintf(stderr, "s600_mem_alloc: bytes must be > 0\n");
+        return NULL;
+    }
+    if (cat >= S600_MEM_CAT_COUNT) {
+        fprintf(stderr, "s600_mem_alloc: invalid category %u\n", (unsigned)cat);
+        return NULL;
+    }
+    pthread_mutex_lock(&g_mem_lock);
+    if ((uint64_t)bytes > UINT64_MAX - g_mem_stats.mapped_bytes) {
+        pthread_mutex_unlock(&g_mem_lock);
+        fprintf(stderr, "s600_mem_alloc: size overflow (%zu bytes)\n", bytes);
+        return NULL;
+    }
+    /* 1) reuse the smallest pooled block that satisfies the request */
+    size_t best = SIZE_MAX;
+    for (size_t i = 0; i < g_mem_nrecs; ++i) {
+        s600_mem_rec *r = &g_mem_recs[i];
+        if (!r->pooled || r->flags != flags || r->bytes < bytes)
+            continue;
+        if (best == SIZE_MAX || r->bytes < g_mem_recs[best].bytes)
+            best = i;
+    }
+    if (best != SIZE_MAX) {
+        s600_mem_rec *r = &g_mem_recs[best];
+        uint64_t actual = (uint64_t)r->bytes;
+        if (actual <= g_mem_stats.pooled_bytes)
+            g_mem_stats.pooled_bytes -= actual;
+        else
+            g_mem_stats.pooled_bytes = 0;
+        if (r->cat < S600_MEM_CAT_COUNT) {
+            if (actual <= g_mem_stats.cat[r->cat].pooled_bytes)
+                g_mem_stats.cat[r->cat].pooled_bytes -= actual;
+            else
+                g_mem_stats.cat[r->cat].pooled_bytes = 0;
+        }
+        r->pooled = 0;
+        r->cat = cat;
+        g_mem_stats.in_use_bytes += actual;
+        g_mem_stats.total_alloc_bytes += actual;
+        g_mem_stats.n_allocs++;
+        g_mem_stats.n_reuses++;
+        g_mem_stats.cat[cat].in_use_bytes += actual;
+        g_mem_stats.cat[cat].n_allocs++;
+        mem_update_peaks_locked(cat);
+        void *ptr = r->ptr;
+        pthread_mutex_unlock(&g_mem_lock);
+        return ptr;
+    }
+    /* 2) enforce the mapped-bytes limit by dropping pooled blocks first */
+    if (mem_evict_until_fits_locked((uint64_t)bytes) != 0) {
+        g_mem_stats.n_oom++;
+        fprintf(stderr, "s600_mem_alloc: OOM: request %zu bytes (cat=%u flags=0x%x) "
+                        "would exceed limit %llu (in_use=%llu pooled=%llu)\n",
+                bytes, (unsigned)cat, flags,
+                (unsigned long long)g_mem_stats.limit_bytes,
+                (unsigned long long)g_mem_stats.in_use_bytes,
+                (unsigned long long)g_mem_stats.pooled_bytes);
+        pthread_mutex_unlock(&g_mem_lock);
+        return NULL;
+    }
+    if (g_mem_nrecs == g_mem_cap) {
+        size_t ncap = g_mem_cap ? g_mem_cap * 2u : 64u;
+        s600_mem_rec *nr = realloc(g_mem_recs, ncap * sizeof(*nr));
+        if (!nr) {
+            g_mem_stats.n_oom++;
+            fprintf(stderr, "s600_mem_alloc: out of host memory for tracking table\n");
+            pthread_mutex_unlock(&g_mem_lock);
+            return NULL;
+        }
+        g_mem_recs = nr;
+        g_mem_cap = ncap;
+    }
+    bpu_addr_t a = hb_bpu_mem_alloc((uint64_t)bytes, flags);
+    if (!a) {
+        g_mem_stats.n_oom++;
+        fprintf(stderr, "s600_mem_alloc: hb_bpu_mem_alloc(%zu, 0x%x) failed "
+                        "(cat=%u in_use=%llu pooled=%llu limit=%llu)\n",
+                bytes, flags, (unsigned)cat,
+                (unsigned long long)g_mem_stats.in_use_bytes,
+                (unsigned long long)g_mem_stats.pooled_bytes,
+                (unsigned long long)g_mem_stats.limit_bytes);
+        pthread_mutex_unlock(&g_mem_lock);
+        return NULL;
+    }
+    s600_mem_rec *r = &g_mem_recs[g_mem_nrecs++];
+    r->ptr = (void *)(uintptr_t)a;
+    r->bytes = bytes;
+    r->flags = flags;
+    r->cat = cat;
+    r->pooled = 0;
+    g_mem_stats.in_use_bytes += bytes;
+    g_mem_stats.mapped_bytes += bytes;
+    g_mem_stats.total_alloc_bytes += bytes;
+    g_mem_stats.n_allocs++;
+    g_mem_stats.cat[cat].in_use_bytes += bytes;
+    g_mem_stats.cat[cat].n_allocs++;
+    mem_update_peaks_locked(cat);
+    pthread_mutex_unlock(&g_mem_lock);
+    return (void *)(uintptr_t)a;
+}
+
+void *s600_mem_alloc(size_t bytes, uint32_t flags, s600_mem_category_t cat)
+{
+    return mem_alloc_internal(bytes, flags, (uint8_t)cat);
+}
+
+int s600_mem_free(void *ptr)
+{
+    if (!ptr) {
+        fprintf(stderr, "s600_mem_free: NULL pointer\n");
+        return -1;
+    }
+    pthread_mutex_lock(&g_mem_lock);
+    s600_mem_rec *r = mem_find_locked(ptr);
+    if (!r || r->pooled) {
+        pthread_mutex_unlock(&g_mem_lock);
+        fprintf(stderr, "s600_mem_free: %p was not allocated by s600_mem_alloc "
+                        "(use hb_bpu_mem_free for raw libbpu allocations)\n", ptr);
+        return -1;
+    }
+    size_t bytes = r->bytes;
+    uint8_t cat = r->cat;
+    uint32_t flags = r->flags;
+    if ((uint64_t)bytes > g_mem_stats.in_use_bytes)
+        g_mem_stats.in_use_bytes = 0;
+    else
+        g_mem_stats.in_use_bytes -= bytes;
+    if (cat < S600_MEM_CAT_COUNT) {
+        if ((uint64_t)bytes > g_mem_stats.cat[cat].in_use_bytes)
+            g_mem_stats.cat[cat].in_use_bytes = 0;
+        else
+            g_mem_stats.cat[cat].in_use_bytes -= bytes;
+    }
+    g_mem_stats.total_free_bytes += bytes;
+    g_mem_stats.n_frees++;
+    int can_pool = g_mem_stats.pool_limit_bytes >= bytes &&
+                   g_mem_stats.pooled_bytes + bytes <= g_mem_stats.pool_limit_bytes;
+    if (can_pool) {
+        /* Count pooled blocks to bound tracking-table growth. */
+        size_t np = 0;
+        for (size_t i = 0; i < g_mem_nrecs; ++i)
+            if (g_mem_recs[i].pooled)
+                np++;
+        can_pool = np < S600_MEM_POOL_MAX_BLOCKS;
+    }
+    if (can_pool) {
+        r->pooled = 1;
+        g_mem_stats.pooled_bytes += bytes;
+        if (cat < S600_MEM_CAT_COUNT)
+            g_mem_stats.cat[cat].pooled_bytes += bytes;
+        pthread_mutex_unlock(&g_mem_lock);
+        return 0;
+    }
+    (void)flags;
+    mem_remove_locked((size_t)(r - g_mem_recs));
+    if ((uint64_t)bytes <= g_mem_stats.mapped_bytes)
+        g_mem_stats.mapped_bytes -= bytes;
+    else
+        g_mem_stats.mapped_bytes = 0;
+    pthread_mutex_unlock(&g_mem_lock);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)ptr);
+    return 0;
+}
+
+int s600_mem_set_limit(uint64_t bytes)
+{
+    pthread_mutex_lock(&g_mem_lock);
+    g_mem_stats.limit_bytes = bytes;
+    pthread_mutex_unlock(&g_mem_lock);
+    return 0;
+}
+
+int s600_mem_set_pool_limit(uint64_t bytes)
+{
+    pthread_mutex_lock(&g_mem_lock);
+    g_mem_stats.pool_limit_bytes = bytes;
+    while (g_mem_stats.pooled_bytes > bytes) {
+        size_t idx = SIZE_MAX;
+        for (size_t i = 0; i < g_mem_nrecs; ++i) {
+            if (g_mem_recs[i].pooled) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx == SIZE_MAX)
+            break;
+        mem_evict_one_locked(idx);
+    }
+    pthread_mutex_unlock(&g_mem_lock);
+    return 0;
+}
+
+int s600_mem_purge_pool(void)
+{
+    pthread_mutex_lock(&g_mem_lock);
+    mem_evict_all_pool_locked();
+    pthread_mutex_unlock(&g_mem_lock);
+    return 0;
+}
+
+int s600_mem_stats(s600_mem_stats_t *stats)
+{
+    if (!stats) {
+        fprintf(stderr, "s600_mem_stats: stats is NULL\n");
+        return -1;
+    }
+    pthread_mutex_lock(&g_mem_lock);
+    *stats = g_mem_stats;
+    pthread_mutex_unlock(&g_mem_lock);
+    return 0;
+}
+
 static uint64_t inflight_total_load(void)
 {
     return __atomic_load_n(&g_inflight_total, __ATOMIC_RELAXED);
@@ -351,6 +745,13 @@ static uint64_t inflight_total_load(void)
 static int ctx_drain_one(s600_ctx *ctx);
 static int ctx_drain_all(s600_ctx *ctx);
 static int ctx_drain_until_seq(s600_ctx *ctx, uint64_t seq);
+static int ctx_wait_copies_upto(s600_ctx *ctx, uint64_t target, const char *who);
+static void ctx_note_owner(s600_ctx *ctx);
+static void ctx_invalidate_graphs(s600_ctx *ctx);
+static void graph_job_done(struct s600_graph *g);
+static int graph_capture_record(s600_ctx *ctx, const s600_kernel_t *k,
+                                void *const *bufs, size_t nbufs,
+                                uint64_t clean_mask, uint64_t invalidate_mask);
 
 static size_t arena_align_up(size_t x, size_t a)
 {
@@ -461,7 +862,8 @@ static int shared_image_acquire(const s600_kernel_t *k, const char *who)
         size_t sz = sizes[i];
         if (sz < need || sz < 4096u)
             continue;
-        a = hb_bpu_mem_alloc((uint64_t)sz, 513);
+        a = (bpu_addr_t)(uintptr_t)s600_mem_alloc(sz, 513u,
+                                                  S600_MEM_CAT_ARENA);
         if (a) {
             got = sz;
             break;
@@ -1025,15 +1427,16 @@ static uint8_t *session_alloc_blob(s600_session *s, size_t need,
         if (slots > 256)
             slots = 256;
         size_t cap = slots * (size_t)s->blob_stride;
-        bpu_addr_t a = hb_bpu_mem_alloc((uint64_t)cap, BPU_CACHEABLE);
+        bpu_addr_t a = (bpu_addr_t)(uintptr_t)s600_mem_alloc(
+            cap, S600_MEM_FLAG_CACHEABLE, S600_MEM_CAT_BLOB);
         if (!a) {
-            fprintf(stderr, "%s: hb_bpu_mem_alloc(%zu, BPU_CACHEABLE) failed "
+            fprintf(stderr, "%s: s600_mem_alloc(%zu, CACHEABLE) failed "
                             "for blob pool\n", who, cap);
             return NULL;
         }
         s600_blob_chunk *ch = calloc(1, sizeof(*ch));
         if (!ch) {
-            hb_bpu_mem_free(a);
+            s600_mem_free((void *)(uintptr_t)a);
             fprintf(stderr, "%s: out of memory allocating blob chunk\n", who);
             return NULL;
         }
@@ -1067,7 +1470,7 @@ static void binding_release_blob(s600_binding *b)
     if (b->blob_pooled && b->owner)
         session_free_blob(b->owner, b->blob_copy);
     else
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)b->blob_copy);
+        s600_mem_free(b->blob_copy);
     b->blob_copy = NULL;
     b->blob_cap = 0;
     b->blob_pooled = 0;
@@ -1081,6 +1484,11 @@ static void binding_free(s600_ctx *ctx, s600_binding *b)
     if (b->inflight) {
         fprintf(stderr, "s600: internal error: freeing an in-flight binding\n");
         b->inflight = 0;
+    }
+    if (b->pins) {
+        fprintf(stderr, "s600: internal error: freeing a binding pinned by %u graph node(s)\n",
+                (unsigned)b->pins);
+        b->pins = 0;
     }
     binding_task_free(ctx, b);
     binding_release_blob(b);
@@ -1311,7 +1719,7 @@ static int binding_retarget(s600_ctx *ctx, s600_session *dst,
 
 static int binding_is_free(const s600_binding *b)
 {
-    return b && b->task_ok && !b->inflight;
+    return b && b->task_ok && !b->inflight && b->pins == 0;
 }
 
 static int session_has_inflight(const s600_session *s)
@@ -1319,7 +1727,7 @@ static int session_has_inflight(const s600_session *s)
     if (!s)
         return 0;
     for (size_t i = 0; i < s->nbindings; ++i) {
-        if (s->bindings[i].inflight)
+        if (s->bindings[i].inflight || s->bindings[i].pins)
             return 1;
     }
     return 0;
@@ -1349,7 +1757,7 @@ static void session_free(s600_ctx *ctx, s600_session *s)
     s600_blob_chunk *ch = s->blob_chunks;
     while (ch) {
         s600_blob_chunk *next = ch->next;
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)ch->base);
+        s600_mem_free(ch->base);
         free(ch);
         ch = next;
     }
@@ -1359,7 +1767,7 @@ static void session_free(s600_ctx *ctx, s600_session *s)
     if (s->mode == SESSION_COPY && s->ptrs) {
         for (size_t j = 0; j < s->nbuf; ++j) {
             if (s->present && s->present[j] && s->ptrs[j])
-                hb_bpu_mem_free((bpu_addr_t)(uintptr_t)s->ptrs[j]);
+                s600_mem_free(s->ptrs[j]);
         }
     }
     free(s->iova_checks);
@@ -1427,13 +1835,14 @@ static int session_build_shared(s600_session *s, const s600_kernel_t *k,
         s->usage[d->idx] = d->usage;
         if (mode == SESSION_COPY) {
             s->alloc_sz[d->idx] = d->size ? d->size : 4096u;
-            uint64_t a = hb_bpu_mem_alloc(s->alloc_sz[d->idx], 0);
+            void *a = s600_mem_alloc(s->alloc_sz[d->idx], 0,
+                                     S600_MEM_CAT_COPY);
             if (!a) {
-                fprintf(stderr, "%s: hb_bpu_mem_alloc(%llu) failed for buffer %u\n",
+                fprintf(stderr, "%s: s600_mem_alloc(%llu) failed for buffer %u\n",
                         who, (unsigned long long)s->alloc_sz[d->idx], d->idx);
                 return -1;
             }
-            s->ptrs[d->idx] = (void *)(uintptr_t)a;
+            s->ptrs[d->idx] = a;
         } else {
             s->alloc_sz[d->idx] = d->size;
         }
@@ -2211,7 +2620,8 @@ static int ctx_drain_one(s600_ctx *ctx)
                g_shared_image.slots[job->slot_idx].inflight) {
         g_shared_image.slots[job->slot_idx].inflight--;
     }
-    ctx->drained_seq = job->seq;
+    struct s600_graph *jg = job->graph;
+    uint64_t seq = job->seq;
     if (ctx->ninflight)
         ctx->ninflight--;
     if (g_inflight_total)
@@ -2219,6 +2629,15 @@ static int ctx_drain_one(s600_ctx *ctx)
     if (job->stream && job->stream->pending)
         job->stream->pending--;
     job_release(ctx, job);
+    if (jg) {
+        if (err)
+            jg->last_error = -1;
+        graph_job_done(jg);
+    }
+    pthread_mutex_lock(&ctx->sync_mu);
+    __atomic_store_n(&ctx->drained_seq, seq, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&ctx->sync_cv);
+    pthread_mutex_unlock(&ctx->sync_mu);
     return err ? -1 : 1;
 }
 
@@ -2242,16 +2661,143 @@ static int ctx_drain_until_seq(s600_ctx *ctx, uint64_t seq)
     return err;
 }
 
+/* ------------------------------------------------------------------ */
+/* Device copy engine (DMA between BPU device addresses)               */
+/* ------------------------------------------------------------------ */
+typedef struct {
+    void *dst;
+    const void *src;
+    size_t bytes;
+} s600_copy_seg;
+
+typedef struct s600_copy_job {
+    struct s600_copy_job *next;
+    uint64_t seq;      /* 1-based copy order within ctx */
+    uint64_t wait_seq; /* wait until ctx->drained_seq >= wait_seq */
+    size_t nsegs;
+    s600_copy_seg segs[]; /* flexible array */
+} s600_copy_job;
+
+static void *copy_worker_main(void *arg)
+{
+    s600_ctx *ctx = (s600_ctx *)arg;
+    pthread_mutex_lock(&ctx->sync_mu);
+    for (;;) {
+        while (!ctx->copy_stop && !ctx->copy_head)
+            pthread_cond_wait(&ctx->sync_cv, &ctx->sync_mu);
+        if (ctx->copy_stop && !ctx->copy_head)
+            break;
+        s600_copy_job *job = ctx->copy_head;
+        while (!ctx->copy_stop &&
+               __atomic_load_n(&ctx->drained_seq, __ATOMIC_ACQUIRE) <
+                   job->wait_seq)
+            pthread_cond_wait(&ctx->sync_cv, &ctx->sync_mu);
+        if (ctx->copy_stop)
+            break;
+        ctx->copy_head = job->next;
+        if (!ctx->copy_head)
+            ctx->copy_tail = NULL;
+        pthread_mutex_unlock(&ctx->sync_mu);
+
+        int rc = 0;
+        for (size_t i = 0; i < job->nsegs; ++i) {
+            const s600_copy_seg *sg = &job->segs[i];
+            if (!sg->bytes)
+                continue;
+            int32_t r = hb_bpu_memcpy((bpu_addr_t)(uintptr_t)sg->dst,
+                                      (bpu_addr_t)(uintptr_t)sg->src,
+                                      (uint64_t)sg->bytes, CPU_TO_BPU);
+            if (r != 0) {
+                rc = -1;
+                break;
+            }
+        }
+        pthread_mutex_lock(&ctx->sync_mu);
+        ctx->copy_done++;
+        if (rc != 0) {
+            ctx->copy_errors++;
+            ctx->copy_last_fail_seq = ctx->copy_done;
+            fprintf(stderr, "s600_copy: DMA copy job %llu failed (src=%p dst=%p "
+                            "nsegs=%zu)\n",
+                    (unsigned long long)job->seq, (void *)job->segs[0].src,
+                    job->segs[0].dst, job->nsegs);
+        }
+        free(job);
+        pthread_cond_broadcast(&ctx->sync_cv);
+    }
+    pthread_mutex_unlock(&ctx->sync_mu);
+    return NULL;
+}
+
+static int ctx_copy_start_locked(s600_ctx *ctx, const char *who)
+{
+    if (ctx->copy_thread_started)
+        return 0;
+    ctx->copy_stop = 0;
+    int rc = pthread_create(&ctx->copy_thread, NULL, copy_worker_main, ctx);
+    if (rc != 0) {
+        fprintf(stderr, "%s: failed to create copy worker thread rc=%d\n",
+                who, rc);
+        return -1;
+    }
+    ctx->copy_thread_started = 1;
+    return 0;
+}
+
+/* Wait until the first `target` copy jobs of ctx have completed.  May be
+ * called by the ctx owner thread only (it may drain BPU jobs that copy jobs
+ * depend on); copy worker never touches the BPU job queue. */
+static int ctx_wait_copies_upto(s600_ctx *ctx, uint64_t target, const char *who)
+{
+    int rc = 0;
+    pthread_mutex_lock(&ctx->sync_mu);
+    while (ctx->copy_done < target) {
+        if (ctx->jobs_head) {
+            pthread_mutex_unlock(&ctx->sync_mu);
+            int drc = ctx_drain_all(ctx);
+            if (drc != 0)
+                rc = -1;
+            pthread_mutex_lock(&ctx->sync_mu);
+            if (ctx->copy_done < target)
+                pthread_cond_wait(&ctx->sync_cv, &ctx->sync_mu);
+        } else {
+            pthread_cond_wait(&ctx->sync_cv, &ctx->sync_mu);
+        }
+    }
+    if (ctx->copy_last_fail_seq && ctx->copy_last_fail_seq <= target) {
+        ctx->copy_last_fail_seq = 0;
+        rc = -1;
+    }
+    pthread_mutex_unlock(&ctx->sync_mu);
+    if (rc != 0 && who)
+        fprintf(stderr, "%s: device copy job failed\n", who);
+    return rc;
+}
+
+static int ctx_flush_copies(s600_ctx *ctx, const char *who)
+{
+    uint64_t target;
+    pthread_mutex_lock(&ctx->sync_mu);
+    target = ctx->copy_issued;
+    pthread_mutex_unlock(&ctx->sync_mu);
+    if (target == 0)
+        return 0;
+    return ctx_wait_copies_upto(ctx, target, who);
+}
+
 static int ctx_prepare_sync(s600_ctx *ctx, const char *who)
 {
-    (void)who;
-    return ctx_drain_all(ctx);
+    ctx_note_owner(ctx);
+    int rc = ctx_drain_all(ctx);
+    if (ctx_flush_copies(ctx, who) != 0)
+        rc = -1;
+    return rc;
 }
 
 static int async_check_owner(s600_ctx *ctx, const char *who)
 {
-    (void)ctx;
     (void)who;
+    ctx_note_owner(ctx);
     return 0;
 }
 
@@ -2484,6 +3030,10 @@ s600_ctx *s600_open_on_core(uint32_t core_index)
         return NULL;
     }
     runtime_raise_nofile();
+    pthread_mutex_init(&ctx->sync_mu, NULL);
+    pthread_cond_init(&ctx->sync_cv, NULL);
+    ctx->owner_thread = pthread_self();
+    ctx->owner_valid = 1;
     ctx->magic = S600_CTX_MAGIC;
     ctx->core_index = core_index;
     ctx->default_stream.magic = S600_STREAM_MAGIC;
@@ -2543,9 +3093,12 @@ int s600_purge_bindings(s600_ctx *ctx)
      * blobs and caller BPU buffers, so they must be retired before any cached
      * binding is freed. */
     int rc = ctx_drain_all(ctx);
+    if (ctx_flush_copies(ctx, "s600_purge_bindings") != 0)
+        rc = -1;
     if (rc != 0)
         fprintf(stderr, "s600_purge_bindings: draining in-flight work failed; "
                         "caches are still purged\n");
+    ctx_invalidate_graphs(ctx);
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         s600_session *s = ctx->sessions[i];
         if (!s || s->mode != SESSION_EXT)
@@ -2564,6 +3117,8 @@ void s600_reset(s600_ctx *ctx)
         return;
     /* Complete all queued async work before freeing sessions/tasks. */
     (void)ctx_drain_all(ctx);
+    (void)ctx_flush_copies(ctx, "s600_reset");
+    ctx_invalidate_graphs(ctx);
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         if (ctx->sessions[i]) {
             session_free(ctx, ctx->sessions[i]);
@@ -2589,6 +3144,18 @@ void s600_close(s600_ctx *ctx)
         return;
     if (ctx->magic == S600_CTX_MAGIC) {
         (void)ctx_drain_all(ctx);
+        (void)ctx_flush_copies(ctx, "s600_close");
+        ctx_invalidate_graphs(ctx);
+        pthread_mutex_lock(&ctx->sync_mu);
+        if (ctx->copy_thread_started) {
+            ctx->copy_stop = 1;
+            pthread_cond_broadcast(&ctx->sync_cv);
+        }
+        pthread_mutex_unlock(&ctx->sync_mu);
+        if (ctx->copy_thread_started) {
+            pthread_join(ctx->copy_thread, NULL);
+            ctx->copy_thread_started = 0;
+        }
         s600_stream *st = ctx->streams;
         ctx->streams = NULL;
         while (st) {
@@ -2625,6 +3192,8 @@ void s600_close(s600_ctx *ctx)
         g_shared_image.legacy_active = 0;
         g_shared_image.legacy_bytes = 0;
         pthread_mutex_unlock(&g_image_lock);
+        pthread_mutex_destroy(&ctx->sync_mu);
+        pthread_cond_destroy(&ctx->sync_cv);
         ctx->magic = 0;
     }
     free(ctx);
@@ -2658,6 +3227,11 @@ static int run_copy_impl(s600_ctx *ctx, const s600_kernel_t *k,
         *out_us = 0.0;
     if (!ctx_valid(ctx)) {
         fprintf(stderr, "%s: invalid context (NULL or closed)\n", who);
+        return -1;
+    }
+    if (ctx->capture_graph) {
+        fprintf(stderr, "%s: copy-path runs cannot be captured into a graph; "
+                        "use s600_run_ext() or stop capture first\n", who);
         return -1;
     }
     if (scan_kernel_cached(ctx, k, &ki, who) != 0)
@@ -2786,6 +3360,12 @@ static int run_ext_impl(s600_ctx *ctx, const s600_kernel_t *k,
         invalidate_mask(s, b, invalidate_mask_bits);
     else
         invalidate_all_out(s, b);
+    if (ctx->capture_graph) {
+        uint64_t cm = use_masks ? clean_mask : UINT64_MAX;
+        uint64_t im = use_masks ? invalidate_mask_bits : UINT64_MAX;
+        if (graph_capture_record(ctx, k, bufs, nbufs, cm, im) != 0)
+            return -1;
+    }
     return 0;
 }
 
@@ -2841,6 +3421,8 @@ int s600_stream_destroy(s600_stream *st)
     int rc = 0;
     if (st->last_seq > ctx->drained_seq)
         rc = ctx_drain_until_seq(ctx, st->last_seq);
+    if (ctx_flush_copies(ctx, "s600_stream_destroy") != 0)
+        rc = -1;
     s600_stream **pp = &ctx->streams;
     while (*pp && *pp != st)
         pp = &(*pp)->next;
@@ -2860,9 +3442,12 @@ int s600_stream_sync(s600_stream *st)
         return -1;
     }
     s600_ctx *ctx = st->ctx;
-    if (st->last_seq <= ctx->drained_seq)
-        return 0;
-    return ctx_drain_until_seq(ctx, st->last_seq);
+    int rc = 0;
+    if (st->last_seq > ctx->drained_seq)
+        rc = ctx_drain_until_seq(ctx, st->last_seq);
+    if (ctx_flush_copies(ctx, "s600_stream_sync") != 0)
+        rc = -1;
+    return rc;
 }
 
 int s600_ctx_sync(s600_ctx *ctx)
@@ -2871,7 +3456,7 @@ int s600_ctx_sync(s600_ctx *ctx)
         fprintf(stderr, "s600_ctx_sync: invalid context (NULL or closed)\n");
         return -1;
     }
-    return ctx_drain_all(ctx);
+    return ctx_prepare_sync(ctx, "s600_ctx_sync");
 }
 
 int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
@@ -2893,6 +3478,8 @@ int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
     if (async_check_owner(ctx, who) != 0)
         return -1;
     if (ensure_core(ctx, who) != 0)
+        return -1;
+    if (ctx_flush_copies(ctx, who) != 0)
         return -1;
     while (ctx->ninflight >= S600_INFLIGHT_LIMIT) {
         if (ctx_drain_one(ctx) != 1) {
@@ -2934,6 +3521,10 @@ int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
         job_release(ctx, job);
         return -1;
     }
+    if (ctx->capture_graph &&
+        graph_capture_record(ctx, k, bufs, nbufs, clean_mask,
+                             invalidate_mask) != 0)
+        return -1;
     return 0;
 }
 
@@ -2949,6 +3540,11 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
         return -1;
     }
     s600_ctx *ctx = st->ctx;
+    if (ctx->capture_graph) {
+        fprintf(stderr, "%s: copy-path async cannot be captured into a graph; "
+                        "use s600_run_ext_async() or stop capture first\n", who);
+        return -1;
+    }
     if (scan_kernel_cached(ctx, k, &ki, who) != 0)
         return -1;
     if (validate_copy_args(k, &ki, (const void *const *)inputs, ninputs, out,
@@ -2957,6 +3553,8 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
     if (async_check_owner(ctx, who) != 0)
         return -1;
     if (ensure_core(ctx, who) != 0)
+        return -1;
+    if (ctx_flush_copies(ctx, who) != 0)
         return -1;
     while (ctx->ninflight >= S600_INFLIGHT_LIMIT) {
         if (ctx_drain_one(ctx) != 1) {
@@ -3034,6 +3632,1012 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
         return -1;
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Device copy engine public API                                       */
+/* ------------------------------------------------------------------ */
+static int copy_job_enqueue(s600_ctx *ctx, s600_stream *st,
+                            const s600_copy_seg *segs, size_t nsegs,
+                            const char *who)
+{
+    if (!nsegs)
+        return 0;
+    size_t bytes = sizeof(s600_copy_job) + nsegs * sizeof(s600_copy_seg);
+    s600_copy_job *job = malloc(bytes);
+    if (!job) {
+        fprintf(stderr, "%s: out of memory allocating copy job\n", who);
+        return -1;
+    }
+    memset(job, 0, sizeof(*job));
+    job->nsegs = nsegs;
+    memcpy(job->segs, segs, nsegs * sizeof(*segs));
+    pthread_mutex_lock(&ctx->sync_mu);
+    if (ctx_copy_start_locked(ctx, who) != 0) {
+        pthread_mutex_unlock(&ctx->sync_mu);
+        free(job);
+        return -1;
+    }
+    job->seq = ++ctx->copy_issued;
+    job->wait_seq = st ? st->last_seq : 0;
+    if (ctx->copy_tail)
+        ctx->copy_tail->next = job;
+    else
+        ctx->copy_head = job;
+    ctx->copy_tail = job;
+    pthread_cond_broadcast(&ctx->sync_cv);
+    pthread_mutex_unlock(&ctx->sync_mu);
+    return 0;
+}
+
+int s600_copy_async(s600_stream *st, void *dst, const void *src, size_t nbytes)
+{
+    const char *who = "s600_copy_async";
+    if (!stream_valid(st)) {
+        fprintf(stderr, "%s: invalid stream\n", who);
+        return -1;
+    }
+    if (!dst || !src || nbytes == 0) {
+        fprintf(stderr, "%s: invalid copy args dst=%p src=%p nbytes=%zu\n",
+                who, dst, src, nbytes);
+        return -1;
+    }
+    s600_ctx *ctx = st->ctx;
+    s600_copy_seg seg = { dst, src, nbytes };
+    return copy_job_enqueue(ctx, st, &seg, 1, who);
+}
+
+int s600_gather_rows_async(s600_stream *st, void *dst, const void *table,
+                           const uint64_t *row_indices, size_t nrows,
+                           size_t row_bytes)
+{
+    const char *who = "s600_gather_rows_async";
+    if (!stream_valid(st)) {
+        fprintf(stderr, "%s: invalid stream\n", who);
+        return -1;
+    }
+    if (!dst || !table || !row_indices || nrows == 0 || row_bytes == 0) {
+        fprintf(stderr, "%s: invalid gather args dst=%p table=%p idx=%p "
+                        "nrows=%zu row_bytes=%zu\n",
+                who, dst, table, (const void *)row_indices, nrows, row_bytes);
+        return -1;
+    }
+    if (nrows > SIZE_MAX / sizeof(s600_copy_seg) ||
+        nrows > SIZE_MAX / row_bytes) {
+        fprintf(stderr, "%s: nrows/row_bytes overflow\n", who);
+        return -1;
+    }
+    s600_copy_seg *segs = calloc(nrows, sizeof(*segs));
+    if (!segs) {
+        fprintf(stderr, "%s: out of memory\n", who);
+        return -1;
+    }
+    for (size_t i = 0; i < nrows; ++i) {
+        uint64_t off = row_indices[i] * (uint64_t)row_bytes;
+        segs[i].dst = (uint8_t *)dst + i * row_bytes;
+        segs[i].src = (const uint8_t *)table + (size_t)off;
+        segs[i].bytes = row_bytes;
+    }
+    int rc = copy_job_enqueue(st->ctx, st, segs, nrows, who);
+    free(segs);
+    return rc;
+}
+
+int s600_copy(s600_ctx *ctx, void *dst, const void *src, size_t nbytes)
+{
+    const char *who = "s600_copy";
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "%s: invalid context (NULL or closed)\n", who);
+        return -1;
+    }
+    if (!dst || !src || nbytes == 0) {
+        fprintf(stderr, "%s: invalid copy args dst=%p src=%p nbytes=%zu\n",
+                who, dst, src, nbytes);
+        return -1;
+    }
+    if (ctx_prepare_sync(ctx, who) != 0)
+        return -1;
+    int32_t r = hb_bpu_memcpy((bpu_addr_t)(uintptr_t)dst,
+                              (bpu_addr_t)(uintptr_t)src,
+                              (uint64_t)nbytes, CPU_TO_BPU);
+    if (r != 0) {
+        fprintf(stderr, "%s: hb_bpu_memcpy failed rc=%d\n", who, (int)r);
+        return -1;
+    }
+    return 0;
+}
+
+int s600_gather_rows(s600_ctx *ctx, void *dst, const void *table,
+                     const uint64_t *row_indices, size_t nrows,
+                     size_t row_bytes)
+{
+    const char *who = "s600_gather_rows";
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "%s: invalid context (NULL or closed)\n", who);
+        return -1;
+    }
+    if (!dst || !table || !row_indices || nrows == 0 || row_bytes == 0) {
+        fprintf(stderr, "%s: invalid gather args\n", who);
+        return -1;
+    }
+    if (nrows > SIZE_MAX / row_bytes) {
+        fprintf(stderr, "%s: nrows/row_bytes overflow\n", who);
+        return -1;
+    }
+    if (ctx_prepare_sync(ctx, who) != 0)
+        return -1;
+    for (size_t i = 0; i < nrows; ++i) {
+        uint64_t off = row_indices[i] * (uint64_t)row_bytes;
+        int32_t r = hb_bpu_memcpy(
+            (bpu_addr_t)(uintptr_t)((uint8_t *)dst + i * row_bytes),
+            (bpu_addr_t)(uintptr_t)((const uint8_t *)table + (size_t)off),
+            (uint64_t)row_bytes, CPU_TO_BPU);
+        if (r != 0) {
+            fprintf(stderr, "%s: hb_bpu_memcpy row %zu failed rc=%d\n",
+                    who, i, (int)r);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Events                                                              */
+/* ------------------------------------------------------------------ */
+#define S600_EVENT_MAGIC 0x53364556u /* "S6EV" */
+
+struct s600_event {
+    uint32_t magic;
+    s600_ctx *ctx;
+    s600_stream *stream;
+    uint64_t bpu_seq;  /* producer stream last_seq at record */
+    uint64_t copy_seq; /* ctx copy_issued at record */
+    int recorded;
+};
+
+static void ctx_note_owner(s600_ctx *ctx)
+{
+    if (ctx_valid(ctx)) {
+        ctx->owner_thread = pthread_self();
+        ctx->owner_valid = 1;
+    }
+}
+
+static int event_cond_wait(s600_ctx *ctx, int timeout_ms)
+{
+    if (timeout_ms < 0)
+        return pthread_cond_wait(&ctx->sync_cv, &ctx->sync_mu);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += timeout_ms / 1000;
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    int rc = pthread_cond_timedwait(&ctx->sync_cv, &ctx->sync_mu, &ts);
+    return rc == ETIMEDOUT ? 1 : 0;
+}
+
+s600_event *s600_event_create(s600_ctx *ctx)
+{
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_event_create: invalid context (NULL or closed)\n");
+        return NULL;
+    }
+    s600_event *ev = calloc(1, sizeof(*ev));
+    if (!ev) {
+        fprintf(stderr, "s600_event_create: out of memory\n");
+        return NULL;
+    }
+    ev->magic = S600_EVENT_MAGIC;
+    ev->ctx = ctx;
+    ctx_note_owner(ctx);
+    return ev;
+}
+
+int s600_event_record(s600_event *ev, s600_stream *st)
+{
+    if (!ev || ev->magic != S600_EVENT_MAGIC) {
+        fprintf(stderr, "s600_event_record: invalid event\n");
+        return -1;
+    }
+    if (!stream_valid(st) || st->ctx != ev->ctx) {
+        fprintf(stderr, "s600_event_record: invalid stream or ctx mismatch\n");
+        return -1;
+    }
+    s600_ctx *ctx = ev->ctx;
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_event_record: context closed\n");
+        return -1;
+    }
+    ctx_note_owner(ctx);
+    pthread_mutex_lock(&ctx->sync_mu);
+    ev->stream = st;
+    ev->bpu_seq = st->last_seq;
+    ev->copy_seq = ctx->copy_issued;
+    ev->recorded = 1;
+    pthread_cond_broadcast(&ctx->sync_cv);
+    pthread_mutex_unlock(&ctx->sync_mu);
+    return 0;
+}
+
+int s600_event_query(const s600_event *ev)
+{
+    if (!ev || ev->magic != S600_EVENT_MAGIC || !ev->recorded)
+        return -1;
+    s600_ctx *ctx = ev->ctx;
+    if (!ctx_valid(ctx))
+        return -1;
+    uint64_t ds = __atomic_load_n(&ctx->drained_seq, __ATOMIC_ACQUIRE);
+    if (ds < ev->bpu_seq)
+        return 0;
+    pthread_mutex_lock(&ctx->sync_mu);
+    int done = ctx->copy_done >= ev->copy_seq;
+    pthread_mutex_unlock(&ctx->sync_mu);
+    return done ? 1 : 0;
+}
+
+int s600_event_sync(s600_event *ev, int timeout_ms)
+{
+    if (!ev || ev->magic != S600_EVENT_MAGIC || !ev->recorded) {
+        fprintf(stderr, "s600_event_sync: invalid or unrecorded event\n");
+        return -1;
+    }
+    s600_ctx *ctx = ev->ctx;
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_event_sync: context closed\n");
+        return -1;
+    }
+    uint64_t bs = ev->bpu_seq, cs = ev->copy_seq;
+    /* Same owner thread as the producer ctx: drive its queue here (safe,
+     * single-threaded ctx contract).  Other threads wait on the completion
+     * condition variable while the producer thread drains its ctx. */
+    if (ctx->owner_valid && pthread_equal(ctx->owner_thread, pthread_self())) {
+        int rc = 0;
+        if (bs > __atomic_load_n(&ctx->drained_seq, __ATOMIC_ACQUIRE) &&
+            ctx_drain_until_seq(ctx, bs) != 0)
+            rc = -1;
+        if (ctx_wait_copies_upto(ctx, cs, "s600_event_sync") != 0)
+            rc = -1;
+        return rc;
+    }
+    pthread_mutex_lock(&ctx->sync_mu);
+    int rc = 0;
+    while (__atomic_load_n(&ctx->drained_seq, __ATOMIC_ACQUIRE) < bs ||
+           ctx->copy_done < cs) {
+        int w = event_cond_wait(ctx, timeout_ms);
+        if (w != 0) {
+            rc = -1;
+            break;
+        }
+    }
+    if (rc == 0 && ctx->copy_last_fail_seq &&
+        ctx->copy_last_fail_seq <= cs)
+        rc = -1;
+    pthread_mutex_unlock(&ctx->sync_mu);
+    return rc;
+}
+
+int s600_stream_wait_event(s600_stream *st, s600_event *ev)
+{
+    if (!stream_valid(st)) {
+        fprintf(stderr, "s600_stream_wait_event: invalid stream\n");
+        return -1;
+    }
+    if (!ev || ev->magic != S600_EVENT_MAGIC || !ev->recorded) {
+        fprintf(stderr, "s600_stream_wait_event: invalid or unrecorded event\n");
+        return -1;
+    }
+    if (ev->ctx != st->ctx) {
+        /* Cross-core: libbpu has no public device event primitive; wait for
+         * the producer point on the host so subsequent consumer submissions
+         * are ordered after it. */
+        return s600_event_sync(ev, -1);
+    }
+    /* Same ctx: the global FIFO orders every future submission after all
+     * producer tasks recorded so far; pending copy jobs are flushed before
+     * the next BPU submission and copy jobs are FIFO-ordered. */
+    return 0;
+}
+
+void s600_event_destroy(s600_event *ev)
+{
+    if (!ev)
+        return;
+    if (ev->magic == S600_EVENT_MAGIC)
+        ev->magic = 0;
+    free(ev);
+}
+
+/* ------------------------------------------------------------------ */
+/* Prebuilt device command graph                                       */
+/* ------------------------------------------------------------------ */
+#define S600_GRAPH_MAGIC 0x53364752u /* "S6GR" */
+
+static void graph_unpin_nodes(s600_graph *g)
+{
+    if (!g)
+        return;
+    for (size_t i = 0; i < g->nnodes; ++i) {
+        s600_graph_node *n = &g->nodes[i];
+        if (!n->pinned)
+            continue;
+        if (g->ctx && n->session) {
+            s600_binding *b = find_binding_by_id(n->session, n->binding_id);
+            if (b && b->pins)
+                b->pins--;
+        }
+        n->session = NULL;
+        n->binding_id = 0;
+        n->pinned = 0;
+    }
+}
+
+static void ctx_invalidate_graphs(s600_ctx *ctx)
+{
+    ctx->capture_graph = NULL;
+    s600_graph *g = ctx->graphs;
+    ctx->graphs = NULL;
+    while (g) {
+        s600_graph *next = g->next;
+        graph_unpin_nodes(g);
+        g->ctx = NULL;
+        g->next = NULL;
+        g->finalized = 0;
+        g->pending = 0;
+        g->last_error = -1;
+        g = next;
+    }
+}
+
+static void graph_job_done(s600_graph *g)
+{
+    if (g && g->pending)
+        g->pending--;
+}
+
+s600_graph *s600_graph_create(s600_ctx *ctx)
+{
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_graph_create: invalid context (NULL or closed)\n");
+        return NULL;
+    }
+    s600_graph *g = calloc(1, sizeof(*g));
+    if (!g) {
+        fprintf(stderr, "s600_graph_create: out of memory\n");
+        return NULL;
+    }
+    g->magic = S600_GRAPH_MAGIC;
+    g->ctx = ctx;
+    g->next = ctx->graphs;
+    ctx->graphs = g;
+    ctx_note_owner(ctx);
+    return g;
+}
+
+static int graph_add_node_impl(s600_graph *g, const s600_kernel_t *k,
+                               void *const *bufs, size_t nbufs,
+                               uint64_t clean_mask, uint64_t invalidate_mask,
+                               uint64_t retarget_mask, const char *who)
+{
+    if (!g || g->magic != S600_GRAPH_MAGIC || !g->ctx) {
+        fprintf(stderr, "%s: invalid or invalidated graph\n", who);
+        return -1;
+    }
+    if (!ctx_valid(g->ctx)) {
+        fprintf(stderr, "%s: context closed\n", who);
+        return -1;
+    }
+    if (g->finalized) {
+        fprintf(stderr, "%s: graph already finalized\n", who);
+        return -1;
+    }
+    if (!k) {
+        fprintf(stderr, "%s: kernel is NULL\n", who);
+        return -1;
+    }
+    if (nbufs && !bufs) {
+        fprintf(stderr, "%s: bufs is NULL with nbufs=%zu\n", who, nbufs);
+        return -1;
+    }
+    if (nbufs > SIZE_MAX / sizeof(void *)) {
+        fprintf(stderr, "%s: nbufs overflow\n", who);
+        return -1;
+    }
+    if (g->nnodes == g->cap) {
+        size_t ncap = g->cap ? g->cap * 2u : 16u;
+        s600_graph_node *nn = realloc(g->nodes, ncap * sizeof(*nn));
+        if (!nn) {
+            fprintf(stderr, "%s: out of memory growing node table\n", who);
+            return -1;
+        }
+        g->nodes = nn;
+        g->cap = ncap;
+    }
+    void **copy = NULL;
+    if (nbufs) {
+        copy = malloc(nbufs * sizeof(*copy));
+        if (!copy) {
+            fprintf(stderr, "%s: out of memory copying buffers\n", who);
+            return -1;
+        }
+        memcpy(copy, bufs, nbufs * sizeof(*copy));
+    }
+    s600_graph_node *n = &g->nodes[g->nnodes++];
+    memset(n, 0, sizeof(*n));
+    n->kernel = k;
+    n->bufs = copy;
+    n->nbufs = nbufs;
+    n->clean_mask = clean_mask;
+    n->invalidate_mask = invalidate_mask;
+    n->retarget_mask = retarget_mask;
+    return 0;
+}
+
+int s600_graph_add_node(s600_graph *g, const s600_kernel_t *k,
+                        void *const *bufs, size_t nbufs,
+                        uint64_t clean_mask, uint64_t invalidate_mask)
+{
+    return graph_add_node_impl(g, k, bufs, nbufs, clean_mask,
+                               invalidate_mask, 0, "s600_graph_add_node");
+}
+
+int s600_graph_add_node_ex(s600_graph *g, const s600_kernel_t *k,
+                           void *const *bufs, size_t nbufs,
+                           uint64_t clean_mask, uint64_t invalidate_mask,
+                           uint64_t retarget_mask)
+{
+    return graph_add_node_impl(g, k, bufs, nbufs, clean_mask,
+                               invalidate_mask, retarget_mask,
+                               "s600_graph_add_node_ex");
+}
+
+int s600_graph_add_copy_node(s600_graph *g, void *dst, const void *src,
+                             size_t nbytes)
+{
+    const char *who = "s600_graph_add_copy_node";
+    if (!g || g->magic != S600_GRAPH_MAGIC || !g->ctx) {
+        fprintf(stderr, "%s: invalid or invalidated graph\n", who);
+        return -1;
+    }
+    if (!ctx_valid(g->ctx)) {
+        fprintf(stderr, "%s: context closed\n", who);
+        return -1;
+    }
+    if (g->finalized) {
+        fprintf(stderr, "%s: graph already finalized\n", who);
+        return -1;
+    }
+    if (!dst || !src || nbytes == 0) {
+        fprintf(stderr, "%s: invalid copy args dst=%p src=%p nbytes=%zu\n",
+                who, dst, src, nbytes);
+        return -1;
+    }
+    if (g->nnodes == g->cap) {
+        size_t ncap = g->cap ? g->cap * 2u : 16u;
+        s600_graph_node *nn = realloc(g->nodes, ncap * sizeof(*nn));
+        if (!nn) {
+            fprintf(stderr, "%s: out of memory growing node table\n", who);
+            return -1;
+        }
+        g->nodes = nn;
+        g->cap = ncap;
+    }
+    s600_graph_node *n = &g->nodes[g->nnodes++];
+    memset(n, 0, sizeof(*n));
+    n->is_copy = 1;
+    n->copy_dst = dst;
+    n->copy_src = src;
+    n->copy_bytes = nbytes;
+    g->has_copy = 1;
+    return 0;
+}
+
+int s600_graph_set_node_arg(s600_graph *g, size_t node_idx,
+                            uint32_t arg_idx, void *new_ptr)
+{
+    const char *who = "s600_graph_set_node_arg";
+    if (!g || g->magic != S600_GRAPH_MAGIC || !g->ctx) {
+        fprintf(stderr, "%s: invalid or invalidated graph\n", who);
+        return -1;
+    }
+    if (node_idx >= g->nnodes) {
+        fprintf(stderr, "%s: node %zu out of range (%zu nodes)\n",
+                who, node_idx, g->nnodes);
+        return -1;
+    }
+    s600_graph_node *n = &g->nodes[node_idx];
+    if (arg_idx >= n->nbufs || !n->bufs) {
+        fprintf(stderr, "%s: arg %u out of range (node %zu has %zu bufs)\n",
+                who, arg_idx, node_idx, n->nbufs);
+        return -1;
+    }
+    if (arg_idx >= 64 || !(n->retarget_mask & (1ULL << arg_idx))) {
+        fprintf(stderr, "%s: node %zu arg %u was not declared retargetable "
+                        "(set retarget_mask in add_node_ex)\n",
+                who, node_idx, arg_idx);
+        return -1;
+    }
+    if (!new_ptr) {
+        fprintf(stderr, "%s: new_ptr is NULL\n", who);
+        return -1;
+    }
+    n->bufs[arg_idx] = new_ptr;
+    if (g->finalized)
+        n->dirty = 1;
+    return 0;
+}
+
+int s600_graph_set_node_scalar(s600_graph *g, size_t node_idx,
+                               uint32_t blob_off, uint32_t width,
+                               uint64_t value)
+{
+    const char *who = "s600_graph_set_node_scalar";
+    if (!g || g->magic != S600_GRAPH_MAGIC || !g->ctx) {
+        fprintf(stderr, "%s: invalid or invalidated graph\n", who);
+        return -1;
+    }
+    if (node_idx >= g->nnodes) {
+        fprintf(stderr, "%s: node %zu out of range\n", who, node_idx);
+        return -1;
+    }
+    s600_graph_node *n = &g->nodes[node_idx];
+    if (!n->kernel) {
+        fprintf(stderr, "%s: node %zu has NULL kernel\n", who, node_idx);
+        return -1;
+    }
+    if (width != 1 && width != 2 && width != 4 && width != 8) {
+        fprintf(stderr, "%s: unsupported scalar width %u (use 1/2/4/8)\n",
+                who, width);
+        return -1;
+    }
+    if ((uint64_t)blob_off + width > n->kernel->blob_len) {
+        fprintf(stderr, "%s: scalar patch [%u,+%u) exceeds blob_len %zu\n",
+                who, blob_off, width, n->kernel->blob_len);
+        return -1;
+    }
+    for (size_t i = 0; i < n->nscalars; ++i) {
+        if (n->scalars[i].off == blob_off && n->scalars[i].width == width) {
+            n->scalars[i].value = value;
+            n->scalar_dirty = 1;
+            return 0;
+        }
+    }
+    if (n->nscalars == n->scalar_cap) {
+        size_t ncap = n->scalar_cap ? n->scalar_cap * 2u : 4u;
+        s600_graph_scalar *ns = realloc(n->scalars, ncap * sizeof(*ns));
+        if (!ns) {
+            fprintf(stderr, "%s: out of memory\n", who);
+            return -1;
+        }
+        n->scalars = ns;
+        n->scalar_cap = ncap;
+    }
+    s600_graph_scalar *sp = &n->scalars[n->nscalars++];
+    sp->off = blob_off;
+    sp->width = width;
+    sp->value = value;
+    n->scalar_dirty = 1;
+    return 0;
+}
+
+int s600_graph_finalize(s600_graph *g)
+{
+    const char *who = "s600_graph_finalize";
+    if (!g || g->magic != S600_GRAPH_MAGIC || !g->ctx) {
+        fprintf(stderr, "%s: invalid or invalidated graph\n", who);
+        return -1;
+    }
+    s600_ctx *ctx = g->ctx;
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "%s: context closed\n", who);
+        return -1;
+    }
+    if (g->finalized)
+        return 0;
+    if (g->nnodes == 0) {
+        fprintf(stderr, "%s: graph has no nodes\n", who);
+        return -1;
+    }
+    if (ensure_core(ctx, who) != 0)
+        return -1;
+    ctx_note_owner(ctx);
+    /* Do not prebuild while copy jobs are pending: copy ordering is enforced
+     * at launch, and finalize may drain busy bindings. */
+    if (ctx_flush_copies(ctx, who) != 0)
+        return -1;
+
+    for (size_t i = 0; i < g->nnodes; ++i) {
+        s600_graph_node *n = &g->nodes[i];
+        if (n->is_copy)
+            continue;
+        const s600_kernel_t *k = n->kernel;
+        if (!k) {
+            fprintf(stderr, "%s: node %zu has NULL kernel\n", who, i);
+            goto fail;
+        }
+        if (k->reloc == NULL) {
+            fprintf(stderr, "%s: node %zu kernel '%s' has reloc == NULL "
+                            "(legacy base-0 kernels are not supported in graphs)\n",
+                    who, i, k->name ? k->name : "?");
+            goto fail;
+        }
+        kinfo_t ki;
+        if (scan_kernel_cached(ctx, k, &ki, who) != 0)
+            goto fail;
+        if (validate_ext_args(k, &ki, n->bufs, n->nbufs, who) != 0)
+            goto fail;
+        s600_session *s = session_find(ctx, SESSION_EXT, k, &ki, 0);
+        if (s) {
+            if (arena_validate_session(ctx, s, k, who) != 0)
+                goto fail;
+        } else {
+            ctx->stats.misses++;
+            image_place_t place;
+            if (arena_ensure_kernel(ctx, k, &place.off, &place.legacy,
+                                    &place.slot_idx, who) != 0)
+                goto fail;
+            if (place.legacy) {
+                fprintf(stderr, "%s: node %zu kernel '%s' fell back to legacy "
+                                "base-0 image; graphs require arena slots\n",
+                        who, i, k->name ? k->name : "?");
+                goto fail;
+            }
+            s = session_create(ctx, k, &ki, SESSION_EXT, 0, &place, n->bufs,
+                               who);
+            if (!s)
+                goto fail;
+        }
+        s600_binding *b = NULL;
+        if (n->retarget_mask) {
+            /* Retargetable nodes must not share a binding with any other
+             * node, otherwise set_node_arg would mutate another node's blob. */
+            b = session_acquire_binding(ctx, s, k, &ki, n->bufs, who);
+            if (!b) {
+                fprintf(stderr, "%s: node %zu binding acquisition failed\n",
+                        who, i);
+                goto fail;
+            }
+        } else {
+            for (size_t j = 0; j < s->nbindings; ++j) {
+                s600_binding *cand = &s->bindings[j];
+                if (cand->inflight)
+                    continue;
+                if (binding_ptrs_match(s, cand, &ki, n->bufs)) {
+                    b = cand;
+                    break;
+                }
+            }
+            if (b) {
+                int stale = binding_iova_stale(s, b, ctx->core_index);
+                if (stale < 0) {
+                    fprintf(stderr, "%s: node %zu cached binding mapping is gone; "
+                                    "call s600_purge_bindings() after freeing BPU "
+                                    "buffers\n", who, i);
+                    goto fail;
+                }
+                if (stale > 0) {
+                    if (binding_retarget(ctx, s, b, k, &ki, n->bufs, who) != 0) {
+                        fprintf(stderr, "%s: node %zu binding retarget failed\n",
+                                who, i);
+                        goto fail;
+                    }
+                    ctx->stats.rebinds++;
+                }
+            } else {
+                b = get_ext_binding_async(ctx, s, k, &ki, n->bufs, who);
+                if (!b) {
+                    fprintf(stderr, "%s: node %zu binding acquisition failed\n",
+                            who, i);
+                    goto fail;
+                }
+            }
+        }
+        n->session = s;
+        n->binding_id = b->id;
+        n->ki = ki;
+        n->pinned = 1;
+        b->pins++;
+        b->last_used = ++ctx->clock;
+    }
+    g->finalized = 1;
+    g->pending = 0;
+    g->last_error = 0;
+    return 0;
+
+fail:
+    graph_unpin_nodes(g);
+    return -1;
+}
+
+int s600_graph_launch_ex(s600_graph *g, s600_stream *st, uint32_t flags)
+{
+    const char *who = "s600_graph_launch";
+    if (!g || g->magic != S600_GRAPH_MAGIC || !g->ctx) {
+        fprintf(stderr, "%s: invalid or invalidated graph\n", who);
+        return -1;
+    }
+    s600_ctx *ctx = g->ctx;
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "%s: context closed\n", who);
+        return -1;
+    }
+    if (!g->finalized) {
+        fprintf(stderr, "%s: graph not finalized\n", who);
+        return -1;
+    }
+    if (!st)
+        st = &ctx->default_stream;
+    if (!stream_valid(st) || st->ctx != ctx) {
+        fprintf(stderr, "%s: invalid stream or stream/ctx mismatch\n", who);
+        return -1;
+    }
+    ctx_note_owner(ctx);
+    if (ensure_core(ctx, who) != 0) {
+        g->last_error = -1;
+        return -1;
+    }
+    if (ctx_flush_copies(ctx, who) != 0) {
+        g->last_error = -1;
+        return -1;
+    }
+    int local_copy_pending = 0;
+    for (size_t i = 0; i < g->nnodes; ++i) {
+        s600_graph_node *n = &g->nodes[i];
+        if (n->is_copy) {
+            s600_copy_seg seg = { n->copy_dst, n->copy_src, n->copy_bytes };
+            if (copy_job_enqueue(ctx, st, &seg, 1, who) != 0) {
+                fprintf(stderr, "%s: copy node %zu enqueue failed\n", who, i);
+                g->last_error = -1;
+                return -1;
+            }
+            local_copy_pending = 1;
+            continue;
+        }
+        if (local_copy_pending) {
+            if (ctx_flush_copies(ctx, who) != 0) {
+                fprintf(stderr, "%s: copy boundary before node %zu failed\n",
+                        who, i);
+                g->last_error = -1;
+                return -1;
+            }
+            local_copy_pending = 0;
+        }
+        s600_session *s = n->session;
+        if (!n->pinned || !s) {
+            fprintf(stderr, "%s: node %zu is not pinned\n", who, i);
+            g->last_error = -1;
+            return -1;
+        }
+        s600_binding *b = find_binding_by_id(s, n->binding_id);
+        if (!b) {
+            fprintf(stderr, "%s: node %zu binding id %llu vanished\n", who, i,
+                    (unsigned long long)n->binding_id);
+            g->last_error = -1;
+            return -1;
+        }
+        /* A graph may reuse the same binding for consecutive nodes: wait
+         * until the previous submission of that task has completed. */
+        while (b->inflight) {
+            if (ctx_drain_one(ctx) != 1) {
+                fprintf(stderr, "%s: node %zu failed draining reused binding\n",
+                        who, i);
+                g->last_error = -1;
+                return -1;
+            }
+            b = find_binding_by_id(s, n->binding_id);
+            if (!b) {
+                fprintf(stderr, "%s: node %zu binding vanished during drain\n",
+                        who, i);
+                g->last_error = -1;
+                return -1;
+            }
+        }
+        if (n->dirty) {
+            if (binding_retarget(ctx, s, b, n->kernel, &n->ki, n->bufs,
+                                 who) != 0) {
+                fprintf(stderr, "%s: node %zu buffer retarget failed\n",
+                        who, i);
+                g->last_error = -1;
+                return -1;
+            }
+            n->dirty = 0;
+            ctx->stats.rebinds++;
+        }
+        if (n->scalar_dirty) {
+            for (size_t j = 0; j < n->nscalars; ++j) {
+                const s600_graph_scalar *sp = &n->scalars[j];
+                uint8_t tmp[8];
+                memset(tmp, 0, sizeof(tmp));
+                memcpy(tmp, &sp->value, sizeof(tmp));
+                memcpy(b->blob_copy + sp->off, tmp, sp->width);
+            }
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)b->blob_copy,
+                                   n->kernel->blob_len, BPU_MEM_CLEAN);
+            hb_bpu_err_t pc = hb_bpu_task_pt_config(
+                b->task, b->blob_copy, (uint32_t)n->kernel->blob_len);
+            if (pc != BPU_OK) {
+                fprintf(stderr, "%s: node %zu scalar pt_config failed rc=%d\n",
+                        who, i, (int)pc);
+                g->last_error = -1;
+                return -1;
+            }
+            n->scalar_dirty = 0;
+            ctx->stats.rebinds++;
+        }
+        if (!(flags & S600_GRAPH_LAUNCH_TRUST_IOVA)) {
+            int stale = binding_iova_stale(s, b, ctx->core_index);
+            if (stale < 0) {
+                fprintf(stderr, "%s: node %zu cached binding mapping is gone; "
+                                "call s600_purge_bindings() after freeing BPU "
+                                "buffers\n", who, i);
+                g->last_error = -1;
+                return -1;
+            }
+            if (stale > 0) {
+                if (binding_retarget(ctx, s, b, n->kernel, &n->ki, n->bufs,
+                                     who) != 0) {
+                    fprintf(stderr, "%s: node %zu binding retarget failed\n",
+                            who, i);
+                    g->last_error = -1;
+                    return -1;
+                }
+                ctx->stats.rebinds++;
+            }
+        }
+        while (ctx->ninflight >= S600_INFLIGHT_LIMIT) {
+            if (ctx_drain_one(ctx) != 1) {
+                fprintf(stderr, "%s: node %zu queue full and drain failed\n",
+                        who, i);
+                g->last_error = -1;
+                return -1;
+            }
+        }
+        if (n->clean_mask)
+            clean_ext_mask(s, b, n->clean_mask);
+        s600_job *job = job_alloc(ctx);
+        if (!job) {
+            fprintf(stderr, "%s: out of memory allocating graph job\n", who);
+            g->last_error = -1;
+            return -1;
+        }
+        job->is_copy = 0;
+        job->invalidate_mask = n->invalidate_mask;
+        job->graph = g;
+        if (ctx_enqueue_job(ctx, st, job, s, b) != 0) {
+            job_release(ctx, job);
+            g->last_error = -1;
+            return -1;
+        }
+        g->pending++;
+    }
+    return 0;
+}
+
+int s600_graph_launch(s600_graph *g, s600_stream *st)
+{
+    return s600_graph_launch_ex(g, st, 0);
+}
+
+/* Internal capture hook: append a successful EXT submission to the active
+ * graph.  Buffer pointers are copied by s600_graph_add_node(). */
+static int graph_capture_record(s600_ctx *ctx, const s600_kernel_t *k,
+                                void *const *bufs, size_t nbufs,
+                                uint64_t clean_mask, uint64_t invalidate_mask)
+{
+    s600_graph *g = ctx ? ctx->capture_graph : NULL;
+    if (!g)
+        return 0;
+    int rc = graph_add_node_impl(g, k, bufs, nbufs, clean_mask,
+                                 invalidate_mask, UINT64_MAX,
+                                 "s600_graph_capture");
+    if (rc != 0)
+        fprintf(stderr, "s600_graph_capture: failed to record captured node\n");
+    return rc;
+}
+
+int s600_graph_capture_begin(s600_ctx *ctx, s600_graph *g)
+{
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_graph_capture_begin: invalid context\n");
+        return -1;
+    }
+    if (!g || g->magic != S600_GRAPH_MAGIC || g->ctx != ctx) {
+        fprintf(stderr, "s600_graph_capture_begin: invalid graph or ctx mismatch\n");
+        return -1;
+    }
+    if (g->finalized) {
+        fprintf(stderr, "s600_graph_capture_begin: graph already finalized\n");
+        return -1;
+    }
+    if (ctx->capture_graph) {
+        fprintf(stderr, "s600_graph_capture_begin: capture already active on ctx\n");
+        return -1;
+    }
+    ctx_note_owner(ctx);
+    ctx->capture_graph = g;
+    return 0;
+}
+
+int s600_graph_capture_end(s600_ctx *ctx)
+{
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_graph_capture_end: invalid context\n");
+        return -1;
+    }
+    if (!ctx->capture_graph) {
+        fprintf(stderr, "s600_graph_capture_end: no active capture\n");
+        return -1;
+    }
+    ctx->capture_graph = NULL;
+    return 0;
+}
+
+int s600_graph_sync(s600_graph *g)
+{
+    const char *who = "s600_graph_sync";
+    if (!g || g->magic != S600_GRAPH_MAGIC) {
+        fprintf(stderr, "%s: invalid graph\n", who);
+        return -1;
+    }
+    if (!g->ctx || !ctx_valid(g->ctx)) {
+        fprintf(stderr, "%s: graph invalidated (ctx reset/purge/close)\n", who);
+        return -1;
+    }
+    int rc = 0;
+    if (g->pending) {
+        rc = ctx_drain_all(g->ctx);
+        if (g->pending)
+            rc = -1;
+    }
+    if (g->has_copy && ctx_flush_copies(g->ctx, who) != 0)
+        rc = -1;
+    if (g->last_error)
+        rc = -1;
+    return rc;
+}
+
+size_t s600_graph_node_count(const s600_graph *g)
+{
+    if (!g || g->magic != S600_GRAPH_MAGIC)
+        return 0;
+    return g->nnodes;
+}
+
+void s600_graph_destroy(s600_graph *g)
+{
+    if (!g)
+        return;
+    if (g->magic != S600_GRAPH_MAGIC) {
+        free(g);
+        return;
+    }
+    if (g->ctx && ctx_valid(g->ctx)) {
+        if (g->pending)
+            (void)ctx_drain_all(g->ctx);
+        if (g->has_copy)
+            (void)ctx_flush_copies(g->ctx, "s600_graph_destroy");
+        if (g->ctx->capture_graph == g)
+            g->ctx->capture_graph = NULL;
+        graph_unpin_nodes(g);
+        s600_graph **pp = &g->ctx->graphs;
+        while (*pp && *pp != g)
+            pp = &(*pp)->next;
+        if (*pp == g)
+            *pp = g->next;
+    }
+    for (size_t i = 0; i < g->nnodes; ++i) {
+        free(g->nodes[i].bufs);
+        g->nodes[i].bufs = NULL;
+        free(g->nodes[i].scalars);
+        g->nodes[i].scalars = NULL;
+    }
+    free(g->nodes);
+    g->nodes = NULL;
+    g->nnodes = 0;
+    g->magic = 0;
+    free(g);
 }
 
 uint32_t s600_abi_version(void)

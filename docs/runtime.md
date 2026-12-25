@@ -325,6 +325,105 @@ uint32_t  s600_ctx_core(const s600_ctx *ctx);      /* 返回绑定的 core */
   - TAE 高层 `s600_tae_mm_f16()` 等模块带进程级 scratch/worker pool，头文件已声明 **not thread-safe**；同进程多核线程直接调 TAE wrapper 需要调用方串行或改用底层 `s600_run_ext_async` + 每核 buffer。4 个核各起一个进程调用 TAE wrapper 是当前最稳的 4 核 TAE 用法；runtime 层已支持同进程 4 核各 ctx。
   - Python 绑定暂未暴露 `s600_open_on_core`/`s600_open_multi`，目前先走 C API 或 4 进程。
 
+### 3.10 统一显存管理（`s600_mem_*`）
+
+接口（`include/s600ops.h`）：
+
+```c
+void *s600_mem_alloc(size_t bytes, uint32_t flags, s600_mem_category_t cat);
+int   s600_mem_free(void *ptr);
+int   s600_mem_set_limit(uint64_t bytes);
+int   s600_mem_set_pool_limit(uint64_t bytes);
+int   s600_mem_purge_pool(void);
+int   s600_mem_stats(s600_mem_stats_t *stats);
+```
+
+- **覆盖范围**：进程内一块全局管理器同时记录 ① 用户通过 `s600_mem_alloc()` 分配的权重/KV/激活/表/scratch/graph buffer；② runtime 自己分配的共享 image arena（`S600_MEM_CAT_ARENA`）、session blob pool（`BLOB`）、COPY ring 数据 buffer（`COPY`）。TAE/own 自己直接调用 `hb_bpu_mem_alloc()` 的私有池**尚未计入**（除非它们改用 `s600_mem_alloc`）；因此 `s600_mem_stats` 是“runtime + 已迁移调用方”的完整账本，不是进程所有 BPU 内存的强制上限。`s600_mem_free()` 只接受 `s600_mem_alloc()` 返回的指针；对原始 `hb_bpu_mem_alloc()` 指针返回 -1（应使用 `hb_bpu_mem_free`）。
+- **flags / category**：`flags` 直接映射 libbpu 位（0 非缓存；`S600_MEM_FLAG_CACHEABLE=1`、`S600_MEM_FLAG_SHARED=0x200`）；`cat` 仅用于统计/诊断/上限归因（`ARENA/BLOB/COPY/WEIGHT/ACTIVATION/KV/SCRATCH/COPY_ENGINE/GRAPH/USER`），不影响分配位置。`s600_mem_stats` 返回 in_use/pooled/mapped 字节、峰值、累计 alloc/free/reuse、`n_pool_frees`、`n_oom`、`limit_bytes`、`pool_limit_bytes` 以及每类别的 in_use/pooled/peak/allocs；`n_oom` 在显存不足（libbpu 返回 0 或超过硬上限）时递增，并打印请求/类别/当前 in_use/pooled/limit。
+- **池化与释放**：`s600_mem_free` 默认把块放回管理器复用池（按 flags 匹配、选最小的足够大块复用；同址复用计数 `n_reuses`），不立即归还 libbpu；默认池上限 16 MiB、最多 256 块（`S600_MEM_POOL_LIMIT` / `S600_MEM_POOL_MAX_BLOCKS`）。`s600_mem_set_pool_limit` 可调小（超出的池块立即归还）；`0` 关闭池化；`s600_mem_purge_pool()` 归还全部池块。`s600_mem_free` 把池块真正归还 libbpu 时递减 `mapped_bytes` 并 `n_pool_frees++`。
+- **硬上限与 OOM**：`s600_mem_set_limit(bytes)` 限制 `mapped_bytes`（in_use+pooled）；先尝试淘汰池块满足请求，仍不够则返回 NULL、`n_oom++` 并打印诊断；`0` 表示不限。调小上限不会驱逐 in-use 块；后续分配失败。上限是进程全局的（所有 ctx/线程共享），不是 per-ctx。
+- **线程安全/生命周期**：`s600_mem_*` 自带全局互斥锁，可多线程并发 alloc/free；`s600_mem_stats` 可随时读取。统计数据累计不清零（`s600_reset` 不清）；共享 image arena 是进程级、直到退出才释放，所以 `ARENA.in_use` 在 `s600_close` 后仍为 64 MiB（或降级后的容量）。`s600_mem_free` 必须在没有 in-flight task 使用该 buffer 时调用（与原有 buffer 生命周期规则一致；需要时先 `s600_stream_sync`/`s600_ctx_sync`/`s600_purge_bindings`）。
+- **大块 arena + 静态 offset**：runtime 的 EXT/Copy 路径以 buffer 的 CPU 指针为输入，内部用 `hb_bpu_mem_device_iova(ptr, core)`/`host_iova(ptr, core)` 取 IOVA；板端验证 `s600_mem_alloc(4 MiB)` 后的内部子地址 `base+4096`、`base+8192` 可直接用于 `s600_run_ext_ex`、`s600_copy`（DMA）和 `s600_gather_rows`，IOVA/DMA 随 offset 正确递增。因此推荐模型侧用少量大块（权重 arena、KV arena、workspace、表 arena）+ 静态 offset，避免每 token 分配触碰进程级 2048 映射/1016 task 上限。offset 必须保持稳定（arena 不释放/不迁移）；同一大块内的子地址被 runtime 视为不同 `bufs[]` 指针，绑定/缓存按精确指针集区分。
+
+### 3.11 设备拷贝引擎（`s600_copy*` / `s600_gather_rows*`）
+
+```c
+int s600_copy(s600_ctx *ctx, void *dst, const void *src, size_t nbytes);
+int s600_copy_async(s600_stream *st, void *dst, const void *src, size_t nbytes);
+int s600_gather_rows(s600_ctx *ctx, void *dst, const void *table,
+                     const uint64_t *row_indices, size_t nrows, size_t row_bytes);
+int s600_gather_rows_async(s600_stream *st, void *dst, const void *table,
+                           const uint64_t *row_indices, size_t nrows,
+                           size_t row_bytes);
+```
+
+- **实现**：`dst`/`src`/`table` 必须是 BPU 可访问地址（`s600_mem_alloc` 或 `hb_bpu_mem_alloc` 返回的基址/内部 offset 均可）；底层调用 `hb_bpu_memcpy(dst, src, bytes, CPU_TO_BPU)`（libbpu 内部走 `hb_mem_dma_copy` 系统 DMA），**host 不读/不拷贝数据**。板端实测 BPU→BPU 64 KiB DMA 平均约 57 µs（~1.15 GB/s，见 §8.12）；缓存维护方向位对 BPU→BPU 实测 flag0/flag1 均正确，当前统一用 CPU_TO_BPU。
+- **gather**：按 `row_indices` 逐行从 `table + idx*row_bytes` 拷到 `dst + i*row_bytes`，`row_indices` 是 host 数组，在**提交时**被复制进 job（之后调用方可复用/修改索引数组）；`nrows==0`/`row_bytes==0`/空指针返回 -1。适合 embedding 行拷贝、KV gather、argmax 候选输出等。索引值不做边界检查（调用方保证在 table 范围内）。
+- **同步/异步与排序**：
+  - 每个 ctx 懒启动一个 copy worker 线程（`pthread`）；异步 job 按提交 FIFO 执行。
+  - `s600_copy_async`/`s600_gather_rows_async` 捕获提交时 `st->last_seq` 作为 BPU 依赖：copy 会等到同 stream 上此前提交的 BPU 任务全部 drain 后再 DMA（即 BPU→copy 顺序）。同一 ctx 后续 BPU 任务提交前会先 `ctx_flush_copies()` 等待此前 copy 完成（copy→BPU 顺序，包括 `s600_run_ext*`、`s600_run_async`、`s600_graph_launch`）；因此**同一 stream 上 BPU 与 copy 交织保持提交顺序**。
+  - 同一 ctx 不同 stream：BPU 依赖只取提交 copy 的那条 stream 的 `last_seq`，不会等其它 stream 的后续任务；跨 stream 请显式 sync 或 event。
+  - `s600_copy`/`s600_gather_rows` 同步版先 `ctx_drain_all` 并等待此前所有 copy job（退化为完全同步），然后直接在本线程执行 DMA；适合步末/初始化。
+  - `s600_stream_sync`/`s600_stream_destroy`/`s600_ctx_sync`/`s600_event_sync`/`s600_reset`/`s600_close` 都会等待相关 copy job；`s600_graph_sync` 在 graph 含 copy 节点时等待 copy。`s600_reset/purge/close` 在释放 buffer 前等待 copy。
+  - copy 失败（`hb_bpu_memcpy` 非 0）会记录 `copy_last_fail_seq`，使包含该 job 的 sync/event_sync 返回 -1（并在 stderr 打印），不会无限等待。
+- **限制**：copy job 目前无显式队列上限/取消；单段极大 DMA 会阻塞 worker（可用多 job 流水）；`s600_copy_async` 不做 IOVA 校验/缓存 CLEAN，调用方负责源数据对 DMA 可见（非缓存内存或已 flush）以及目标 buffer 在 sync 前有效；gather 索引越界可能触发 SMMU fault，调用方保证合法。
+
+### 3.12 事件与跨核依赖（`s600_event_*`）
+
+```c
+s600_event *s600_event_create(s600_ctx *ctx);
+int   s600_event_record(s600_event *ev, s600_stream *st);
+int   s600_event_query(const s600_event *ev);
+int   s600_event_sync(s600_event *ev, int timeout_ms);
+int   s600_stream_wait_event(s600_stream *st, s600_event *ev);
+void  s600_event_destroy(s600_event *ev);
+```
+
+- **记录点**：`s600_event_record(ev, st)` 捕获当时 `st->last_seq`（该 stream 此前所有 BPU 任务）与 `ctx->copy_issued`（该 ctx 此前所有 copy job）；可重复 record 重新武装（re-arm）。
+- **同 ctx（单核）**：ctx 是全局 FIFO，event 之后的任何同 ctx 提交天然排在 event 点之后；`s600_stream_wait_event(consumer, ev)` 在 `ev->ctx == consumer->ctx` 时**不阻塞**、直接返回 0（真正的顺序由 FIFO + copy flush 保证）。`s600_event_sync(ev, timeout)` 在 owner 线程（创建/提交该 ctx 的线程）上会驱动 `ctx_drain_until_seq` 并等待 copy 到记录点，可在不阻塞其它线程的情况下完成；`event_query` 返回 1/0。
+- **跨核（不同 ctx）**：libbpu 2.2.15 **没有公开的设备 event/跨核等待原语**（`TASK_TYPE_GRAPH` 不可靠，未依赖）。`s600_stream_wait_event(consumer, ev)` 跨 ctx 时调用 `s600_event_sync(ev,-1)`，即 **host 侧等待 producer 点完成**（producer 的 BPU 任务 drain + copy 完成）后才返回；从而保证 consumer 后续提交在 producer 之后。`timeout_ms<0` 无限等；`timeout_ms>=0` 超时返回 -1。若 `event_sync` 在**非 owner 线程**调用，它只在 `sync_cv` 上等待，必须由 owner 线程继续 drain/驱动 producer ctx；否则会一直等到超时（ctx 本身非线程安全，不允许多线程同时操作同一 ctx）。
+- **生命周期**：event 保存 `ctx` 指针；必须在 `s600_close(ctx)` 之前 `s600_event_destroy(ev)`，否则 `ctx` 释放后指针失效。未 record 的 event：`query`/`sync`/`wait` 返回 -1。`event_destroy(NULL)` 安全。跨核 event 在 producer 完成后可重复使用（重新 record）。这是正确性优先的 host 同步，不是设备级零延迟依赖；若后续 libbpu 提供设备 event，可在不改变 API 的前提下替换内部实现。
+
+### 3.13 预构建设备图（`s600_graph_*`）、capture、retarget 与 scalar
+
+接口（`include/s600ops.h`）：
+
+```c
+s600_graph *s600_graph_create(s600_ctx *ctx);
+int   s600_graph_add_node(s600_graph *g, const s600_kernel_t *k,
+                          void *const *bufs, size_t nbufs,
+                          uint64_t clean_mask, uint64_t invalidate_mask);
+int   s600_graph_add_node_ex(s600_graph *g, const s600_kernel_t *k,
+                             void *const *bufs, size_t nbufs,
+                             uint64_t clean_mask, uint64_t invalidate_mask,
+                             uint64_t retarget_mask);
+int   s600_graph_add_copy_node(s600_graph *g, void *dst, const void *src, size_t nbytes);
+int   s600_graph_set_node_arg(s600_graph *g, size_t node_idx,
+                              uint32_t arg_idx, void *new_ptr);
+int   s600_graph_set_node_scalar(s600_graph *g, size_t node_idx,
+                                 uint32_t blob_off, uint32_t width, uint64_t value);
+int   s600_graph_finalize(s600_graph *g);
+int   s600_graph_launch(s600_graph *g, s600_stream *st);
+int   s600_graph_launch_ex(s600_graph *g, s600_stream *st, uint32_t flags);
+int   s600_graph_sync(s600_graph *g);
+size_t s600_graph_node_count(const s600_graph *g);
+void  s600_graph_destroy(s600_graph *g);
+int   s600_graph_capture_begin(s600_ctx *ctx, s600_graph *g);
+int   s600_graph_capture_end(s600_ctx *ctx);
+```
+
+- **范围**：一个 graph 绑定一个 `s600_ctx`（一个 BPU core）；4 核 = 4 个 graph/ctx，可配合 event/stream 做跨核依赖。支持的节点：EXT kernel 节点（`s600_run_ext*` 的同一套 `s600_kernel_t` + 索引化 `bufs[]` + 64 位 clean/invalidate mask；要求 `reloc != NULL`，legacy base-0 kernel 在 finalize 时拒绝）和 copy 节点（`s600_graph_add_copy_node`，内部 `hb_bpu_memcpy`）。**不支持** COPY/`s600_run` 节点（其内部数据 buffer 与 host copy-in/out 语义不适合重放）；`s600_run`/`s600_run_async` 在 capture 期间会直接返回 -1。
+- **finalize 预构建**：校验 kernel/bufs、分配/获取 session、为每个节点取得 binding 并 `pins++` 固定（pin 的 binding/task 不会被 LRU/eviction/purge 回收）；非 retargetable 节点若指针集完全相同且空闲可共享 binding；**retargetable（`retarget_mask!=0`）节点强制独占 binding/task**，避免修改一个节点的 blob 影响另一个节点。`finalize` 可重复调用（幂等返回 0）；一旦 finalize 后不能再 `add_node*`。节点保存 kernel 指针与 bufs 指针数组副本；调用方须保持 kernel 结构（含 blob/image/reloc）与 buffer 指针在 graph 生命周期内有效/稳定。**绑定不复制 kernel image 内容**；arena 放置按 session 正常流程；若 kernel image 内容原地变化仍需 `s600_reset` 语义（graph 会随 reset 失效）。
+- **launch**：`s600_graph_launch(g, st)`（`st=NULL` 用该 ctx 默认 stream）先 `ctx_flush_copies` 等待此前 copy，再按节点顺序逐个处理：若节点有 `dirty` 先 retarget，若 `scalar_dirty` 先写 blob+`pt_config`；按需做 IOVA 校验/retarget、clean、入队。每个 BPU 节点在提交前会遵守每 ctx in-flight 上限（≥56 时先 drain 最旧任务）；重复使用同一 binding 的相邻节点/上次 launch 未完成时会先 drain 该 binding。整个 launch 在一次调用内完成全部入队（无逐节点 API 往返/同步），返回 0 表示已全部排队；错误返回 -1 并把 `last_error` 置位（可能已有前面节点入队，调用方应 `graph_sync` 排空后处理）。`graph_sync` 等待该 graph 的 BPU 节点（实际 `ctx_drain_all`，可能连带完成其它 stream 更早任务）+ copy 节点；`last_error` 或任一等待失败/节点失败返回 -1。launch 后到 `graph_sync`/`s600_ctx_sync` 前不得覆盖/释放节点 buffer。
+- **重复 launch**：支持，每步 KV 内容原地更新不需要重建图；每次 launch 都会按各节点 mask 做 CLEAN/INVALIDATE（mask 对 cacheable buffer 生效），并重新校验 IOVA（默认）。in-flight 上限是 **每 ctx**（56），graph 节点与普通 async 任务共享该 ctx 的 FIFO、队列/反压与 task 预算。
+- **retarget（每步改 buffer 指针/offset）**：`s600_graph_set_node_arg(g,node,arg,new_ptr)` 仅允许 `arg < 64` 且该 bit 在 `retarget_mask` 中（capture 生成的节点默认 `retarget_mask=UINT64_MAX`；手工节点请用 `add_node_ex` 声明）；`new_ptr` 是完整 BPU 地址，可直接 `base + pos*stride`（大 arena 子地址已验证可用），非 NULL。**生效时间**：在 finalize 前调用只更新节点 bufs（finalize 以新指针建 binding）；finalize 后调用只标记 `dirty`，**在下次 `graph_launch` 时**调用 `binding_retarget`：复用同一 session/task，重算 ext 指针/IOVA/cacheability、重建 blob 并 `hb_bpu_task_pt_config`（不重建 session/task，不重新分配 task）；随后按新 cacheability CLEAN。若上次 launch 的该节点仍在 in-flight，下一次 launch 会先 drain 该 binding 再 retarget（不会在任务执行时改 task data）。连续 launch 正确但会在该节点边界串行；每步变化的槽建议双缓冲（a/b 两个固定槽+两次 retarget）或把变化做成 kernel 的基址+offset/scalar 参数以保持队列满。retarget 后 `ctx->stats.rebinds++`。
+- **scalar patch**：`s600_graph_set_node_scalar(g,node,blob_off,width,value)` 在下次 launch 时把 `width`（1/2/4/8）字节 little-endian 写入该节点 `blob_copy + blob_off`、CLEAN、再 `hb_bpu_task_pt_config`（与 dirty 同时存在时先 retarget 指针再覆盖 scalar）；`blob_off+width` 必须 ≤ kernel `blob_len`。这是通用字节 patch，不解释语义：kernel 模板/生成器必须在 task blob 中预留 scalar 槽（例如 pos/row-index），并确保该偏移不与 runtime 的 ADDR/DEV/HOST patch 区重叠；若不预留则不要用 scalar，改用 retarget 指针或设备侧索引 buffer。scalar 可按节点多个偏移重复设置（同 off+width 覆盖更新）。
+- **TRUST_IOVA**：`s600_graph_launch_ex(g, st, S600_GRAPH_LAUNCH_TRUST_IOVA)` 跳过每节点 ext IOVA 的二次校验（省去约 3–4 µs/node），仅应在 **静态 PlanHandle** 上使用：节点 buffer 指针/映射自 finalize 后不释放/不重分配（KV 内容更新、DMA 写入、retarget 到其它同样长期存活的槽不受影响；retarget 新指针本身会重新计算 IOVA）。若可能 free/realloc 同 VA 的 BPU buffer，必须用默认 `s600_graph_launch()`（全量校验）或先 `s600_purge_bindings` 并重建图。板测 32 节点：safe 14.38 µs/node、trust 11.00 µs/node、async_batch 14.10 µs/node（见 §8.12）。
+- **copy 节点**：`s600_graph_add_copy_node(g,dst,src,nbytes)` 把设备 DMA 作为节点；launch 开始时等待此前 ctx copy；copy 节点后的 BPU 节点会在边界 `ctx_flush_copies` 等待 copy；BPU 节点后的 copy 会等待此前 BPU 任务（`wait_seq=st->last_seq`）；连续 copy 节点在 worker FIFO 异步执行；`graph_sync` 等待 graph copy；`graph_destroy` 也等待。copy 节点目前**无 per-launch retarget**（dst/src 固定）：需要动态 offset 的 pack/unpack 可在 `graph_launch` 前用 `s600_copy_async(st,...)`（launch 会 flush）或在后续版本补 copy retarget。混合 copy/BPU 图在 copy 边界会串行（正确性优先）。
+- **capture/scope**：`s600_graph_capture_begin(ctx,g)` 后，scope 内成功执行的 `s600_run_ext`/`s600_run_ext_ex`/`s600_run_ext_async` **照常执行**（因此采集轮结果正确、wrapper 的 host 代码正常跑）并被按顺序追加为 graph 节点（bufs 指针副本 + 当时 clean/invalidate mask；`s600_run_ext` 映射为 idx<64 全 mask；capture 节点默认 `retarget_mask=UINT64_MAX`）。`s600_graph_capture_end(ctx)` 结束；随后 `finalize`/`launch` 重放**仅记录到的 device EXT 节点**。**重要限制**：capture 不会记录/重放 C++ wrapper 里的 host `memcpy`/打包/解包/量化/拆分/累加，也不捕获 copy 路径（`s600_run`/`s600_run_async` 在 capture 中返回 -1）；因此只适用于“单次 ext 调用/中间无 host 数据相关变换/临时 buffer 不复用释放”的零拷贝静态布局 wrapper。对 `OwnAddRmsnormOut` 的 host pack/unpack、`SiluMulOwn` 的 host pad copy 等，必须先改成零拷贝静态布局（或把变换做成 kernel/copy 节点），否则 replay 会读旧 scratch/写错槽。同一 ctx 不支持嵌套 capture；`s600_reset`/`s600_purge_bindings`/`s600_close` 清除活动 capture 并使所有活图失效；`graph_destroy` 若正被 capture 也清除活动 capture。
+- **与 purge/reset/close 交互**：`s600_purge_bindings(ctx)` 先 drain BPU、等 copy、**invalidate 所有活图**（解除节点 pin、置 `g->ctx=NULL`、`last_error=-1`），再释放全部 EXT session；`s600_reset`/`s600_close` 同样先 drain+等 copy+invalidate 图再释放 session/task。失效后的 graph：`launch`/`sync` 返回 -1（打印 invalidated），`add_node` 返回 -1，`destroy` 仍安全（只释放节点元数据，不碰已失效 ctx/session）。调用方若需继续用图，应重新创建/`finalize`；推荐销毁顺序 `graph_sync` → `graph_destroy` → `s600_purge_bindings` → 释放 buffer/`s600_mem_free` → `s600_close`。`s600_graph_destroy` 会先等待该图 pending BPU/copy，再 unpin、摘链、释放节点/标量数组。
+- **性能/硬件限制**：libbpu 没有公开的多任务命令缓冲/设备图提交原语；runtime 的“graph”是 **host 预构建绑定 + 紧循环 `hb_bpu_core_process`**。收益来自去掉逐节点 API 校验/session 查找/blob patch/clean 预算、一把 launch 入队和一次 sync；每节点仍受 `hb_bpu_core_process` 约 10–11 µs 的固件/驱动固定开销限制（板测 trust 11.0 µs/node）。这不是硬件级单命令图；若未来固件开放多 task 命令缓冲，可在同一 API 内部替换提交方式。
+
 ## 4. C 用法
 
 完整示例见 `examples/runtime_demo.c`（自己读文件 + 解析 spec，再调用库）：
@@ -432,6 +531,9 @@ with s600ops.open() as ctx:
 - `s600_reset(ctx)`：先 `ctx_sync` 完成所有异步任务（copy 路径写回 `out`），再释放全部 session（全部 binding/task + COPY buffer），`ntasks` 归零，保留 core、共享 image arena、stream 对象与统计；清空 legacy base-0 活动标记（下次 legacy 运行重拷）；arena slot 保留，下次 session miss 时按内容指纹复用或刷新（原地偏移不变）。
 - `s600_purge_bindings(ctx)`（新增，见 8.11）：先 `ctx_sync`/drain 全部异步任务，再只释放所有 **EXT** session（binding/task/blob 及其 `s->iova_checks`），`nsessions`/`ntasks` 相应减少；保留 core、共享 image arena/slot、COPY session、stream 对象与累计统计。返回 0；invalid ctx 或等待 in-flight 失败时返回 -1（队列仍被排空、EXT 缓存仍被清掉）。下次 EXT run 重建 session/binding（复用 arena image slot）；用于在 `hb_bpu_mem_free()` 释放曾被缓存引用的 BPU buffer 之前/之后显式失效缓存。
 - `s600_close(ctx)`：先 `ctx_sync`，再释放所有用户 `s600_stream`、全部 session 并关闭 core；共享 image arena 保留到进程退出（若进程还会创建新 ctx，直接复用同一 arena/slots）。
+- **统一显存管理器**：`s600_mem_*` 维护进程级分配表/复用池/分类统计/上限/OOM（见 3.10）；runtime 内部 arena/blob/COPY 申请已全部改走它，`s600_reset`/`s600_close` 释放的块默认进入复用池（最多 16 MiB / 256 块），并非立即归还 libbpu；需要确认实际映射释放时调 `s600_mem_purge_pool()`。TAE/own 私有 `hb_bpu_mem_alloc/free` 仍绕过该管理器，统计不覆盖。`s600_close` 后共享 image arena 仍在 in_use（进程级生命周期），不是泄漏。
+- **copy worker 与同步原语**：每个 ctx 懒启动一个 copy worker 线程并在 `s600_open` 初始化 `sync_mu/sync_cv`；`s600_close` 会先 drain、等待 copy、invalidate 图、置 `copy_stop` 并 `pthread_join` 后再销毁 mutex/cond。事件/拷贝等待使用该 cv；copy 失败会在下次 sync/event_sync 返回 -1。
+- **graph pin 资源**：每个活图节点 pin 一个 EXT binding/task（retargetable 节点独占）；这些 task 计入 ctx `ntasks` 且不会被会话/binding LRU 淘汰或 `s600_purge_bindings` 前的旧逻辑回收；`s600_purge_bindings`/`reset`/`close` 先 invalidate 图（解除 pin）再释放 session。若图 pin 过多导致 task 预算紧，优先用非 retargetable 共享节点或减少同时存活的图。
 - `s600_open`/`s600_open_multi` 会尝试把进程 `RLIMIT_NOFILE` 软限制提高到 `4 * S600_MAX_TASKS * S600_MAX_CORES + 1024`（默认 15424，不超过硬限制）；若失败只打印告警。
 - `s600_run_ext`/`s600_run_ext_ex` 的调用方 buffer 不归库管理：库只读写其地址，绝不 `free`/`hb_bpu_mem_free`。调用方可以在 `s600_reset`/`s600_close` 之后释放这些内存，或先调用 `s600_purge_bindings(ctx)`（同时保证没有其它 ctx/线程仍在使用该 buffer）；从 HEAD `85a1a1c` 起 runtime 还会在 EXT binding 命中时自动校验 IOVA（见 8.11），所以 free + realloc 返回同 VA 不同 IOVA 时也会自动刷新，但显式 purge 仍推荐用于及时释放 task/blob 并避免短暂持有悬空指针。
 - 内存/任务数上限：默认 256 session × 640 binding，同时受 ctx 级 `S600_MAX_TASKS=900` 约束（`ntasks` 永不超限、无泄漏）；若 BPU task/内存紧张可编译期调小 `S600_MAX_SESSIONS` / `S600_MAX_BINDINGS` / `S600_MAX_TASKS`（`S600_MAX_BINDINGS=1` 即退化为「每次指针变化原地重绑定」）。
@@ -865,6 +967,22 @@ PASS (failures=0)
 
 **说明/限制**：自动校验只覆盖 EXT binding 的 DEV/HOST 补丁；`ADDR` 是 CPU VA（指针集已匹配）、`IMG*` 是 runtime 自己拥有的共享 image（地址终身稳定）、`CORE` 是常量。调用方若在任务 in-flight 时释放/覆盖 buffer，旧 task 可能已经访问了错误内存，runtime 无法事后修复——必须等 `stream_sync`/`ctx_sync` 或 `s600_purge_bindings()` 完成后再 free。purge 是本 ctx 操作；多 ctx 共享同一 BPU buffer 时需对每个仍缓存它的 ctx purge，自动校验则在各自下一次命中时兜底。
 
+### 8.12 运行时引擎：统一显存/copy/event/graph/retarget（2026-06，HEAD 48527ad 之上 WIP）
+
+环境：S600 板、gcc 13.3、`libbpu` 2.2.15；所有测试经 `~/bpu_lock.sh`。新增测试 `tests/test_runtime_engine.c` 一次覆盖：统一显存（分类/池复用/硬上限 OOM/4 线程并发/runtime arena+blob 归账）、DMA copy 与 gather（sync/async）、copy↔BPU 同 stream 顺序、同 ctx/跨核 event、graph（多节点链、重复 launch、copy 节点、capture、per-launch retarget 含 in-flight 重入、purge 失效安全、32 节点入队基准）。板端结果：**ENGINE TEST PASS**；上游回归 `test_runtime_async`、`test_runtime_multi` 在加入本阶段代码后 PASS。
+
+实测数据（32 个独立 4 KiB 三元组 `mul` 节点）：
+- `s600_graph_launch`（默认全量 IOVA 校验）：**14.38 µs/node**；
+- `s600_graph_launch_ex(TRUST_IOVA)`：**11.00 µs/node**（接近 `hb_bpu_core_process` 硬件下发下限）；
+- 32 次 `s600_run_ext_async` 批量入队：**14.10 µs/node**；
+- 32 节点 graph launch+sync wall：safe 3.69 ms / trust 3.58 ms（warmup 3.70 ms；含 32 × ~110 µs 设备执行）。
+- 结论：graph 的核心收益是**一次调用整图提交 + 一次 sync**、去掉逐节点 host API/同步与后续可 retarget/capture；per-node 仍受 `core_process` 固定开销限制。`TRUST_IOVA` 适合静态 PlanHandle；默认 launch 保持 IOVA 安全校验。
+- 大 arena+offset 探针：`s600_mem_alloc(4 MiB)` 后 `base+4096/+8192` 作 `run_ext_ex` 输入输出（输出 6）、`s600_copy` 64 KiB（match=1）、`s600_gather_rows`（match=1）均通过；`hb_bpu_mem_device_iova` 随 offset 正确递增（base=fd2c00000, +0x1000, +0x2000），`host_iova` 同理。
+- 早前 DMA 探针：BPU→BPU `hb_bpu_memcpy` 64 KiB 平均约 57 µs（~1.15 GB/s）；flag0/flag1 与 CPU_TO_BPU/BPU_TO_CPU 两个方向均 rc=0、数据正确。
+- 显存统计样例（engine test）：runtime 归账后 `arena=67108864`，blob 池/复用与 4 线程并发后 `n_allocs=409, n_frees=408, n_reuses=399, n_oom=1`；池默认 16 MiB。注意共享 arena 在 `s600_close` 后仍 in_use；stats 不清零。
+- retarget 生效：`set_node_arg` 后下一次 launch 通过 `binding_retarget` 在同一 task 上重 patch（两次 retarget 后输出 36；上一轮 in-flight 时再次 set+launch 输出仍正确）；scalar patch 边界/宽度校验通过，实际 scalar 槽执行待 kernel 生成器预留槽后由 isa/own 验证。
+- capture：两次 `s600_run_ext_ex`（mul→add）在 scope 内执行（y=9），重放时改输入（a=3,b=4）launch+sync 得 y=16；copy 路径在 capture 中返回 -1；capture 不捕获 host pack（已限制/文档说明）。
+
 ## 9. 限制与后续
 
 - 拷贝版 `s600_run` 仍只返回首个 OUT buffer；多 OUT 目前只在 ext 路径全部 invalidate（应由调用方直接读各 OUT buffer）。
@@ -889,3 +1007,14 @@ PASS (failures=0)
 - 库只接受内存中的 blob/image/spec 结构，不解析 spec 文本、不读文件（解析放在测试/示例/Python 层）。
 - 错误码只区分成功（0）与失败（-1），原因打印到 stderr。
 - 板级初始化（`bpu_lock.sh`、`setup_board.sh`、capture 文件）不在库内处理。
+
+### 9.1 本阶段新增限制与后续（runtime engine，2026-06）
+
+- **无设备 event/硬件图提交**：当前 event 跨核是 host 等待（producer 点完成）；graph 仍是 host 预构建 + 紧循环 `hb_bpu_core_process`，没有硬件多任务命令缓冲，per-node 下限约 10–11 µs。单核长链（hybrid super-task）可显著减少节点数；跨核依赖需 host event 或等 libbpu 新原语。
+- **capture 不捕获 host 侧 memcpy/pack/unpack/量化**，也不捕获 copy 路径；只适合零拷贝静态布局的单次 ext wrapper。带 host 变换的 wrapper 需改零拷贝或用显式 `add_node`/`add_copy_node`，或由 TAE/own 暴露 kernel 级节点。
+- **TAE/own 高层未迁移到统一显存/graph 节点**：`TaeMmBatchInto`/`TaeAttnF16` 仍内部同步且用私有 BPU 分配；`s600_mem_stats` 不包含它们，partial graph 暂只能覆盖 own/VPU 节点，TAE 需提供 per-job/per-core 的 `s600_kernel_t*`+bufs 或 graph batch helper。
+- **retarget/copy 节点**：retarget 每次 launch 可能触发 `pt_config`（约数 µs/节点，待专项量测）；retargetable 节点独占 task；copy 节点暂不支持 per-launch retarget，copy/BPU 混合在 copy 边界会串行；scalar patch 依赖 kernel blob 预留槽，当前无通用标量参数 ABI。
+- **graph 与 purge/reset**：purge/reset/close 会使活图失效（需重建）；图 pin 的 task 占用 ctx 900 task 预算，且进程级 `hb_bpu_task_alloc` 约 1016 上限，4 核同进程大量图/TAE 任务需控制总 task 数；大数据模型建议少量大 arena+静态 offset（offset 子地址已验证可用）。
+- **统一显存**：`s600_mem_set_limit` 只约束经过管理器的分配（runtime arena/blob/COPY + `s600_mem_alloc`），TAE/own 直接 `hb_bpu_mem_alloc` 不受限；池化默认保留最多 16 MiB/256 块，若不希望进程退出前保留映射可用 `s600_mem_set_pool_limit(0)` 或定期 `purge_pool`。
+- **copy 引擎**：DMA 带宽约 1.15 GB/s（64 KiB 测量），大块/多 job 可流水但 worker 单线程 FIFO；gather 不做索引越界检查；copy job 无取消/超时；`hb_bpu_memcpy` 的 cache flag 目前统一用 CPU_TO_BPU（BPU→BPU 实测正确）。
+- **scalar patch** 目前是 task blob 字节级 patch，不校验语义/重叠；kv_write/embedding/argmax 的 scalar 槽需 isa/own 生成器配合。copy node 的每步动态目标、以及 hybrid super-task（单节点多段 ACU/VPU image）接口留待下一阶段。
