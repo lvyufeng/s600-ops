@@ -30,6 +30,15 @@ extern "C" {
 #ifndef S600_MAX_TASKS
 #define S600_MAX_TASKS 900
 #endif
+/* Process-wide live task budget across all contexts.  hb_bpu_task_alloc has a
+ * measured process limit of ~1010-1016 tasks; before the global budget is
+ * reached a new pointer set allocates a fresh binding/task, afterwards it
+ * retargets an existing free binding/task instead of letting hb_bpu_task_alloc
+ * fail.  Keep S600_MAX_TASKS_GLOBAL below the hardware limit (default 1000);
+ * it is independent of, and clamped down by, the per-ctx S600_MAX_TASKS. */
+#ifndef S600_MAX_TASKS_GLOBAL
+#define S600_MAX_TASKS_GLOBAL 1000
+#endif
 /* Process-wide shared BPU image arena.  The firmware latches the image
  * mapping base of the process, and image code is position-dependent, so each
  * kernel image is placed in a fixed slot inside this one allocation and its
@@ -229,6 +238,25 @@ int   s600_mem_stats(s600_mem_stats_t *stats);
  * passes addresses and the index array, never the table data.  Returns 0 on
  * success; `dst`/`src`/`table` must be BPU device addresses and stay valid
  * until the stream/ctx is synchronized. */
+typedef struct {
+    void *dst;        /* BPU-accessible destination address */
+    const void *src;  /* BPU-accessible source address */
+    size_t bytes;     /* 0-byte segments are skipped */
+} s600_copy_seg_t;
+/* Multi-segment asynchronous scatter/gather DMA: all segments are queued as
+ * ONE copy job (FIFO in submission order; ordered after the stream's prior BPU
+ * tasks and before any later BPU submission on the same ctx, exactly like
+ * s600_copy_async).  Each non-zero segment must have non-NULL dst/src and
+ * valid BPU-accessible ranges; segments are copied in array order.  `segs` is
+ * copied before return (caller may reuse the array), but the device memory
+ * ranges must stay valid until sync.  nsegs == 0 is a no-op; invalid args or
+ * allocation failure return -1.  A failed segment makes the job fail and its
+ * completion status observable on the next stream/ctx/event sync.  Unlike
+ * s600_gather_rows_async this API carries explicit (dst,src,bytes) triples, so
+ * it supports KV-write blocks, scattered embedding rows, attention K/V
+ * packing, etc. without host data copies. */
+int s600_copy_segs_async(s600_stream *st, const s600_copy_seg_t *segs,
+                         size_t nsegs);
 int s600_copy(s600_ctx *ctx, void *dst, const void *src, size_t nbytes);
 int s600_copy_async(s600_stream *st, void *dst, const void *src, size_t nbytes);
 int s600_gather_rows(s600_ctx *ctx, void *dst, const void *table,
@@ -348,6 +376,70 @@ void  s600_graph_destroy(s600_graph *g);
  * ctx is rejected.  s600_reset/purge/close clear the active capture. */
 int   s600_graph_capture_begin(s600_ctx *ctx, s600_graph *g);
 int   s600_graph_capture_end(s600_ctx *ctx);
+
+/* For copy nodes added with s600_graph_add_copy_node(), s600_graph_set_node_arg
+ * also works: arg 0 = dst, arg 1 = src (non-NULL); it updates the node in place
+ * (no task/blob repatch) and takes effect at the next launch.  Copy nodes
+ * always allow both args; no retarget_mask is needed. */
+
+/* ------------------------------------------------------------------ */
+/* Multi-core / multi-request orchestration helpers                    */
+/* ------------------------------------------------------------------ */
+/* One graph is bound to one ctx/core; for multi-request or prefill
+ * token-parallel execution build one graph per ctx and use these helpers:
+ *  - s600_graph_launch_multi: launch each graphs[i] on streams[i] (NULL =>
+ *    graphs[i]'s default stream), with graph_launch_ex flags; attempts all
+ *    launches and returns -1 if any failed (already-launched graphs remain
+ *    in flight and must be synced/destroyed normally).
+ *  - s600_graph_sync_multi: sync each graph (waits its ctx jobs + copy
+ *    nodes); returns -1 if any failed, after attempting all.
+ *  - s600_event_record_multi: record events[i] on streams[i] (e.g. one
+ *    completion event per core for a 4-core lm_head split).
+ *  - s600_stream_wait_events: on one consumer stream wait for all events
+ *    (e.g. fan-in of 4 partial results before a reduction graph).  Same-ctx
+ *    events are FIFO-ordered and return immediately; cross-ctx events use
+ *    host completion waits (see event semantics).
+ *  - s600_ctx_sync_multi: drain/sync several contexts (all BPU + copy work).
+ * For per-request chains each ctx/stream is independent: one graph per ctx,
+ * launched with s600_graph_launch_multi and sampled after sync. */
+int   s600_graph_launch_multi(s600_graph *const *graphs,
+                              s600_stream *const *streams, size_t n,
+                              uint32_t flags);
+int   s600_graph_sync_multi(s600_graph *const *graphs, size_t n);
+int   s600_event_record_multi(s600_event *const *events,
+                              s600_stream *const *streams, size_t n);
+int   s600_stream_wait_events(s600_stream *st, s600_event *const *events,
+                              size_t n);
+int   s600_ctx_sync_multi(s600_ctx *const *ctxs, size_t n);
+
+/* ------------------------------------------------------------------ */
+/* Static-offset arena (weights / KV / tables / activations)            */
+/* ------------------------------------------------------------------ */
+/* A bump allocator over ONE large BPU block allocated through
+ * s600_mem_alloc(bytes, flags, cat).  Use one arena per category (or per
+ * large KV chunk): allocate once at startup, carve aligned static offsets
+ * (s600_arena_alloc) for weights/KV layers/tables/activations, and reuse the
+ * returned pointers across tokens/steps without per-token BPU allocations or
+ * mapping churn.  Typical large-model layout: a weights arena (~600 MB), KV
+ * arenas split per layer/chunk (because a single libbpu mapping has a ~1.7 GiB
+ * limit; keep each allocation well below it), a tables arena and an activation
+ * workspace arena.  All offsets are relative to the arena base; interior
+ * pointers work with s600_run_ext(), copy, gather and graph (verified on board).
+ * `align` must be a power of two (0 => 64); allocation is all-or-nothing.
+ * alloc/reset/stats are mutex-protected; destroy must only be called when no
+ * in-flight task/copy still uses the arena (sync/purge first) — it returns the
+ * backing block to the s600_mem manager.  reset() rewinds the bump pointer
+ * (existing sub-pointers remain mapped and will be overwritten by subsequent
+ * allocations; peak_used is kept for diagnostics). */
+typedef struct s600_arena s600_arena;
+s600_arena *s600_arena_create(size_t bytes, uint32_t flags,
+                              s600_mem_category_t cat);
+int   s600_arena_alloc(s600_arena *a, size_t bytes, size_t align,
+                       void **out_ptr, size_t *out_offset);
+int   s600_arena_reset(s600_arena *a);
+int   s600_arena_stats(const s600_arena *a, size_t *size, size_t *used,
+                       size_t *peak_used, size_t *nblocks);
+void  s600_arena_destroy(s600_arena *a);
 
 /* Create/destroy a runtime context.  The BPU core and a bounded LRU cache of
  * prepared sessions (task/blob/buffers, keyed by mode + kernel identity) are

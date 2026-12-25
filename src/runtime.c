@@ -411,6 +411,7 @@ static pthread_mutex_t g_image_lock = PTHREAD_MUTEX_INITIALIZER;
  * would overwrite shared data (legacy base-0, stale slot refresh) still check
  * this counter and refuse/cross-drain conservatively. */
 static uint64_t g_inflight_total;
+static uint64_t g_live_tasks;       /* process-wide live hb_bpu task handles */
 
 /* ------------------------------------------------------------------ */
 /* Unified BPU memory manager                                          */
@@ -1385,23 +1386,44 @@ static void binding_task_free(s600_ctx *ctx, s600_binding *b)
     memset(&b->task, 0, sizeof(b->task));
     if (ctx->ntasks)
         ctx->ntasks--;
+    uint64_t prev = __atomic_load_n(&g_live_tasks, __ATOMIC_RELAXED);
+    if (prev)
+        __atomic_sub_fetch(&g_live_tasks, 1, __ATOMIC_RELAXED);
+}
+
+/* True while a fresh hb_bpu_task_alloc is allowed by both the per-ctx and the
+ * process-wide budget.  When this is false, callers must retarget/recycle an
+ * existing free binding instead of touching hb_bpu_task_alloc (which would
+ * fail with -3 near the ~1016 process limit). */
+static int task_budget_available(const s600_ctx *ctx)
+{
+    if (ctx->ntasks >= (uint32_t)S600_MAX_TASKS)
+        return 0;
+    uint64_t live = __atomic_load_n(&g_live_tasks, __ATOMIC_RELAXED);
+    return live < (uint64_t)S600_MAX_TASKS_GLOBAL;
 }
 
 static int binding_task_alloc(s600_ctx *ctx, s600_binding *b, const char *who)
 {
-    if (ctx->ntasks >= S600_MAX_TASKS) {
-        fprintf(stderr, "%s: internal error: task budget exceeded (%u/%u)\n",
-                who, ctx->ntasks, (unsigned)S600_MAX_TASKS);
+    uint64_t live = __atomic_load_n(&g_live_tasks, __ATOMIC_RELAXED);
+    if (ctx->ntasks >= (uint32_t)S600_MAX_TASKS ||
+        live >= (uint64_t)S600_MAX_TASKS_GLOBAL) {
+        fprintf(stderr, "%s: internal error: task budget exceeded "
+                        "(ctx=%u/%u global=%llu/%u)\n",
+                who, ctx->ntasks, (unsigned)S600_MAX_TASKS,
+                (unsigned long long)live, (unsigned)S600_MAX_TASKS_GLOBAL);
         return -1;
     }
     hb_bpu_err_t rc = hb_bpu_task_alloc(&b->task, TASK_TYPE_TRIG_TASK);
     if (rc != BPU_OK) {
-        fprintf(stderr, "%s: hb_bpu_task_alloc failed rc=%d (ntasks=%u)\n",
-                who, (int)rc, ctx->ntasks);
+        fprintf(stderr, "%s: hb_bpu_task_alloc failed rc=%d (ctx_tasks=%u "
+                        "global_tasks=%llu)\n",
+                who, (int)rc, ctx->ntasks, (unsigned long long)live);
         return -1;
     }
     b->task_ok = 1;
     ctx->ntasks++;
+    __atomic_add_fetch(&g_live_tasks, 1, __ATOMIC_RELAXED);
     return 0;
 }
 
@@ -2090,7 +2112,7 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
 {
     for (unsigned tries = 0; tries < 1000000u; ++tries) {
         int has_room = s->nbindings < S600_MAX_BINDINGS;
-        int has_budget = ctx->ntasks < S600_MAX_TASKS;
+        int has_budget = task_budget_available(ctx);
 
         if (has_room && has_budget) {
             s600_binding *b = &s->bindings[s->nbindings];
@@ -2133,7 +2155,7 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
                     continue;
                 return NULL;
             }
-            int budget_full = ctx->ntasks >= S600_MAX_TASKS;
+            int budget_full = !task_budget_available(ctx);
             if (binding_retarget(ctx, s, &s->bindings[oi], k, ki, ext_bufs,
                                  who) == 0) {
                 s->bindings[oi].last_used = ++ctx->clock;
@@ -2664,11 +2686,7 @@ static int ctx_drain_until_seq(s600_ctx *ctx, uint64_t seq)
 /* ------------------------------------------------------------------ */
 /* Device copy engine (DMA between BPU device addresses)               */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    void *dst;
-    const void *src;
-    size_t bytes;
-} s600_copy_seg;
+typedef s600_copy_seg_t s600_copy_seg;
 
 typedef struct s600_copy_job {
     struct s600_copy_job *next;
@@ -3643,6 +3661,15 @@ static int copy_job_enqueue(s600_ctx *ctx, s600_stream *st,
 {
     if (!nsegs)
         return 0;
+    if (!segs) {
+        fprintf(stderr, "%s: segs is NULL with nsegs=%zu\n", who, nsegs);
+        return -1;
+    }
+    if (nsegs > (SIZE_MAX - sizeof(s600_copy_job)) /
+                    sizeof(s600_copy_seg)) {
+        fprintf(stderr, "%s: nsegs overflow\n", who);
+        return -1;
+    }
     size_t bytes = sizeof(s600_copy_job) + nsegs * sizeof(s600_copy_seg);
     s600_copy_job *job = malloc(bytes);
     if (!job) {
@@ -3685,6 +3712,30 @@ int s600_copy_async(s600_stream *st, void *dst, const void *src, size_t nbytes)
     s600_ctx *ctx = st->ctx;
     s600_copy_seg seg = { dst, src, nbytes };
     return copy_job_enqueue(ctx, st, &seg, 1, who);
+}
+
+int s600_copy_segs_async(s600_stream *st, const s600_copy_seg_t *segs,
+                         size_t nsegs)
+{
+    const char *who = "s600_copy_segs_async";
+    if (!stream_valid(st)) {
+        fprintf(stderr, "%s: invalid stream\n", who);
+        return -1;
+    }
+    if (nsegs == 0)
+        return 0;
+    if (!segs) {
+        fprintf(stderr, "%s: segs is NULL with nsegs=%zu\n", who, nsegs);
+        return -1;
+    }
+    for (size_t i = 0; i < nsegs; ++i) {
+        if (segs[i].bytes && (!segs[i].dst || !segs[i].src)) {
+            fprintf(stderr, "%s: segment %zu has NULL dst/src (bytes=%zu)\n",
+                    who, i, segs[i].bytes);
+            return -1;
+        }
+    }
+    return copy_job_enqueue(st->ctx, st, segs, nsegs, who);
 }
 
 int s600_gather_rows_async(s600_stream *st, void *dst, const void *table,
@@ -4148,6 +4199,22 @@ int s600_graph_set_node_arg(s600_graph *g, size_t node_idx,
         return -1;
     }
     s600_graph_node *n = &g->nodes[node_idx];
+    if (n->is_copy) {
+        if (arg_idx > 1) {
+            fprintf(stderr, "%s: copy node %zu arg %u out of range (0=dst, "
+                            "1=src)\n", who, node_idx, arg_idx);
+            return -1;
+        }
+        if (!new_ptr) {
+            fprintf(stderr, "%s: new_ptr is NULL\n", who);
+            return -1;
+        }
+        if (arg_idx == 0)
+            n->copy_dst = new_ptr;
+        else
+            n->copy_src = new_ptr;
+        return 0;
+    }
     if (arg_idx >= n->nbufs || !n->bufs) {
         fprintf(stderr, "%s: arg %u out of range (node %zu has %zu bufs)\n",
                 who, arg_idx, node_idx, n->nbufs);
@@ -4638,6 +4705,232 @@ void s600_graph_destroy(s600_graph *g)
     g->nnodes = 0;
     g->magic = 0;
     free(g);
+}
+
+/* ------------------------------------------------------------------ */
+/* Multi-core / multi-request orchestration helpers                    */
+/* ------------------------------------------------------------------ */
+int s600_graph_launch_multi(s600_graph *const *graphs,
+                            s600_stream *const *streams, size_t n,
+                            uint32_t flags)
+{
+    if (n && !graphs) {
+        fprintf(stderr, "s600_graph_launch_multi: graphs is NULL\\n");
+        return -1;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < n; ++i) {
+        s600_stream *st = streams ? streams[i] : NULL;
+        if (s600_graph_launch_ex(graphs[i], st, flags) != 0) {
+            fprintf(stderr, "s600_graph_launch_multi: graph %zu launch failed\\n",
+                    i);
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
+int s600_graph_sync_multi(s600_graph *const *graphs, size_t n)
+{
+    if (n && !graphs) {
+        fprintf(stderr, "s600_graph_sync_multi: graphs is NULL\\n");
+        return -1;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (s600_graph_sync(graphs[i]) != 0) {
+            fprintf(stderr, "s600_graph_sync_multi: graph %zu sync failed\\n", i);
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
+int s600_event_record_multi(s600_event *const *events,
+                            s600_stream *const *streams, size_t n)
+{
+    if (n && (!events || !streams)) {
+        fprintf(stderr, "s600_event_record_multi: events/streams is NULL\\n");
+        return -1;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (s600_event_record(events[i], streams[i]) != 0) {
+            fprintf(stderr, "s600_event_record_multi: event %zu record failed\\n",
+                    i);
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
+int s600_stream_wait_events(s600_stream *st, s600_event *const *events,
+                            size_t n)
+{
+    if (!st || (n && !events)) {
+        fprintf(stderr, "s600_stream_wait_events: invalid args\\n");
+        return -1;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (s600_stream_wait_event(st, events[i]) != 0) {
+            fprintf(stderr, "s600_stream_wait_events: event %zu wait failed\\n",
+                    i);
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
+int s600_ctx_sync_multi(s600_ctx *const *ctxs, size_t n)
+{
+    if (n && !ctxs) {
+        fprintf(stderr, "s600_ctx_sync_multi: ctxs is NULL\\n");
+        return -1;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (s600_ctx_sync(ctxs[i]) != 0) {
+            fprintf(stderr, "s600_ctx_sync_multi: ctx %zu sync failed\\n", i);
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* Static-offset arenas                                                */
+/* ------------------------------------------------------------------ */
+#define S600_ARENA_HANDLE_MAGIC 0x53364152u /* "S6AR" */
+
+struct s600_arena {
+    uint32_t magic;
+    uint8_t *base;
+    size_t size;
+    size_t used;
+    size_t peak_used;
+    size_t nblocks;
+    uint32_t flags;
+    s600_mem_category_t cat;
+    pthread_mutex_t mu;
+};
+
+s600_arena *s600_arena_create(size_t bytes, uint32_t flags,
+                              s600_mem_category_t cat)
+{
+    if (bytes == 0) {
+        fprintf(stderr, "s600_arena_create: bytes must be > 0\\n");
+        return NULL;
+    }
+    s600_arena *a = calloc(1, sizeof(*a));
+    if (!a) {
+        fprintf(stderr, "s600_arena_create: out of host memory\\n");
+        return NULL;
+    }
+    void *base = s600_mem_alloc(bytes, flags, cat);
+    if (!base) {
+        free(a);
+        return NULL;
+    }
+    a->magic = S600_ARENA_HANDLE_MAGIC;
+    a->base = (uint8_t *)base;
+    a->size = bytes;
+    a->flags = flags;
+    a->cat = cat;
+    pthread_mutex_init(&a->mu, NULL);
+    return a;
+}
+
+int s600_arena_alloc(s600_arena *a, size_t bytes, size_t align,
+                     void **out_ptr, size_t *out_offset)
+{
+    if (!a || a->magic != S600_ARENA_HANDLE_MAGIC) {
+        fprintf(stderr, "s600_arena_alloc: invalid arena\\n");
+        return -1;
+    }
+    if (bytes == 0) {
+        fprintf(stderr, "s600_arena_alloc: bytes must be > 0\\n");
+        return -1;
+    }
+    if (align == 0)
+        align = 64;
+    if (align & (align - 1)) {
+        fprintf(stderr, "s600_arena_alloc: align %zu is not a power of two\\n",
+                align);
+        return -1;
+    }
+    pthread_mutex_lock(&a->mu);
+    size_t off = (a->used + align - 1) & ~(align - 1);
+    if (off < a->used || bytes > a->size - (off <= a->size ? off : a->size)) {
+        pthread_mutex_unlock(&a->mu);
+        fprintf(stderr, "s600_arena_alloc: OOM in arena: size=%zu used=%zu "
+                        "request=%zu align=%zu\\n",
+                a->size, a->used, bytes, align);
+        return -1;
+    }
+    size_t end = off + bytes;
+    if (end > a->size) {
+        pthread_mutex_unlock(&a->mu);
+        fprintf(stderr, "s600_arena_alloc: OOM in arena: size=%zu used=%zu "
+                        "request=%zu align=%zu\\n",
+                a->size, a->used, bytes, align);
+        return -1;
+    }
+    a->used = end;
+    a->nblocks++;
+    if (a->used > a->peak_used)
+        a->peak_used = a->used;
+    if (out_ptr)
+        *out_ptr = a->base + off;
+    if (out_offset)
+        *out_offset = off;
+    pthread_mutex_unlock(&a->mu);
+    return 0;
+}
+
+int s600_arena_reset(s600_arena *a)
+{
+    if (!a || a->magic != S600_ARENA_HANDLE_MAGIC) {
+        fprintf(stderr, "s600_arena_reset: invalid arena\\n");
+        return -1;
+    }
+    pthread_mutex_lock(&a->mu);
+    a->used = 0;
+    a->nblocks = 0;
+    pthread_mutex_unlock(&a->mu);
+    return 0;
+}
+
+int s600_arena_stats(const s600_arena *a, size_t *size, size_t *used,
+                     size_t *peak_used, size_t *nblocks)
+{
+    if (!a || a->magic != S600_ARENA_HANDLE_MAGIC) {
+        fprintf(stderr, "s600_arena_stats: invalid arena\\n");
+        return -1;
+    }
+    s600_arena *m = (s600_arena *)a;
+    pthread_mutex_lock(&m->mu);
+    if (size) *size = m->size;
+    if (used) *used = m->used;
+    if (peak_used) *peak_used = m->peak_used;
+    if (nblocks) *nblocks = m->nblocks;
+    pthread_mutex_unlock(&m->mu);
+    return 0;
+}
+
+void s600_arena_destroy(s600_arena *a)
+{
+    if (!a)
+        return;
+    if (a->magic != S600_ARENA_HANDLE_MAGIC) {
+        free(a);
+        return;
+    }
+    a->magic = 0;
+    pthread_mutex_destroy(&a->mu);
+    if (a->base)
+        s600_mem_free(a->base);
+    free(a);
 }
 
 uint32_t s600_abi_version(void)

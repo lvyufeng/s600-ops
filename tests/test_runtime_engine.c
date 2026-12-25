@@ -305,6 +305,52 @@ static void test_copy_engine(void)
           "BPU->copy output=%g (expected 42)",
           (double)((float *)d)[0]);
 
+    /* Multi-segment scatter copy (one job): 4 x 256B segments, reversed /
+     * non-contiguous destinations. */
+    {
+        void *ssrc = dev_alloc(4096, 0, S600_MEM_CAT_USER);
+        void *sdst = dev_alloc(4096, 0, S600_MEM_CAT_USER);
+        CHECK(ssrc && sdst, "segs buffers");
+        if (ssrc && sdst) {
+            memset(ssrc, 0, 4096);
+            memset(sdst, 0, 4096);
+            for (int i = 0; i < 4; ++i)
+                memset((uint8_t *)ssrc + i * 256, 0x40 + i, 256);
+            s600_copy_seg_t segs[5];
+            for (int i = 0; i < 4; ++i) {
+                segs[i].src = (uint8_t *)ssrc + i * 256;
+                segs[i].dst = (uint8_t *)sdst + (3 - i) * 1024 + 128;
+                segs[i].bytes = 256;
+            }
+            segs[4].src = ssrc;
+            segs[4].dst = sdst;
+            segs[4].bytes = 0; /* skipped */
+            CHECK(s600_copy_segs_async(NULL, segs, 4) == -1,
+                  "segs invalid stream");
+            CHECK(s600_copy_segs_async(st, NULL, 4) == -1,
+                  "segs NULL array");
+            CHECK(s600_copy_segs_async(st, segs, 0) == 0,
+                  "segs zero count no-op");
+            s600_copy_seg_t bad = { NULL, ssrc, 16 };
+            CHECK(s600_copy_segs_async(st, &bad, 1) == -1,
+                  "segs NULL dst");
+            CHECK(s600_copy_segs_async(st, segs, 5) == 0,
+                  "segs enqueue");
+            CHECK(s600_stream_sync(st) == 0, "segs sync");
+            int ok = 1;
+            for (int i = 0; i < 4; ++i) {
+                uint8_t *d = (uint8_t *)sdst + (3 - i) * 1024 + 128;
+                for (int j = 0; j < 256; ++j)
+                    if (d[j] != (uint8_t)(0x40 + i)) ok = 0;
+            }
+            CHECK(ok, "segs scatter data mismatch");
+            CHECK(((uint8_t *)sdst)[0] == 0 && ((uint8_t *)sdst)[4095] == 0,
+                  "segs wrote outside target ranges");
+            s600_mem_free(ssrc);
+            s600_mem_free(sdst);
+        }
+    }
+
     CHECK(s600_copy_async(NULL, dst, src, 16) == -1, "copy invalid stream");
     CHECK(s600_copy_async(st, NULL, src, 16) == -1, "copy NULL dst");
     CHECK(s600_copy_async(st, dst, src, 0) == -1, "copy zero bytes");
@@ -411,6 +457,161 @@ static void test_events(void)
     for (size_t i = 0; i < sizeof(frees) / sizeof(frees[0]); ++i)
         if (frees[i])
             s600_mem_free(frees[i]);
+}
+
+/* ------------------------------------------------------------------ */
+/* 3b) static-offset arena helper                                      */
+/* ------------------------------------------------------------------ */
+static void test_arena_helper(void)
+{
+    printf("\n== static-offset arena helper ==\n");
+    const size_t sz = 1u * 1024u * 1024u;
+    s600_arena *a = s600_arena_create(sz, 0, S600_MEM_CAT_ACTIVATION);
+    CHECK(a != NULL, "arena create");
+    if (!a)
+        return;
+    void *p0 = NULL, *p1 = NULL, *p2 = NULL;
+    size_t o0 = 0, o1 = 0, o2 = 0;
+    CHECK(s600_arena_alloc(a, 4096, 4096, &p0, &o0) == 0, "arena alloc0");
+    CHECK(o0 == 0, "arena first offset %zu", o0);
+    CHECK(s600_arena_alloc(a, 128, 0, &p1, &o1) == 0, "arena alloc1");
+    CHECK(o1 == 4096 && ((uintptr_t)p1 - (uintptr_t)p0) == 4096,
+          "arena default align/contig off=%zu", o1);
+    CHECK(s600_arena_alloc(a, 8192, 4096, &p2, &o2) == 0, "arena alloc2");
+    CHECK(o2 == 8192, "arena align4096 off=%zu", o2);
+    size_t asz = 0, used = 0, peak = 0, nblk = 0;
+    CHECK(s600_arena_stats(a, &asz, &used, &peak, &nblk) == 0, "arena stats");
+    CHECK(asz == sz && used == 16384 && peak == 16384 && nblk == 3,
+          "arena stats sz=%zu used=%zu peak=%zu nblk=%zu", asz, used, peak,
+          nblk);
+    CHECK(s600_arena_alloc(a, 128, 3, &p0, &o0) == -1,
+          "non-power-of-two align should fail");
+    void *over = NULL;
+    size_t oover = 0;
+    CHECK(s600_arena_alloc(a, sz, 64, &over, &oover) == -1,
+          "oversize arena alloc should fail");
+    CHECK(s600_arena_stats(a, NULL, &used, NULL, &nblk) == 0 &&
+          used == 16384 && nblk == 3, "failed alloc changed used/blocks");
+    /* Interior pointers write/read directly and via DMA copy. */
+    unsigned char *b0 = (unsigned char *)p0;
+    for (int i = 0; i < 64; ++i)
+        b0[i] = (unsigned char)(i + 1);
+    void *dst = NULL;
+    CHECK(s600_arena_alloc(a, 1024, 64, &dst, NULL) == 0, "arena alloc3");
+    s600_ctx *ctx = s600_open();
+    CHECK(ctx != NULL, "arena ctx");
+    if (ctx && dst) {
+        CHECK(s600_copy(ctx, dst, p0, 64) == 0, "arena->arena copy");
+        CHECK(memcmp(dst, p0, 64) == 0, "arena copy mismatch");
+        s600_close(ctx);
+    }
+    CHECK(s600_arena_reset(a) == 0, "arena reset");
+    CHECK(s600_arena_stats(a, NULL, &used, &peak, &nblk) == 0,
+          "arena stats after reset");
+    CHECK(used == 0 && nblk == 0 && peak >= 16384,
+          "arena reset stats used=%zu peak=%zu nblk=%zu", used, peak, nblk);
+    s600_arena_destroy(a);
+    s600_arena_destroy(NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* 3c) process-wide task budget under changing pointer sets            */
+/* ------------------------------------------------------------------ */
+static void test_task_budget(void)
+{
+    printf("\n== process-wide task budget (4 ctx x changing pointer sets) ==\n");
+    enum { NC = 4, NS = 56, NSTEP = 12 };
+    s600_ctx *ctx[NC];
+    memset(ctx, 0, sizeof(ctx));
+    int n = s600_open_multi(NC, ctx);
+    CHECK(n == NC, "open_multi expected %d ctx, got %d", NC, n);
+    if (n != NC) {
+        for (int i = 0; i < n; ++i)
+            s600_close(ctx[i]);
+        return;
+    }
+    size_t total = (size_t)NC * NSTEP * NS * 4096u;
+    s600_arena *arena = s600_arena_create(total, 0, S600_MEM_CAT_ACTIVATION);
+    CHECK(arena != NULL, "task budget arena");
+    void *B[NC], *O[NC];
+    memset(B, 0, sizeof(B));
+    memset(O, 0, sizeof(O));
+    int setup_ok = arena != NULL;
+    for (int c = 0; c < NC && setup_ok; ++c) {
+        B[c] = s600_mem_alloc(4096, 0, S600_MEM_CAT_ACTIVATION);
+        O[c] = s600_mem_alloc(4096, 0, S600_MEM_CAT_ACTIVATION);
+        if (!B[c] || !O[c]) {
+            setup_ok = 0;
+            break;
+        }
+        fill_f32(B[c], 1024, 3.0f);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)B[c], 4096,
+                               BPU_MEM_CLEAN);
+    }
+    CHECK(setup_ok, "task budget setup");
+    int fail = 0;
+    const int calls_total = NC * NSTEP * NS;
+    if (setup_ok) {
+        for (int step = 0; step < NSTEP; ++step) {
+            for (int c = 0; c < NC; ++c) {
+                for (int s = 0; s < NS; ++s) {
+                    size_t idx = ((size_t)c * NSTEP + step) * NS + s;
+                    void *A = NULL;
+                    if (s600_arena_alloc(arena, 4096, 4096, &A, NULL) != 0) {
+                        fail++;
+                        break;
+                    }
+                    float v = 1.0f + (float)(idx % 7u) * 0.25f;
+                    fill_f32(A, 1024, v);
+                    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)A, 4096,
+                                           BPU_MEM_CLEAN);
+                    void *bufs[3] = { A, B[c], O[c] };
+                    int rc = s600_run_ext_ex(ctx[c], &s600_kernel_vpu_mul,
+                                             bufs, 3, 0x3, 0x4, NULL);
+                    if (rc != 0 || !closef(((float *)O[c])[0], v * 3.0f)) {
+                        if (fail < 5)
+                            fprintf(stderr, "  budget run fail step=%d ctx=%d "
+                                            "set=%d rc=%d out=%g exp=%g\n",
+                                    step, c, s, rc, (double)((float *)O[c])[0],
+                                    (double)(v * 3.0f));
+                        fail++;
+                    }
+                }
+            }
+            if (fail)
+                break;
+        }
+    }
+    CHECK(fail == 0, "task budget stress failed %d/%d calls", fail,
+          calls_total);
+    uint64_t sum = 0, evictions = 0, rebinds = 0;
+    for (int c = 0; c < NC; ++c) {
+        s600_cache_stats_t st;
+        CHECK(s600_get_cache_stats(ctx[c], &st) == 0, "budget stats c%d", c);
+        sum += st.ntasks;
+        evictions += st.task_evictions;
+        rebinds += st.rebinds;
+        CHECK(st.ntasks <= (uint64_t)S600_MAX_TASKS,
+              "ctx%d ntasks %llu > per-ctx %d", c,
+              (unsigned long long)st.ntasks, S600_MAX_TASKS);
+    }
+    CHECK(sum <= (uint64_t)S600_MAX_TASKS_GLOBAL,
+          "global live tasks %llu > %d", (unsigned long long)sum,
+          S600_MAX_TASKS_GLOBAL);
+    CHECK(sum > 0, "no tasks allocated in budget stress");
+    CHECK(evictions + rebinds > 0,
+          "changing pointer sets did not recycle tasks (ev=%llu reb=%llu)",
+          (unsigned long long)evictions, (unsigned long long)rebinds);
+    printf("  calls=%d global_ntasks=%llu/%d evictions=%llu rebinds=%llu\n",
+           calls_total, (unsigned long long)sum, S600_MAX_TASKS_GLOBAL,
+           (unsigned long long)evictions, (unsigned long long)rebinds);
+    for (int c = 0; c < NC; ++c) {
+        s600_close(ctx[c]);
+        if (B[c]) s600_mem_free(B[c]);
+        if (O[c]) s600_mem_free(O[c]);
+    }
+    if (arena)
+        s600_arena_destroy(arena);
 }
 
 /* ------------------------------------------------------------------ */
@@ -744,6 +945,8 @@ int main(void)
     test_mem_manager();
     test_copy_engine();
     test_events();
+    test_arena_helper();
+    test_task_budget();
     test_graph();
     if (g_fails == 0) {
         printf("\nENGINE TEST PASS\n");
