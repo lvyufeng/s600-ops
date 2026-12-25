@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static uint16_t frand16(unsigned *s)
 {
@@ -536,6 +537,120 @@ static int test_prefill_multi(int M, int L, int Lpad)
     return !(rc == 0 && maxd == 0.0);
 }
 
+static double now_us_tm(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+}
+
+static int test_decode_chain(s600_ctx *ctx, int L)
+{
+    if (!s600_own_softmax_available()) {
+        printf("  decode chain skipped (softmax unavailable)\n");
+        return 0;
+    }
+    int Lpad = s600_own_softmax_heads_lpad(1, 16, L);
+    if (Lpad <= 0) {
+        printf("  decode chain unsupported L=%d\n", L);
+        return 0;
+    }
+    const int nkv = 8;
+    uint16_t *q = malloc(16 * 128 * 2);
+    uint16_t *k = malloc((size_t)L * nkv * 128 * 2);
+    uint16_t *v = malloc((size_t)L * nkv * 128 * 2);
+    unsigned seed = 5151u + (unsigned)L;
+    for (int i = 0; i < 16 * 128; ++i) q[i] = rand16(&seed);
+    for (size_t i = 0; i < (size_t)L * nkv * 128; ++i) {
+        k[i] = rand16(&seed);
+        v[i] = rand16(&seed);
+    }
+    void *qd = (void *)(uintptr_t)hb_bpu_mem_alloc(16 * 128 * 2, BPU_CACHEABLE);
+    void *kd = (void *)(uintptr_t)hb_bpu_mem_alloc((size_t)L * nkv * 128 * 2,
+                                                   BPU_CACHEABLE);
+    void *vd = (void *)(uintptr_t)hb_bpu_mem_alloc((size_t)L * nkv * 128 * 2,
+                                                   BPU_CACHEABLE);
+    memcpy(qd, q, 16 * 128 * 2);
+    memcpy(kd, k, (size_t)L * nkv * 128 * 2);
+    memcpy(vd, v, (size_t)L * nkv * 128 * 2);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)qd, 16 * 128 * 2,
+                           BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)kd,
+                           (uint64_t)L * nkv * 128 * 2, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)vd,
+                           (uint64_t)L * nkv * 128 * 2, BPU_MEM_CLEAN);
+    size_t sb = (size_t)16 * Lpad * 4;
+    float *scores = (float *)(uintptr_t)hb_bpu_mem_alloc(sb, BPU_CACHEABLE);
+    float *probs = (float *)(uintptr_t)hb_bpu_mem_alloc(sb, BPU_CACHEABLE);
+    float *out = (float *)(uintptr_t)hb_bpu_mem_alloc(16 * 128 * 4,
+                                                      BPU_CACHEABLE);
+    memset(scores, 0, sb); memset(probs, 0, sb);
+    size_t pbytes = s600_own_softmax_heads_slice_bufsize(1, 16, L);
+    void *param = (void *)(uintptr_t)hb_bpu_mem_alloc(pbytes, BPU_CACHEABLE);
+    float scale = 0.088388f;
+    double t0 = now_us_tm();
+    int rc = s600_tae_bmm_f16_qk_tm_dev(ctx, L, Lpad, (uint16_t *)qd,
+                                        (uint16_t *)kd, nkv, scale, scores);
+    double qk_us = now_us_tm() - t0;
+    double sm_us = 0.0;
+    if (rc == 0)
+        rc = s600_own_softmax_heads_run(ctx, scores, probs, param, 1, 16, L,
+                                        L - 1, &sm_us);
+    t0 = now_us_tm();
+    if (rc == 0)
+        rc = s600_tae_bmm_f16_pv_f32_tm_dev(ctx, L, Lpad, probs, (uint16_t *)vd,
+                                            nkv, out);
+    double pv_us = now_us_tm() - t0;
+    double rel = 1.0, maxd = 0.0;
+    if (rc == 0) {
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)out, 16 * 128 * 4,
+                               BPU_MEM_INVALIDATE);
+        double reln = 0.0, reld = 0.0;
+        for (int h = 0; h < 16; ++h) {
+            int g = h / 2;
+            double *sc = malloc((size_t)L * sizeof(double));
+            double mx = -1e300, sum = 0.0;
+            for (int n = 0; n < L; ++n) {
+                double vv = 0.0;
+                for (int d = 0; d < 128; ++d)
+                    vv += (double)h2f_bits(q[h * 128 + d]) *
+                          (double)h2f_bits(k[((size_t)n * nkv + g) * 128 + d]);
+                vv *= scale;
+                sc[n] = vv;
+                if (vv > mx) mx = vv;
+            }
+            for (int n = 0; n < L; ++n) {
+                sc[n] = exp(sc[n] - mx);
+                sum += sc[n];
+            }
+            for (int d = 0; d < 128; ++d) {
+                double want = 0.0;
+                for (int n = 0; n < L; ++n)
+                    want += sc[n] / sum *
+                            (double)h2f_bits(v[((size_t)n * nkv + g) * 128 + d]);
+                double got = out[h * 128 + d];
+                double df = fabs(got - want);
+                if (df > maxd) maxd = df;
+                reln += df * df; reld += want * want;
+            }
+            free(sc);
+        }
+        rel = sqrt(reln / (reld + 1e-30));
+    }
+    printf("  decode chain L=%4d Lpad=%4d rc=%d QK=%.1fus SM=%.1fus "
+           "PV=%.1fus relL2=%.3e maxabs=%.3e %s\n", L, Lpad, rc, qk_us,
+           sm_us, pv_us, rel, maxd, (rc == 0 && rel < 3e-2) ? "OK" : "FAIL");
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)qd);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)kd);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)vd);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)scores);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)probs);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)out);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)param);
+    free(q); free(k); free(v);
+    return !(rc == 0 && rel < 3e-2);
+}
+
 static int test_prefill_chain(s600_ctx *ctx, int M, int L)
 {
     if (!s600_own_softmax_available()) {
@@ -659,6 +774,9 @@ int main(void)
     fail |= test_decode_tm(ctx, 128);
     fail |= test_decode_tm(ctx, 256);
     fail |= test_decode_tm(ctx, 300);
+    fail |= test_decode_chain(ctx, 16);
+    fail |= test_decode_chain(ctx, 256);
+    fail |= test_decode_chain(ctx, 2048);
     printf("== token-major prefill GQA ==\n");
     fail |= test_prefill_qk_tm(ctx, 16, 16, 0);
     fail |= test_prefill_qk_tm(ctx, 16, 16, 1);

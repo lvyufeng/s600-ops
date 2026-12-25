@@ -1243,7 +1243,7 @@ static void f16_qk_prepare_a(const uint16_t *q, int gqa, float scale,
 
 /* Combine one launched QK chunk from g_lcq_dev into scores[16, L]. */
 static void f16_qk_combine_chunk(int L, int st, int cnt0, int cnt1, int gqa,
-                                 float *scores)
+                                 float *scores, int out_stride)
 {
     const float *cq = (const float *)g_lcq_dev;
     if (gqa) {
@@ -1274,8 +1274,8 @@ static void f16_qk_combine_chunk(int L, int st, int cnt0, int cnt1, int gqa,
                                     256.0f * (o1[n] + o2[n]);
                         tmp[n] = acc * (sa * sb[n]);
                     }
-                    memcpy(scores + (size_t)h * L + keybase, tmp,
-                           (size_t)cnt * sizeof(float));
+                    memcpy(scores + (size_t)h * (size_t)out_stride + keybase,
+                           tmp, (size_t)cnt * sizeof(float));
                 }
             }
         }
@@ -1296,7 +1296,7 @@ static void f16_qk_combine_chunk(int L, int st, int cnt0, int cnt1, int gqa,
                     65536.0f * o0[n] + 256.0f * (o1[n] + o2[n]);
                 tmp[n] = acc * (sa * sb[n]);
             }
-            memcpy(scores + (size_t)h * L + st, tmp,
+            memcpy(scores + (size_t)h * (size_t)out_stride + st, tmp,
                    (size_t)cnt0 * sizeof(float));
         }
     }
@@ -1365,8 +1365,11 @@ static int s600_tae_bmm_f16_qk_impl(s600_ctx *ctx, int L,
                                     const uint16_t *q_f16,
                                     const uint16_t *k_f16, int n_kv_heads,
                                     size_t k_head_stride, float scale,
-                                    float *scores, int token_major)
+                                    float *scores, int token_major,
+                                    int out_stride)
 {
+    if (out_stride < L)
+        out_stride = L;
     if (!ctx || L < 1 || !q_f16 || !k_f16 || !scores ||
         (n_kv_heads != 8 && n_kv_heads != 16) ||
         (token_major ? k_head_stride != 128
@@ -1412,7 +1415,8 @@ static int s600_tae_bmm_f16_qk_impl(s600_ctx *ctx, int L,
         if (s600_run_ext_ex(ctx, ks->kernel, bufs, 3, 0ull, (1ull << 2),
                             NULL) != 0)
             return -2;
-        f16_qk_combine_chunk(L, st, qc.cnt0, qc.cnt1, gqa, scores);
+        f16_qk_combine_chunk(L, st, qc.cnt0, qc.cnt1, gqa, scores,
+                             out_stride);
     }
     return 0;
 }
@@ -1423,6 +1427,7 @@ struct f16_pv_ctx {
     size_t head_stride;
     size_t token_stride;
     int L, st, cnt0, cnt1, nkv;
+    int p_stride; /* probs row stride (>= L, e.g. Lpad) */
     int8_t *aq, *bq;
     float *sa, *sb;
 };
@@ -1438,7 +1443,9 @@ static void f16_pv_task_gqa(void *vctx, int idx)
     int base_slot = ci * 24 + g * 3;
     for (int r = 0; r < 2; ++r) {
         int h = 2 * g + r;
-        const float *prow = c->p + (size_t)h * (size_t)L + (size_t)st;
+        const float *prow =
+            c->p + (size_t)h * (size_t)(c->p_stride ? c->p_stride : L) +
+            (size_t)st;
         float pbuf[64];
         int8_t qh[64], ql[64];
         memcpy(pbuf, prow, (size_t)cnt * sizeof(float));
@@ -1526,7 +1533,9 @@ static void f16_pv_task_gen(void *vctx, int h)
     int cnt = c->cnt0;
     int L = c->L, st = c->st;
     int base_slot = 3 * h;
-    const float *prow = c->p + (size_t)h * (size_t)L + (size_t)st;
+    const float *prow =
+        c->p + (size_t)h * (size_t)(c->p_stride ? c->p_stride : L) +
+        (size_t)st;
     float pbuf[64];
     int8_t qh[64], ql[64];
     memcpy(pbuf, prow, (size_t)cnt * sizeof(float));
@@ -1730,8 +1739,10 @@ static int s600_tae_bmm_f16_pv_impl(s600_ctx *ctx, int L,
                                     const float *probs, const uint16_t *v_f16,
                                     int n_kv_heads, size_t v_head_stride,
                                     uint16_t *out_f16, float *out_f32,
-                                    int token_major)
+                                    int token_major, int p_stride)
 {
+    if (p_stride < L)
+        p_stride = L;
     if (!ctx || L < 1 || !probs || !v_f16 || (!out_f16 && !out_f32) ||
         (n_kv_heads != 8 && n_kv_heads != 16) ||
         (token_major ? v_head_stride != 128
@@ -1755,6 +1766,7 @@ static int s600_tae_bmm_f16_pv_impl(s600_ctx *ctx, int L,
     qc.sa = g_long_sa;
     qc.sb = g_long_sb;
     qc.nkv = n_kv_heads;
+    qc.p_stride = p_stride;
     float acc[BMM_HEADS * 128];
     memset(acc, 0, sizeof(acc));
     void *bufs[3] = { g_lbq_dev, g_laq_dev, g_lcq_dev };
@@ -1800,7 +1812,7 @@ int s600_tae_bmm_f16_qk(s600_ctx *ctx, int L, const uint16_t *q_f16,
 {
     s600__tae_bmm_init_static();
     return s600_tae_bmm_f16_qk_impl(ctx, L, q_f16, k_f16, n_kv_heads,
-                                    k_head_stride, scale, scores_f32, 0);
+                                    k_head_stride, scale, scores_f32, 0, L);
 }
 
 int s600_tae_bmm_f16_qk_tm(s600_ctx *ctx, int L, const uint16_t *q_f16,
@@ -1809,7 +1821,7 @@ int s600_tae_bmm_f16_qk_tm(s600_ctx *ctx, int L, const uint16_t *q_f16,
 {
     s600__tae_bmm_init_static();
     return s600_tae_bmm_f16_qk_impl(ctx, L, q_f16, k_tm, n_kv_heads, 128,
-                                    scale, scores_f32, 1);
+                                    scale, scores_f32, 1, L);
 }
 
 int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
@@ -1818,7 +1830,7 @@ int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
 {
     s600__tae_bmm_init_static();
     return s600_tae_bmm_f16_pv_impl(ctx, L, probs_f32, v_f16, n_kv_heads,
-                                    v_head_stride, out_f16, NULL, 0);
+                                    v_head_stride, out_f16, NULL, 0, L);
 }
 
 int s600_tae_bmm_f16_pv_tm(s600_ctx *ctx, int L, const float *probs_f32,
@@ -1827,7 +1839,7 @@ int s600_tae_bmm_f16_pv_tm(s600_ctx *ctx, int L, const float *probs_f32,
 {
     s600__tae_bmm_init_static();
     return s600_tae_bmm_f16_pv_impl(ctx, L, probs_f32, v_tm, n_kv_heads, 128,
-                                    out_f16, NULL, 1);
+                                    out_f16, NULL, 1, L);
 }
 
 int s600_tae_bmm_f16_pv_f32(s600_ctx *ctx, int L, const float *probs_f32,
@@ -1836,7 +1848,7 @@ int s600_tae_bmm_f16_pv_f32(s600_ctx *ctx, int L, const float *probs_f32,
 {
     s600__tae_bmm_init_static();
     return s600_tae_bmm_f16_pv_impl(ctx, L, probs_f32, v_f16, n_kv_heads,
-                                    v_head_stride, NULL, out_f32, 0);
+                                    v_head_stride, NULL, out_f32, 0, L);
 }
 
 int s600_tae_bmm_f16_pv_f32_tm(s600_ctx *ctx, int L, const float *probs_f32,
@@ -1845,7 +1857,83 @@ int s600_tae_bmm_f16_pv_f32_tm(s600_ctx *ctx, int L, const float *probs_f32,
 {
     s600__tae_bmm_init_static();
     return s600_tae_bmm_f16_pv_impl(ctx, L, probs_f32, v_tm, n_kv_heads, 128,
-                                    NULL, out_f32, 1);
+                                    NULL, out_f32, 1, L);
+}
+
+/* ---- decode device-buffer variants (contract with isa2 masked softmax):
+ * QK: q_dev [16,128] f16, k_tm_dev [L,nkv,128] f16 (BPU device);
+ *     scores_dev [16,Lpad] f32 (head-major row stride Lpad); CLEANs scores.
+ * PV: probs_dev [16,Lpad] f32 (e.g. heads_run output, row stride Lpad);
+ *     v_tm_dev [L,nkv,128] f16; out_dev [16,128] f32/f16; CLEANs out.
+ * All inputs are cache-invalidated before the host quantizer reads them. */
+int s600_tae_bmm_f16_qk_tm_dev(s600_ctx *ctx, int L, int Lpad,
+                               const uint16_t *q_f16_dev,
+                               const uint16_t *k_tm_dev, int n_kv_heads,
+                               float scale, float *scores_dev)
+{
+    if (!ctx || L < 1 || Lpad < L || !q_f16_dev || !k_tm_dev || !scores_dev)
+        return -1;
+    if (n_kv_heads != 8 && n_kv_heads != 16)
+        return -1;
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)q_f16_dev,
+                           (uint64_t)(16 * 128 * 2), BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)k_tm_dev,
+                           (uint64_t)((size_t)L * n_kv_heads * 128 * 2),
+                           BPU_MEM_INVALIDATE);
+    s600__tae_bmm_init_static();
+    int rc = s600_tae_bmm_f16_qk_impl(ctx, L, q_f16_dev, k_tm_dev, n_kv_heads,
+                                      128, scale, scores_dev, 1, Lpad);
+    if (rc == 0)
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)scores_dev,
+                               (uint64_t)(16 * (size_t)Lpad * 4),
+                               BPU_MEM_CLEAN);
+    return rc;
+}
+
+int s600_tae_bmm_f16_pv_tm_dev(s600_ctx *ctx, int L, int Lpad,
+                               const float *probs_dev,
+                               const uint16_t *v_tm_dev, int n_kv_heads,
+                               uint16_t *out_f16_dev)
+{
+    if (!ctx || L < 1 || Lpad < L || !probs_dev || !v_tm_dev || !out_f16_dev ||
+        (n_kv_heads != 8 && n_kv_heads != 16))
+        return -1;
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)probs_dev,
+                           (uint64_t)(16 * (size_t)Lpad * 4),
+                           BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)v_tm_dev,
+                           (uint64_t)((size_t)L * n_kv_heads * 128 * 2),
+                           BPU_MEM_INVALIDATE);
+    s600__tae_bmm_init_static();
+    int rc = s600_tae_bmm_f16_pv_impl(ctx, L, probs_dev, v_tm_dev, n_kv_heads,
+                                      128, out_f16_dev, NULL, 1, Lpad);
+    if (rc == 0)
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)out_f16_dev,
+                               (uint64_t)(16 * 128 * 2), BPU_MEM_CLEAN);
+    return rc;
+}
+
+int s600_tae_bmm_f16_pv_f32_tm_dev(s600_ctx *ctx, int L, int Lpad,
+                                   const float *probs_dev,
+                                   const uint16_t *v_tm_dev, int n_kv_heads,
+                                   float *out_f32_dev)
+{
+    if (!ctx || L < 1 || Lpad < L || !probs_dev || !v_tm_dev || !out_f32_dev ||
+        (n_kv_heads != 8 && n_kv_heads != 16))
+        return -1;
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)probs_dev,
+                           (uint64_t)(16 * (size_t)Lpad * 4),
+                           BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)v_tm_dev,
+                           (uint64_t)((size_t)L * n_kv_heads * 128 * 2),
+                           BPU_MEM_INVALIDATE);
+    s600__tae_bmm_init_static();
+    int rc = s600_tae_bmm_f16_pv_impl(ctx, L, probs_dev, v_tm_dev, n_kv_heads,
+                                      128, NULL, out_f32_dev, 1, Lpad);
+    if (rc == 0)
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)out_f32_dev,
+                               (uint64_t)(16 * 128 * 4), BPU_MEM_CLEAN);
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1952,12 +2040,12 @@ int s600_tae_bmm_f16_qk_finish(s600_tae_bmm_f16_plan_t *plan,
             rc = -2;
         } else {
             f16_qk_combine_chunk(plan->L, 0, plan->cnt0, plan->cnt1,
-                                 plan->gqa, scores_f32);
+                                 plan->gqa, scores_f32, plan->L);
         }
     } else {
         rc = s600_tae_bmm_f16_qk_impl(plan->ctx, plan->L, plan->q_f16,
                                       plan->kv_f16, plan->nkv, plan->stride,
-                                      plan->scale, scores_f32, 0);
+                                      plan->scale, scores_f32, 0, plan->L);
     }
     if (g_f16_plan_pending == plan)
         g_f16_plan_pending = NULL;
@@ -2027,7 +2115,7 @@ int s600_tae_bmm_f16_pv_finish(s600_tae_bmm_f16_plan_t *plan,
     } else {
         rc = s600_tae_bmm_f16_pv_impl(plan->ctx, plan->L, plan->probs_f32,
                                       plan->kv_f16, plan->nkv, plan->stride,
-                                      out_f16, NULL, 0);
+                                      out_f16, NULL, 0, plan->L);
     }
     if (g_f16_plan_pending == plan)
         g_f16_plan_pending = NULL;

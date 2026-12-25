@@ -1790,6 +1790,21 @@ decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
   **relL2=3.17e-5 maxabs=1.66e-4 PASS**；head-batched softmax 16 heads 共
   **522µs/层**（原 16×159µs=2563µs 降 4.9×）；QK/PV 仍是 host 量化（读
   device 输入 + 上传 3-slot），host 0 仍需 quant/own 出 int8 A/B。
+- **decode device-buffer chain（experimental）**：
+  `s600_tae_bmm_f16_qk_tm_dev(ctx,L,Lpad,q_dev,k_tm_dev,nkv,scale,scores_dev)`、
+  `s600_tae_bmm_f16_pv_tm_dev` / `_pv_f32_tm_dev`；布局
+  `scores/probs [16,Lpad]`（行 stride Lpad，`Lpad=s600_own_softmax_heads_lpad(1,16,L)`），
+  输入 q `[16,128]` f16、k/v `[L,8,128]` f16、out `[16,128]`；函数对 device
+  输入 INVALIDATE、输出 CLEAN。`test_decode_chain`（T=1，`heads_run`，past=L-1）
+  对 CPU 参考：
+  | L | Lpad | QK | SM | PV | relL2 |
+  |---|---|---|---|---|---|
+  | 16 | 256 | 391µs | 177µs | 325µs | 4.25e-5 |
+  | 256 | 256 | 1503µs | 162µs | 1334µs | 8.41e-5 |
+  | 2048 | 2048 | 11167µs | 1275µs | 10962µs | 7.45e-5 |
+  **注意**：scores/probs/out 已全 device（无 host 中间拷贝），但 QK/PV 仍是
+  host 量化器直接读 device 输入 + 3-slot 上传（host 字节**不是 0**，且 L≥256
+  时主导耗时）；host 0 需 quant/own 出 device int8 A/B + 1-term bmm kernel。
 - **新 shape 动态注册**- **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
   冲突拒绝）；`src/tae/tae_i8_newdata.c`（acu-shape 生成，4 个 N=4096/6144
   compact shape，共 569KB）通过 `s600__tae_i8_newdata_register()` 注册；

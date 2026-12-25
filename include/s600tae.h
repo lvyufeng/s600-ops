@@ -492,6 +492,24 @@ int s600_tae_bmm_pv_gqa_tm(s600_ctx *ctx, int M, int L,
                            const float *probs, int probs_token_major,
                            const void *v_tm, int v_f16, float *out_f32,
                            uint16_t *out_f16, int out_token_major);
+/* Decode device-buffer variants (isa2 head-batched softmax):
+ *   q_dev [16,128] f16, k_tm/v_tm_dev [L,nkv,128] f16 (BPU device);
+ *   scores_dev/probs_dev [16,Lpad] f32 (row stride Lpad, Lpad from
+ *   s600_own_softmax_heads_lpad(1,16,L)); out_dev [16,128] f32/f16.
+ * The functions invalidate device inputs and clean device outputs. */
+int s600_tae_bmm_f16_qk_tm_dev(s600_ctx *ctx, int L, int Lpad,
+                               const uint16_t *q_f16_dev,
+                               const uint16_t *k_tm_dev, int n_kv_heads,
+                               float scale, float *scores_dev);
+int s600_tae_bmm_f16_pv_tm_dev(s600_ctx *ctx, int L, int Lpad,
+                               const float *probs_dev,
+                               const uint16_t *v_tm_dev, int n_kv_heads,
+                               uint16_t *out_f16_dev);
+int s600_tae_bmm_f16_pv_f32_tm_dev(s600_ctx *ctx, int L, int Lpad,
+                                   const float *probs_dev,
+                                   const uint16_t *v_tm_dev, int n_kv_heads,
+                                   float *out_f32_dev);
+
 /* Lpad row-stride variants for isa2's padded masked-softmax pipeline.
  * DEVICE contract (these *_pad functions are the QK->softmax->PV glue):
  *   scores: BPU device f32 [16,M,Lpad] (scores_token_major=0) or
