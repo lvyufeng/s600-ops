@@ -274,6 +274,71 @@ done:
     s600_reset(ctx);
 }
 
+/* Cache-maintenance modes: the runtime only flushes buffers that need it.
+ * BPU_NON_CACHEABLE (flag 0) buffers are coherent for the CPU and need no
+ * CLEAN/INVALIDATE at all; cacheable (BPU_CACHEABLE) buffers still honour
+ * the caller's CLEAN/INVALIDATE masks.  Tight loops catch stale views. */
+static void test_cache_maintenance_modes(s600_ctx *ctx, s600_stream *st)
+{
+    printf("\n== cache maintenance: flag0 needs none, flag1 needs masks ==\n");
+    float in0[1024], in1[1024], out[1024];
+    const void *ins[2] = { in0, in1 };
+    int bad = 0;
+    for (int it = 0; it < 100; ++it) {
+        float av = 0.5f + (float)(it % 7) * 0.25f;
+        float bv = 1.0f + (float)(it % 5);
+        fill_f32(in0, 1024, av);
+        fill_f32(in1, 1024, bv);
+        fill_f32(out, 1024, -1.0f);
+        if (s600_run(ctx, &s600_kernel_vpu_mul, ins, 2, out, sizeof(out),
+                     NULL) != 0 ||
+            !closef(out[0], av * bv) || !closef(out[1023], av * bv))
+            bad++;
+    }
+    CHECK(bad == 0, "copy-path flag0 x100 bad=%d", bad);
+    printf("  copy-path flag0 x100 bad=%d\n", bad);
+
+    for (int fi = 0; fi < 2; ++fi) {
+        uint32_t flag = fi == 0 ? 0u : (uint32_t)BPU_CACHEABLE;
+        void *a = (void *)(uintptr_t)hb_bpu_mem_alloc(4096, flag);
+        void *b = (void *)(uintptr_t)hb_bpu_mem_alloc(4096, flag);
+        void *o = (void *)(uintptr_t)hb_bpu_mem_alloc(4096, flag);
+        CHECK(a && b && o, "cache mode alloc flag=%u", flag);
+        if (!a || !b || !o) {
+            bpu_free(a);
+            bpu_free(b);
+            bpu_free(o);
+            continue;
+        }
+        void *bufs[3] = { a, b, o };
+        /* flag 0: no CLEAN/INVALIDATE requested (runtime skips them anyway);
+         * flag 1: explicit CLEAN all + INVALIDATE out, as a caller must. */
+        uint64_t clean = fi == 0 ? 0ull : 7ull;
+        uint64_t inv = fi == 0 ? 0ull : 4ull;
+        int ebad = 0;
+        for (int it = 0; it < 50; ++it) {
+            float av = 0.5f + (float)(it % 5) * 0.5f;
+            float bv = 1.0f + (float)(it % 3) * 2.0f;
+            fill_f32(a, 1024, av);
+            fill_f32(b, 1024, bv);
+            fill_f32(o, 1024, -1.0f);
+            if (s600_run_ext_ex(ctx, &s600_kernel_vpu_mul, bufs, 3, clean,
+                                inv, NULL) != 0 ||
+                !closef(((float *)o)[0], av * bv))
+                ebad++;
+        }
+        CHECK(ebad == 0, "ext flag=%u clean=%llu inv=%llu x50 bad=%d", flag,
+              (unsigned long long)clean, (unsigned long long)inv, ebad);
+        printf("  ext flag=%u clean=%llu inv=%llu x50 bad=%d\n", flag,
+               (unsigned long long)clean, (unsigned long long)inv, ebad);
+        bpu_free(a);
+        bpu_free(b);
+        bpu_free(o);
+        s600_reset(ctx);
+    }
+    (void)st;
+}
+
 static void test_cacheable_masks(s600_ctx *ctx, s600_stream *st)
 {
     printf("\n== ext async CLEAN/INVALIDATE masks with cacheable buffers ==\n");
@@ -925,6 +990,7 @@ int main(int argc, char **argv)
     test_cross_kernel_dependency(ctx, st);
     test_legacy_arena_interop(ctx, st);
     test_hash_stale_after_reset(ctx);
+    test_cache_maintenance_modes(ctx, st);
     test_cacheable_masks(ctx, st);
     test_copy_ring(ctx, st);
     test_mix_sync_async(ctx, st);

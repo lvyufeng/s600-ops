@@ -129,6 +129,8 @@ typedef struct {
     uint32_t blob_cap;  /* allocated bytes in blob_copy */
     uint32_t ext_cap;   /* allocated entries in ext_ptrs */
     int blob_pooled;    /* 1: blob_copy is a slice of owner's BPU pool */
+    uint64_t cache_bits;/* bit j: buffer j needs cache maintenance (cacheable
+                         * or unknown); 0: BPU_NON_CACHEABLE (flag 0) */
 } s600_binding;
 
 typedef struct s600_session {
@@ -204,6 +206,26 @@ typedef struct s600_job {
     uint32_t slot_idx;         /* arena slot index at submit time */
 } s600_job;
 
+/* Small direct-mapped cache of kernel validation results (scan_kernel()).
+ * The kernel identity tuple below is the same key the session cache uses;
+ * every call to a run API used to re-walk all buffer/patch/reloc tables and
+ * calloc/free a presence bitmap even when the session was a cache hit. */
+#define S600_KINFO_CACHE 32
+typedef struct {
+    int valid;
+    const uint8_t *blob;
+    size_t blob_len;
+    const uint8_t *image;
+    size_t image_len;
+    const s600_buf_desc_t *bufs;
+    size_t nbufs;
+    const s600_patch_t *patches;
+    size_t npatches;
+    const s600_reloc_t *reloc;
+    size_t nreloc;
+    kinfo_t ki;
+} s600_kinfo_cache_t;
+
 struct s600_ctx {
     uint32_t magic;
     uint32_t core_index; /* logical BPU core 0..S600_MAX_CORES-1 */
@@ -224,6 +246,8 @@ struct s600_ctx {
     uint64_t drained_seq;
     uint32_t ninflight;
     uint64_t next_binding_id;
+    s600_kinfo_cache_t kinfo_cache[S600_KINFO_CACHE];
+    s600_job *job_free; /* recycled async job descriptors */
 };
 
 /* Process-wide packed image arena.  The BPU firmware latches the image
@@ -845,6 +869,63 @@ static int scan_kernel(const s600_kernel_t *k, kinfo_t *ki, const char *who)
 #undef SCAN_FAIL
 }
 
+static uint64_t kinfo_hash(const s600_kernel_t *k)
+{
+    uint64_t h = 0x9e3779b97f4a7c15ull;
+    h = arena_mix64(h ^ (uint64_t)(uintptr_t)k->blob);
+    h = arena_mix64(h ^ (uint64_t)k->blob_len);
+    h = arena_mix64(h ^ (uint64_t)(uintptr_t)k->image);
+    h = arena_mix64(h ^ (uint64_t)k->image_len);
+    h = arena_mix64(h ^ (uint64_t)(uintptr_t)k->bufs);
+    h = arena_mix64(h ^ (uint64_t)k->nbufs);
+    h = arena_mix64(h ^ (uint64_t)(uintptr_t)k->patches);
+    h = arena_mix64(h ^ (uint64_t)k->npatches);
+    h = arena_mix64(h ^ (uint64_t)(uintptr_t)k->reloc);
+    h = arena_mix64(h ^ (uint64_t)k->nreloc);
+    return h;
+}
+
+static int kinfo_same(const s600_kinfo_cache_t *e, const s600_kernel_t *k)
+{
+    return e->blob == k->blob && e->blob_len == k->blob_len &&
+           e->image == k->image && e->image_len == k->image_len &&
+           e->bufs == k->bufs && e->nbufs == k->nbufs &&
+           e->patches == k->patches && e->npatches == k->npatches &&
+           e->reloc == k->reloc && e->nreloc == k->nreloc;
+}
+
+/* scan_kernel() with a per-ctx direct-mapped memo.  A hit costs one hash and
+ * a pointer/len compare instead of walking all patch/reloc tables, and
+ * avoids the per-call alloc/free of the presence bitmap.  s600_reset()
+ * clears the cache so in-place kernel edits are re-validated. */
+static int scan_kernel_cached(s600_ctx *ctx, const s600_kernel_t *k,
+                              kinfo_t *ki, const char *who)
+{
+    if (!k)
+        return scan_kernel(k, ki, who);
+    s600_kinfo_cache_t *e = &ctx->kinfo_cache[kinfo_hash(k) &
+                                             (S600_KINFO_CACHE - 1)];
+    if (e->valid && kinfo_same(e, k)) {
+        *ki = e->ki;
+        return 0;
+    }
+    if (scan_kernel(k, ki, who) != 0)
+        return -1;
+    e->valid = 1;
+    e->blob = k->blob;
+    e->blob_len = k->blob_len;
+    e->image = k->image;
+    e->image_len = k->image_len;
+    e->bufs = k->bufs;
+    e->nbufs = k->nbufs;
+    e->patches = k->patches;
+    e->npatches = k->npatches;
+    e->reloc = k->reloc;
+    e->nreloc = k->nreloc;
+    e->ki = *ki;
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* bindings (blob copy + task)                                         */
 /* ------------------------------------------------------------------ */
@@ -1015,6 +1096,39 @@ static int binding_ensure_ext(s600_binding *b, size_t n, const char *who)
     return 0;
 }
 
+/* Query which buffers of a binding are cacheable.  hb_bpu_mem_alloc(size, 0)
+ * (the flag the runtime and torchfl use for data tensors) returns
+ * BPU_NON_CACHEABLE: such buffers need CLEAN for data the device reads, but
+ * need neither CLEAN nor INVALIDATE for a write-only OUT buffer (verified on
+ * the board: CPU reads are coherent with device writes).  Cacheable buffers
+ * (e.g. TAE's hi/lo weights, image) keep the full maintenance.  Any lookup
+ * error (-1) is treated as cacheable (conservative: keep flushing).  The
+ * answer is cached per binding and only recomputed when the pointer set
+ * changes. */
+static uint64_t binding_cache_bits(s600_session *s, s600_binding *b)
+{
+    void **ptrs = binding_ptrs(s, b);
+    uint64_t bits = 0;
+    size_t lim = s->nbuf < 64 ? s->nbuf : 64;
+    for (size_t j = 0; j < lim; ++j) {
+        if (!s->present[j] || !s->alloc_sz[j] || !ptrs[j]) {
+            bits |= 1ull << j;
+            continue;
+        }
+        int32_t c = hb_bpu_mem_is_cacheable((bpu_addr_t)(uintptr_t)ptrs[j]);
+        if (c != 0)
+            bits |= 1ull << j;
+    }
+    return bits;
+}
+
+static int binding_buf_cacheable(const s600_binding *b, size_t j)
+{
+    if (!b || j >= 64)
+        return 1;
+    return (int)((b->cache_bits >> j) & 1ull);
+}
+
 /* Write all patches into b->blob_copy from the binding's buffer pointers and
  * the process-wide shared image. */
 static void patch_binding_blob(s600_session *s, s600_binding *b,
@@ -1082,6 +1196,7 @@ static int binding_prepare(s600_session *dst, s600_binding *b,
         b->ext_ptrs = NULL;
         b->ext_cap = 0;
     }
+    b->cache_bits = binding_cache_bits(dst, b);
 
     if (binding_ensure_blob(dst, b, k->blob_len, who) != 0)
         return -1;
@@ -1680,7 +1795,8 @@ static s600_binding *get_ext_binding(s600_ctx *ctx, s600_session *s,
 /* ------------------------------------------------------------------ */
 
 /* Copy/zero inputs for SESSION_COPY and CLEAN every buffer. */
-static int upload_copy_inputs(s600_session *s, const void *const *inputs,
+static int upload_copy_inputs(s600_session *s, s600_binding *b,
+                              const void *const *inputs,
                               size_t ninputs, const char *who)
 {
     if (ninputs < s->nin) {
@@ -1697,14 +1813,28 @@ static int upload_copy_inputs(s600_session *s, const void *const *inputs,
     for (size_t j = 0; j < s->nbuf; ++j) {
         if (!s->present[j])
             continue;
-        memset(s->ptrs[j], 0, s->alloc_sz[j]);
-        if (s->usage[j] == S600_USAGE_IN) {
-            const void *src = inputs[in_i++];
-            if (src && s->buf_sz[j])
-                memcpy(s->ptrs[j], src, (size_t)s->buf_sz[j]);
+        int is_in = (s->usage[j] == S600_USAGE_IN);
+        const void *src = is_in ? inputs[in_i++] : NULL;
+        if (is_in && src && s->buf_sz[j]) {
+            /* memcpy covers the full descriptor size; only zero a tail if
+             * the allocation is larger than the logical buffer. */
+            memcpy(s->ptrs[j], src, (size_t)s->buf_sz[j]);
+            if (s->alloc_sz[j] > s->buf_sz[j])
+                memset((uint8_t *)s->ptrs[j] + s->buf_sz[j], 0,
+                       (size_t)(s->alloc_sz[j] - s->buf_sz[j]));
+        } else {
+            memset(s->ptrs[j], 0, s->alloc_sz[j]);
         }
-        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)s->ptrs[j],
-                               s->alloc_sz[j], BPU_MEM_CLEAN);
+        /* Only buffers the device reads (IN and WORKSPACE) need a CLEAN;
+         * the OUT buffer is write-only for the kernel and the caller's
+         * output is copied out after completion, so no INVALIDATE is needed
+         * either (see invalidate_first_out).  Non-cacheable buffers skip the
+         * remaining CLEAN too: the device sees CPU writes to them directly. */
+        if ((s->usage[j] == S600_USAGE_IN ||
+             s->usage[j] == S600_USAGE_WORKSPACE) &&
+            binding_buf_cacheable(b, j))
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)s->ptrs[j],
+                                   s->alloc_sz[j], BPU_MEM_CLEAN);
     }
     return 0;
 }
@@ -1715,6 +1845,8 @@ static void clean_ext_all(s600_session *s, s600_binding *b)
     for (size_t j = 0; j < s->nbuf; ++j) {
         if (!s->present[j] || !s->alloc_sz[j])
             continue;
+        if (s->usage[j] == S600_USAGE_OUT && !binding_buf_cacheable(b, j))
+            continue; /* write-only non-cacheable output */
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
                                s->alloc_sz[j], BPU_MEM_CLEAN);
     }
@@ -1729,6 +1861,8 @@ static void clean_ext_mask(s600_session *s, s600_binding *b, uint64_t mask)
             continue;
         if (!((mask >> j) & 1ull))
             continue;
+        if (s->usage[j] == S600_USAGE_OUT && !binding_buf_cacheable(b, j))
+            continue; /* write-only non-cacheable output: CLEAN is a no-op */
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
                                s->alloc_sz[j], BPU_MEM_CLEAN);
     }
@@ -1763,16 +1897,18 @@ static int process_loop(s600_ctx *ctx, hb_bpu_task_t task, int iters,
     return 0;
 }
 
-/* Copy path: invalidate the first OUT buffer (existing semantics). */
+/* Copy path: invalidate the first OUT buffer (existing semantics).
+ *
+ * The COPY path allocates its data buffers with flag 0 (BPU_NON_CACHEABLE).
+ * On this stack a non-cacheable buffer needs no INVALIDATE for the CPU to
+ * observe device writes (and no CLEAN for a write-only OUT buffer): verified
+ * on the board with flag-0 buffers that were dirtied by the CPU, written by
+ * the device and read back without any cache maintenance.  Only cacheable
+ * buffers need INVALIDATE after a device write.  Keeping this as a no-op for
+ * COPY sessions removes one cache-flush call per copy-path task. */
 static void invalidate_first_out(s600_session *s)
 {
-    if (s->out_idx < 0)
-        return;
-    uint64_t sz = s->alloc_sz[s->out_idx];
-    if (!sz)
-        return;
-    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)s->ptrs[s->out_idx], sz,
-                           BPU_MEM_INVALIDATE);
+    (void)s;
 }
 
 /* EXT default: invalidate every OUT-type buffer (multi-output correctness). */
@@ -1782,6 +1918,8 @@ static void invalidate_all_out(s600_session *s, s600_binding *b)
     for (size_t j = 0; j < s->nbuf; ++j) {
         if (!s->present[j] || s->usage[j] != S600_USAGE_OUT || !s->alloc_sz[j])
             continue;
+        if (!binding_buf_cacheable(b, j))
+            continue; /* non-cacheable output: CPU reads are coherent */
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
                                s->alloc_sz[j], BPU_MEM_INVALIDATE);
     }
@@ -1796,6 +1934,8 @@ static void invalidate_mask(s600_session *s, s600_binding *b, uint64_t mask)
             continue;
         if (!((mask >> j) & 1ull))
             continue;
+        if (!binding_buf_cacheable(b, j))
+            continue; /* non-cacheable: INVALIDATE is not needed */
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ptrs[j],
                                s->alloc_sz[j], BPU_MEM_INVALIDATE);
     }
@@ -1816,6 +1956,28 @@ static void binding_apply_invalidate(s600_session *s, s600_binding *b,
 {
     if (mask)
         invalidate_mask(s, b, mask);
+}
+
+/* Async job descriptors are allocated/freed once per submission; keep a
+ * per-ctx free list so a steady stream of ops does not hit malloc/free. */
+static s600_job *job_alloc(s600_ctx *ctx)
+{
+    s600_job *job = ctx->job_free;
+    if (job) {
+        ctx->job_free = job->next;
+        memset(job, 0, sizeof(*job));
+        return job;
+    }
+    return calloc(1, sizeof(*job));
+}
+
+static void job_release(s600_ctx *ctx, s600_job *job)
+{
+    if (!job)
+        return;
+    job->magic = 0;
+    job->next = ctx->job_free;
+    ctx->job_free = job;
 }
 
 /* Complete the oldest in-flight job: wait for its task, apply post-completion
@@ -1877,8 +2039,7 @@ static int ctx_drain_one(s600_ctx *ctx)
         __atomic_sub_fetch(&g_inflight_total, 1, __ATOMIC_RELAXED);
     if (job->stream && job->stream->pending)
         job->stream->pending--;
-    job->magic = 0;
-    free(job);
+    job_release(ctx, job);
     return err ? -1 : 1;
 }
 
@@ -2145,6 +2306,7 @@ void s600_reset(s600_ctx *ctx)
         }
     }
     ctx->nsessions = 0;
+    memset(ctx->kinfo_cache, 0, sizeof(ctx->kinfo_cache));
     /* Force the next legacy/base-0 run to re-copy the active image, in case
      * the caller changed kernel image bytes in place and called reset().
      * Arena slots stay resident; session misses re-hash and refresh them. */
@@ -2180,6 +2342,11 @@ void s600_close(s600_ctx *ctx)
             }
         }
         ctx->nsessions = 0;
+        while (ctx->job_free) {
+            s600_job *j = ctx->job_free;
+            ctx->job_free = j->next;
+            free(j);
+        }
         if (ctx->core_ok) {
             hb_bpu_core_close(ctx->core);
             ctx->core_ok = 0;
@@ -2228,7 +2395,7 @@ static int run_copy_impl(s600_ctx *ctx, const s600_kernel_t *k,
         fprintf(stderr, "%s: invalid context (NULL or closed)\n", who);
         return -1;
     }
-    if (scan_kernel(k, &ki, who) != 0)
+    if (scan_kernel_cached(ctx, k, &ki, who) != 0)
         return -1;
     if (validate_copy_args(k, &ki, inputs, ninputs, output, output_size,
                            who) != 0)
@@ -2244,7 +2411,7 @@ static int run_copy_impl(s600_ctx *ctx, const s600_kernel_t *k,
         fprintf(stderr, "%s: internal error: copy session has no binding\n", who);
         return -1;
     }
-    if (upload_copy_inputs(s, inputs, ninputs, who) != 0)
+    if (upload_copy_inputs(s, &s->bindings[0], inputs, ninputs, who) != 0)
         return -1;
     if (process_loop(ctx, s->bindings[0].task, iters, out_us, who) != 0)
         return -1;
@@ -2316,7 +2483,7 @@ static int run_ext_impl(s600_ctx *ctx, const s600_kernel_t *k,
         fprintf(stderr, "%s: invalid context (NULL or closed)\n", who);
         return -1;
     }
-    if (scan_kernel(k, &ki, who) != 0)
+    if (scan_kernel_cached(ctx, k, &ki, who) != 0)
         return -1;
     if (validate_ext_args(k, &ki, bufs, nbufs, who) != 0)
         return -1;
@@ -2454,7 +2621,7 @@ int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
         return -1;
     }
     s600_ctx *ctx = st->ctx;
-    if (scan_kernel(k, &ki, who) != 0)
+    if (scan_kernel_cached(ctx, k, &ki, who) != 0)
         return -1;
     if (validate_ext_args(k, &ki, bufs, nbufs, who) != 0)
         return -1;
@@ -2488,7 +2655,7 @@ int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
     if (!b)
         return -1;
 
-    s600_job *job = calloc(1, sizeof(*job));
+    s600_job *job = job_alloc(ctx);
     if (!job) {
         fprintf(stderr, "%s: out of memory allocating async job\n", who);
         return -1;
@@ -2499,7 +2666,7 @@ int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
     job->is_copy = 0;
     job->invalidate_mask = invalidate_mask;
     if (ctx_enqueue_job(ctx, st, job, s, b) != 0) {
-        free(job);
+        job_release(ctx, job);
         return -1;
     }
     return 0;
@@ -2517,7 +2684,7 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
         return -1;
     }
     s600_ctx *ctx = st->ctx;
-    if (scan_kernel(k, &ki, who) != 0)
+    if (scan_kernel_cached(ctx, k, &ki, who) != 0)
         return -1;
     if (validate_copy_args(k, &ki, (const void *const *)inputs, ninputs, out,
                            out_size, who) != 0)
@@ -2584,11 +2751,11 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
         return -1;
     }
     s600_binding *b = &chosen->bindings[0];
-    if (upload_copy_inputs(chosen, (const void *const *)inputs, ninputs,
+    if (upload_copy_inputs(chosen, b, (const void *const *)inputs, ninputs,
                            who) != 0)
         return -1;
 
-    s600_job *job = calloc(1, sizeof(*job));
+    s600_job *job = job_alloc(ctx);
     if (!job) {
         fprintf(stderr, "%s: out of memory allocating async job\n", who);
         return -1;
@@ -2598,7 +2765,7 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
     job->copy_out_size = out_size;
     job->copy_out_buf_sz = (ki.out_idx >= 0) ? ki.out_size : 0;
     if (ctx_enqueue_job(ctx, st, job, chosen, b) != 0) {
-        free(job);
+        job_release(ctx, job);
         return -1;
     }
     return 0;

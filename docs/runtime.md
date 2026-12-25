@@ -721,6 +721,69 @@ PASS (failures=0)
 
 **备注**：TAE 高层 `s600_tae_mm_f16_oneshot` 在 core0..3 单核依次调用全部 rc=0 且 sum 完全一致；其模块 scratch/worker pool 是进程级、头文件声明 not thread-safe，所以同进程 4 核并行 TAE 需要改成每核一进程，或由 TAE owner 做 per-thread 化。
 
+### 8.9 单算子下发开销：110 µs/task 归因与 runtime 热路径优化
+
+环境：板端 `cb07727` 之上（本节的 runtime 改动），`/tmp/bpu_lock.sh`，Qwen3-0.6B fp16 eager、`FLAGOS_S600_ASYNC=1`。探针在 `~/dispatch_cur/probes/`（`probe_dev/probe2_dev/probe3_coherence/probe5_cache/probe6_types/probe7_cache_stress/probe_host`）以及 `libbpu_prof.c`（`LD_PRELOAD` 拦截 `hb_bpu_*`/`s600_*` 统计调用次数与耗时），都不入库。
+
+#### 8.9.1 设备侧：~110 µs/task 是固件/驱动的 per-task 固定开销（不是电源/时钟门控）
+
+直接走 libbpu（`vpu_mul`/`tae_mm64_si8`/`tae_mm128_si8`，`TASK_TYPE_TRIG_TASK`）：
+
+| 实验 | 结果 |
+|---|---|
+| `vpu_mul`（image 49 KB，3×4 KB data）背靠背 16 task | **~109 µs/task**（enqueue 11 µs/task） |
+| `tae_mm64_si8`（image 1.38 MB，3×16 KB data）背靠背 16 task | **~112 µs/task** |
+| `tae_mm128_si8`（image 1.38 MB，3×64 KB data）背靠背 16 task | **~112 µs/task** |
+| 单 task、队列空（TRIG_TASK/TRIG_CORE/SYNC） | enqueue 10–16 µs，enqueue→DONE **154–163 µs**（SYNC 的 `core_process` 阻塞 157–162 µs） |
+| 队列深度 16 / 64 task | 108–113 µs/task（与数据量、image 大小、VPU/TAE 无关） |
+| `hb_bpu_get_power/get_clk/get_frq_level` | 首个 task 后 core0..3 已是 `power=1, clk=1.5 GHz, frq_level=0(highest)` 并保持；执行期间无掉电/降频 |
+| `hb_bpu_set_power(core, BPU_POWER_ON)` / `set_frq_level(HIGHEST)` 后 burst | 109.3 / 108.0 µs/task（无变化） |
+| 空闲 0/1/2/5/10/25/50/100/200 ms 后单 task | 154–163 µs；随后 burst8 112–130 µs/task（无“唤醒延迟”台阶） |
+| `hb_bpu_task_set_prio(task, 2)` | 110.6 µs/task（无变化） |
+| `TASK_TYPE_GRAPH` | `core_process` 立即返回（enqueue 2.8 µs），但 task 永远停在 `TASK_PROCESS`，`core_wait`/`task_wait` 超时（rc=-4），输出不写；需要外部 trigger/依赖，不能直接替代 TRIG_TASK |
+| `hb_bpu_task_processing_time`（未公开头文件 API） | 返回 -7（不可用） |
+
+结论：**~110 µs/task 是 BPU 固件/驱动对每个 task 的固定处理成本**，与数据量、image 大小、kernel 类型、电源/时钟状态、优先级无关；host 侧 `hb_bpu_core_process` 只占 ~10–15 µs（enqueue）。因此单核设备地板 = 任务数 × ~0.11 ms：Qwen3 decode 每 token ~1795 个 task → **~197 ms/token 不可再降**（要突破只能减少 task 数，如算子融合/图回放合并 task，或把独立工作分到多核；多核不降低单 task 延迟）。
+
+#### 8.9.2 Host 侧 Qwen3 decode 分解（`cb07727`，5 个 decode step 的 `LD_PRELOAD` 统计）
+
+每 token 中位数（3 轮交错 A/B 的 phase_decode，含 hook；单轮 498–513 ms）：
+
+| 项目 | 每 token | 说明 |
+|---|---|---|
+| **decode wall** | **508.4 ms** | 5 step 的中位数；含首步 |
+| 进程 CPU（`process_time`） | 256.5 ms | host 侧真实占用（其余 ~250 ms 阻塞等设备） |
+| `hb_bpu_task_wait` | 270.3 ms（1795 次，均 150.6 µs） | 每次同步 op 都 wake/等一次；含设备执行 ~217 ms（TAE 投影 102.8 + lm_head ~4.5 + ~1000 个 VPU task×~110 µs）与同步往返 ~30–50 µs/task |
+| `hb_bpu_core_process` | 42.5 ms（1795 次，均 23.7 µs） | libbpu 入队成本；只能减少调用次数 |
+| `hb_bpu_mem_cache_flush` | 23.4 ms（7030 次） | 其中 s600ops 自己 5515 次 / 18.7 ms，torchfl `memory.cc` 964 次 / 4.2 ms，其它 550 次 / 0.5 ms |
+| `hb_bpu_task_pt_config` | 2.5 ms（138 次，均 18 µs） | 5 step 内 `task_evictions=688`（~138/token），无 rebind、无 session miss 抖动（`misses=36`） |
+| `device_iova` + `host_iova` | 1.0 ms | 仅 pt_config/retarget 时打补丁用 |
+| `mem_alloc`/`mem_free` | ~1.4 ms（114 次） | 解码期临时缓冲/ring |
+| **非 libbpu（runtime 内部 + torchfl + PyTorch/ATen/Python）** | **~165–190 ms** | CPU 256.5 − libbpu host ~66 ms；其中 runtime 自身热路径 ~2–5 ms/token（`probe_host`：cached binding 的 `s600_run_ext_async` enqueue 9.7 µs/次，其中 core_process 占 ~8 µs；`s600_run` sync 往返 158 µs/次，设备 ~110 µs），其余是 Python/ATen dispatch（~2800 个 aten op/token）、torchfl 封装/`__torch_function__`、tensor 分配/zero/copy staging 等 |
+
+#### 8.9.3 本次 runtime 优化（均在 `src/runtime.c`）
+
+1. **cache 维护按 cacheability/角色最小化**（`binding_cache_bits()` + `hb_bpu_mem_is_cacheable`，每个 binding 在构建/retarget 时查询一次并缓存）：
+   - 实测语义（`probe5`/`probe7`，1000/500 次紧循环 0 失败）：`BPU_NON_CACHEABLE`（flag 0，runtime 与 torchfl 的数据 tensor 都用它）**完全不需要** CLEAN/INVALIDATE（CPU 与设备一致）；`BPU_CACHEABLE`（flag 1，TAE hi/lo 权重、多 OUT 测试缓冲）仍必须按调用方掩码 CLEAN/INVALIDATE。
+   - COPY 路径：只对 IN/WORKSPACE 且 cacheable 的 buffer 做 CLEAN；OUT 不再 CLEAN、也不再 INVALIDATE（`invalidate_first_out()` 对 COPY 变 no-op）；IN 带 src 时不再先 memset 整个 buffer（memcpy 已覆盖全区，仅补尾）。
+   - EXT 路径：`clean_mask` 对 flag0 的 OUT 跳过（写专用）；`invalidate_mask`/`invalidate_all_out` 对 flag0 全部跳过；cacheable buffer 行为不变。`s600_run_ext_ex` 的显式掩码语义对 cacheable 缓冲保持不变。
+2. **`scan_kernel` 结果按 ctx 缓存**（32 项 direct-mapped，key = blob/image/bufs/patches/reloc 指针+长度）；命中时不再逐次遍历 patch/reloc 表、不再 calloc/free presence 位图；`s600_reset()` 清空缓存以保留「原地改 kernel 后 reset」语义。
+3. **async job 描述符 free-list**（`ctx->job_free`），稳态提交/完成不再 malloc/free。
+4. 负结果（未改默认值）：`S600_MAX_TASKS` 900→980/1000 时 decode 的 `task_evictions` 仍为 ~690（工作集 > 1000，不是预算紧），wall/CPU 无稳定收益；`S600_COPY_RING_SLOTS=2` 反而变慢（487.5 vs 474.5 ms），默认保持 4。
+
+回归：`test_runtime_async`（含新加的 `test_cache_maintenance_modes`）、`test_runtime_ext`、`test_runtime_capacity`、`test_tae_reloc`、`test_vpu_reduce`、`test_tae_mm_f16_seq 1 2 0` 全部 PASS；`test_runtime` 仅 `mk_run` oracle 一项因板子重启丢失 `/tmp/mk_run`（`sh: /tmp/mk_run: not found`）失败，CPU 误差/bench/repeat 均通过。
+
+| 指标（每 token） | `cb07727` | 本次优化 | 变化 |
+|---|---|---|---|
+| s600ops 自己发起的 cache_flush 次数 | 5515 | 1314 | **−76%** |
+| s600ops cache_flush 时间 | 18.7 ms | 4.5 ms | **−14.2 ms** |
+| 全部 cache_flush 时间 | 23.4 ms | 10.5 ms | −12.9 ms |
+| decode CPU 时间（3 轮中位） | 256.5 ms | 236.7 ms | **−19.8 ms（−7.7%）** |
+| decode wall（3 轮中位） | 508.4 ms | 485.9 ms | **−22.5 ms（−4.4%）** |
+| `phase1_bench` decode 中位（无 hook） | 501.9 ms | 494.1 ms | −7.8 ms |
+
+剩余可削减点（供 torchfl / 后续）：`memory.cc` 的 `flush()` 对部分 tensor 会 flush 整个 allocation block，964 次/token ≈ 4.2–5.5 ms/token，flag0 buffer 可整体跳过；torchfl ext 路径给所有 buffer（含 OUT）都置 clean mask，可少置位；TAE f32 的临时/输出缓冲用 `BPU_CACHEABLE` 才需要 invalidate；每 token 1795 次 `task_wait` 的同步往返（~30–50 µs/次）需要把一批 op 异步提交、每 token 只 sync 一次（图回放/plan）才能消掉，但 197 ms 的 device 地板只有减少 task 数（TAE 3-term 融合等）或分核才能突破。
+
 ## 9. 限制与后续
 
 - 拷贝版 `s600_run` 仍只返回首个 OUT buffer；多 OUT 目前只在 ext 路径全部 invalidate（应由调用方直接读各 OUT buffer）。
@@ -734,6 +797,7 @@ PASS (failures=0)
 - Python 绑定目前仍只有同步 API（`s600_run*` / `s600_bench`），`KernelStruct` 已补 `reloc/nreloc` 字段（ABI 88 B）但 Python 构造的 `Kernel` 默认 `reloc=NULL`（走 base-0 路径）；异步/stream 与 reloc arena 先只暴露 C API，后续如需 Python 可加薄封装。高层 TAE f16 wrapper（`s600_tae_mm_f16` 等）、bmm/reduce 等仍是同步 API，内部调用 `s600_run_ext_ex` 时会自动 drain；如需客户端重排/异步，需按 3-term 使用 `s600_run_ext_async` 或后续增加 async wrapper。
 - 缓存 key 基于 kernel 字段指针/长度（含 `reloc/nreloc`）与 ext 指针值；有 reloc 表的 kernel 在 session miss/刷新时会额外比较 image 内容 64 位指纹（SplitMix64；热路径 session 命中不重算）。缓存期间原地修改同一 kernel 元组的 image/reloc 内容必须 `s600_reset`；不同 kernel 复用同一 `img` 缓冲（blob/reloc 等不同）会分配独立 slot。若调用方每次都分配全新的 ext 指针（不复用），binding 槽满后会持续重绑定（每次约 0.38 ms），此时可考虑调大 `S600_MAX_BINDINGS` 或复用 buffer。
 - 默认 `S600_MAX_SESSIONS=256`、`S600_MAX_BINDINGS=640`、`S600_MAX_TASKS=900` 是为了覆盖 Qwen3（6 个 TAE kernel × 56 权重 × 3 指针集 = 591 binding/M，M=1+M=16 共 1182）+ torchfl 40+ op（~100 sessions）；blob 已改 per-session pool（chunk 64 KiB / session，按需增长），不再每 binding 一个 BPU handle。可用编译宏调小（`S600_MAX_BINDINGS=1` 即严格的一次绑定/重绑定模型）。
+- 实测 Qwen3 decode 的 binding 工作集大于 1000：把 `S600_MAX_TASKS` 提到 980/1000 并不能减少 `task_evictions`（仍 ~138/token），因此默认保持 900；减少重配需要从源头减少不同指针集（TAE M=1/M=16 的 591×2 binding、torchfl 的 40+ op 指针集），而不是抬预算（参见 8.9）。
 - `S600_MAX_TASKS` 是 **每个 `s600_ctx`** 的预算，运行时会分别限制；但 `hb_bpu_task_alloc` 本身是 **进程级 ~1016 上限**，4 核同进程总 live task 不能达到 4×900（实测 3×300+116≈1016 即满；数据 buffer 还受进程级 2048 BPU 内存映射上限约束）。多核同进程建议总 binding ≤~1000（~250/核）；要每核 ~900 独立 task，使用每核一个进程。
 - 只要 `S600_MAX_TASKS` 设得接近 ~1010，就需要依赖 BPU-resident blob 路径（当前实现）和 `RLIMIT_NOFILE` 足够大；若把 `S600_MAX_TASKS` 调得超过硬件 task 上限，失败会打印 `hb_bpu_task_alloc failed` 并返回 -1，不会泄漏计数。
 - 共享 image 是进程级 **arena**，默认 64 MiB（`S600_SHARED_IMAGE_SIZE`）；分配失败按 32/16/8/4 MiB 依次降级并告警，全部失败才报错。arena slot 元数据不回收（进程退出才释放），默认容量按当前 VPU + TAE 全部 kernel image 之和留有余量；若 kernel image 集合更大，需调大 `S600_SHARED_IMAGE_SIZE`，否则 arena 满时新 kernel 回退 base-0（打印告警、正确性保持但切图重新串行/drain）。`S600_ARENA_START`（默认 0x1000，非零）和 `S600_ARENA_ALIGN`（默认 0x1000）可编译期覆盖；`S600_ARENA_START` 为 0 时也支持，但默认非零以确保测试覆盖重定位路径。
