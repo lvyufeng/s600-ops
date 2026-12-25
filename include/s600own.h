@@ -71,6 +71,28 @@ int    s600_own_rmsnorm_f16_make_n(int d, s600_kernel_t *out, uint8_t *img);
 int    s600_own_rmsnorm_f16_make_rows(int d, int rows, s600_kernel_t *out, uint8_t *img);
 int    s600_own_rmsnorm_f16_make(s600_kernel_t *out, uint8_t *img);
 
+
+/* ---- rope_f16 ---------------------------------------------------------- *
+ * RoPE over rows of 128 f16 (head_dim=128), f32 arithmetic, one f16
+ * rounding on output:  y = x*cos + rotate_half(x)*sin,
+ * rotate_half(x) = concat(-x[64:128], x[0:64]).
+ * Buffers, in order:  buf0 = x (f16, in)   buf1 = cs (f32 tables, in)
+ *                     buf2 = out (f16, out)
+ * rows in {4, 8, 16}: one s600_run covers `rows` rows (one VPU task,
+ * 1/2/4 ACU calls); buffer bytes = s600_own_rope_bufsize(rows) =
+ * rows*256 (1024 / 2048 / 4096); every row of the buffer is processed.
+ * buf1 layout: per 4-row block of 1024 B, four 64-value f32 arrays:
+ *   [cos_even | cos_odd | sin_even | sin_odd]  (256 B each)
+ * with cos_even[j] = cos[2j], cos_odd[j] = cos[2j+1], where cos[0..127]
+ * and sin[0..127] are the pre-expanded per-head-dim RoPE tables (the host
+ * repeats the 64 frequencies to 128 entries if needed).  All 4 rows of a
+ * block share the same table, so the host copies the 1024 B block
+ * rows/4 times (q: rows=16 -> 4 copies, k: rows=8 -> 2 copies).  Each row
+ * is one head of one token; for multiple tokens call once per token.
+ */
+size_t s600_own_rope_bufsize(int rows);
+int    s600_own_rope_make_rows(int rows, s600_kernel_t *out, uint8_t *img);
+
 #ifdef __cplusplus
 }
 #endif
