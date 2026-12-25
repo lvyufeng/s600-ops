@@ -1010,6 +1010,67 @@ max=0.0）。torchfl 完整 executor 实测（2 核）：单步 logit 与旧 f32
 量化分块差异（新更接近 CPU double），合成重复 KV 的 L=128 病态用例可能
 翻转；L=19/65/129/256 以及真实生成与旧 f32 path 逐位一致。
 
+**Prefill / 任意 M 的 `s600_tae_bmm_f32`（不再回退 VPU）**
+
+此前 `s600_tae_bmm_f32` 只覆盖 4 个原生 shape + decode M=1 长路径，
+prefill M=16 且 `kv_len!=16` 返回 -1，Torch-FL 会回退 `s600_vpu_bmm_f32`
+（VPU vector 组合）。现在补齐 M>=2 的通用路径（`src/tae/tae_bmm.c`，
+不新增 kernel，全部复用已捕获的 prefill kernel）：
+- QK `(B=16,M,128) x (16,128,N) -> (16,M,N)`：用
+  `bmm48_m16_k128_n64`；M 按 16 行分块（最后一块 tail 行 zero-pad），
+  N（keys）按 64 列分块；A 按行/128 做 3-term 量化，B 按列/128 做
+  3-term 量化，输出 `sa[row]*sb[key]*(65536*o0+256*(o1+o2))`。
+- PV `(16,M,K) x (16,K,128) -> (16,M,128)`：用 `bmm48_m16_k64_n128`；
+  M 按 16 行分块、K（keys）按 64 块；A=P 每行按当前 64-key 块量化，
+  B=V 每列按当前 64-key 块量化，host f32 按块 rescale 后累加
+  `O[M,128]`（每块的 `sa`/`sb` 不同，不能先累加后统一缩放）。
+- 分块顺序：B（K 或 V）按 key 块只量化/上传一次，内层遍历 M 块，
+  避免大 prompt 重复做 B 量化；M=1 仍走原 decode 长路径（GQA/通用），
+  4 个原生 shape 仍走原 exact 快路径；`s600_tae_bmm_plan_*` 仍用于
+  exact/decode，async f16 plan 仍用于 decode M=1。
+- 所有 A/B 读取和 C 写回都是整块 `memcpy`，不做逐元素标量访问，
+  flag-0 device 内存安全；`M=16,K=128,N=128` 这类形状走 QK 通用路由
+  （`bmm48_m16_k128_n64`），数学上仍是同一 `A@B`。
+
+**验证（`tests/test_tae_bmm_prefill.c`，CPU double 参考）**：
+
+覆盖 M=2/5/16/17/32/64/128/256、kv_len=1..2048，包括 prompt 单步
+（16/17/32/64/128/256）和 chunked prefill（`kv_len > q_len`，如
+M=16,N=17/32/64/128/256/2048、M=32,N=256），以及 flag-0 A/B/C；
+所有用例 `relL2 ≈ 2.4e-5..2.9e-5`（3-term int8 量化误差），
+`test_tae_bmm_prefill` PASS。
+
+**每层耗时（flag0/host 随机数据，单 hot 测量，单位 ms）**：
+
+| M | QK N=16 | QK N=32 | QK N=64 | QK N=128 | QK N=256 | QK N=2048 |
+|---|---|---|---|---|---|---|
+| 16 | 0.421 (exact) | 0.557 | 0.685 | 1.434 | 2.775 | 22.752 |
+| 32 | — | 1.005 | 1.076 | — | 4.322 | — |
+| 64 | — | — | 1.767 | 3.542 | — | — |
+| 256 | — | — | — | — | 24.404 | — |
+
+| M | PV K=16 | PV K=32 | PV K=64 | PV K=128 | PV K=256 | PV K=2048 |
+|---|---|---|---|---|---|---|
+| 16 | 0.410 (exact) | 0.573 | 0.637 | 1.278 | 2.575 | 20.394 |
+| 32 | — | 0.880 | 0.994 | — | 3.885 | — |
+| 64 | — | — | 1.621 | 3.285 | — | — |
+| 256 | — | — | — | — | 21.676 | — |
+
+与旧 VPU fallback `s600_vpu_bmm_f32` 在可测 shape（VPU 接口对其余
+M=16 prefill shape 返回 -1，旧代码才回退；M=16,N=32 和 PV K=64 可测）
+对比：TAE relL2=2.7e-5（对 CPU double），VPU 约 1e-7–2e-7；
+TAE 耗时 QK32 0.71ms / PV64 0.84ms，VPU 分别 10.3ms / 15.6ms
+（TAE 快 14–18×，精度满足 3-term 预期）；其余 prefill shape 现在
+TAE 直接支持、不再需要 VPU fallback。
+
+**Qwen3 bmm 形状覆盖结论**：prefill M=16/多块（含任意 prompt 长度、
+chunked prefill 的 `kv_len>q_len`）走上述 TAE prefill 路径；decode
+M=1 任意 L（含 GQA）走 TAE f32 长路径或 f16 head-major
+`s600_tae_bmm_f16_qk/pv`（含 async plan）；`s600_tae_mm_f16` 仅支持
+M∈{1,16}，Torch-FL 对其它 M 按 16 行分块+zero-pad 调 TAE（符合
+“矩阵运算一律走 TAE”的要求）。因此 Qwen3 的 bmm/linear 无需任何
+VPU/vector 组合 fallback。
+
 **f16 async submit/finish（`s600_tae_bmm_f16_plan_*`）**
 
 同步 `s600_tae_bmm_f16_qk/pv` 每次调用内部等待设备并合并输出；为了与
