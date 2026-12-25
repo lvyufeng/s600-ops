@@ -23,13 +23,44 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INCLUDE = ROOT / "include"
-HEADERS = ["s600ops.h", "s600vpu.h", "s600tae.h", "s600own.h"]
+HEADERS = ["s600ops.h", "s600vpu.h", "s600tae.h", "s600own.h",
+           "s600own_multiadd.h"]
 
 
 def strip_comments(text: str) -> str:
     text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     text = re.sub(r"//[^\n]*", " ", text)
     return text
+
+
+def strip_static_inline(text: str) -> str:
+    """Drop static inline function bodies: they are header-only helpers and
+    are never exported from the shared library."""
+    pat = re.compile(r"\bstatic\s+inline\b")
+    out = []
+    last = 0
+    while True:
+        m = pat.search(text, last)
+        if not m:
+            break
+        out.append(text[last:m.start()])
+        j = text.find("{", m.end())
+        if j < 0:
+            return "".join(out)
+        depth = 0
+        k = j
+        while k < len(text):
+            if text[k] == "{":
+                depth += 1
+            elif text[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    k += 1
+                    break
+            k += 1
+        last = k
+    out.append(text[last:])
+    return "".join(out)
 
 
 def expand_includes(text: str, seen: set[str]) -> str:
@@ -91,6 +122,7 @@ def extract_symbols() -> list[str]:
             continue
         seen.add(name)
         text = strip_comments(p.read_text())
+        text = strip_static_inline(text)
         text = expand_includes(text, seen)
         macros = collect_decl_macros(text)
         text = expand_decl_macros(text, macros)
