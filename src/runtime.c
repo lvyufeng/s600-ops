@@ -73,6 +73,12 @@
 #if S600_MAX_TASKS < 1
 #error "S600_MAX_TASKS must be >= 1"
 #endif
+#if S600_MAX_INFLIGHT < 1
+#error "S600_MAX_INFLIGHT must be >= 1"
+#endif
+#if S600_COPY_RING_SLOTS < 1
+#error "S600_COPY_RING_SLOTS must be >= 1"
+#endif
 
 enum {
     SESSION_COPY = 1, /* s600_run/s600_bench: runtime owns BPU data buffers */
@@ -91,6 +97,8 @@ typedef struct {
     uint8_t *blob_copy;
     hb_bpu_task_t task;
     int task_ok;
+    int inflight;       /* 1 while an async job owns this task handle */
+    uint64_t id;        /* stable id, used to find the binding on completion */
     uint64_t last_used; /* LRU stamp within session/ctx */
     uint32_t blob_cap;  /* allocated bytes in blob_copy */
     uint32_t ext_cap;   /* allocated entries in ext_ptrs */
@@ -98,6 +106,7 @@ typedef struct {
 
 typedef struct s600_session {
     int mode;
+    int copy_slot;     /* COPY: ring slot 0..S600_COPY_RING_SLOTS-1; EXT: 0 */
 
     /* Kernel identity used for cache lookup (shallow key). */
     const uint8_t *blob;
@@ -124,6 +133,32 @@ typedef struct s600_session {
     s600_binding bindings[S600_MAX_BINDINGS];
 } s600_session;
 
+#define S600_STREAM_MAGIC 0x53365054u /* "S6PT" */
+#define S600_JOB_MAGIC    0x53364A42u /* "S6JB" */
+
+struct s600_stream {
+    uint32_t magic;
+    s600_ctx *ctx;
+    uint64_t last_seq; /* last global submission sequence assigned to this stream */
+    uint64_t pending;  /* async jobs of this stream not yet completed */
+    s600_stream *next;
+};
+
+typedef struct s600_job {
+    uint32_t magic;
+    struct s600_job *next;
+    uint64_t seq;              /* global ctx submission sequence (1-based) */
+    s600_stream *stream;       /* owning stream */
+    s600_session *session;     /* session owning the task (kept alive while inflight) */
+    uint64_t binding_id;       /* s600_binding.id at submit time */
+    hb_bpu_task_t task;        /* task handle */
+    int is_copy;               /* 1: copy-path job, 0: ext-path job */
+    uint64_t invalidate_mask;  /* ext: post-completion INVALIDATE mask */
+    void *copy_out;            /* copy: caller output buffer */
+    size_t copy_out_size;      /* copy: bytes caller can accept */
+    uint64_t copy_out_buf_sz;  /* copy: OUT buffer size at submit time */
+} s600_job;
+
 struct s600_ctx {
     uint32_t magic;
     hb_bpu_core_t core;
@@ -133,6 +168,16 @@ struct s600_ctx {
     uint32_t ntasks; /* live task handles across all sessions */
     uint64_t clock;
     s600_cache_stats_t stats;
+
+    /* Async submission state: one ordered FIFO for the ctx. */
+    s600_stream default_stream; /* implicit stream used by sync APIs */
+    s600_stream *streams;       /* list of user-created streams (not default) */
+    s600_job *jobs_head;
+    s600_job *jobs_tail;
+    uint64_t next_seq;
+    uint64_t drained_seq;
+    uint32_t ninflight;
+    uint64_t next_binding_id;
 };
 
 /* Process-wide image buffer.  The BPU image mapping is effectively latched by
@@ -150,6 +195,15 @@ typedef struct {
 } s600_shared_image_t;
 
 static s600_shared_image_t g_shared_image;
+
+/* Number of async tasks in flight across all ctxs in this process.  The BPU
+ * core and shared image are process-wide resources; only one ctx may have
+ * in-flight tasks at a time. */
+static uint64_t g_inflight_total;
+
+static int ctx_drain_one(s600_ctx *ctx);
+static int ctx_drain_all(s600_ctx *ctx);
+static int ctx_drain_until_seq(s600_ctx *ctx, uint64_t seq);
 
 static int shared_image_acquire(const s600_kernel_t *k, const char *who)
 {
@@ -350,7 +404,7 @@ static int binding_task_alloc(s600_ctx *ctx, s600_binding *b, const char *who)
                 who, ctx->ntasks, (unsigned)S600_MAX_TASKS);
         return -1;
     }
-    hb_bpu_err_t rc = hb_bpu_task_alloc(&b->task, TASK_TYPE_SYNC);
+    hb_bpu_err_t rc = hb_bpu_task_alloc(&b->task, TASK_TYPE_TRIG_TASK);
     if (rc != BPU_OK) {
         fprintf(stderr, "%s: hb_bpu_task_alloc failed rc=%d (ntasks=%u)\n",
                 who, (int)rc, ctx->ntasks);
@@ -365,6 +419,10 @@ static void binding_free(s600_ctx *ctx, s600_binding *b)
 {
     if (!b)
         return;
+    if (b->inflight) {
+        fprintf(stderr, "s600: internal error: freeing an in-flight binding\n");
+        b->inflight = 0;
+    }
     binding_task_free(ctx, b);
     if (b->blob_copy)
         hb_bpu_mem_free((bpu_addr_t)(uintptr_t)b->blob_copy);
@@ -506,6 +564,9 @@ static int binding_build_fresh(s600_ctx *ctx, s600_session *s,
                                const char *who)
 {
     memset(b, 0, sizeof(*b));
+    b->id = ++ctx->next_binding_id;
+    if (!b->id)
+        b->id = ++ctx->next_binding_id;
     if (binding_prepare(s, b, k, ki, ext_bufs, who) != 0) {
         binding_free(ctx, b);
         return -1;
@@ -558,6 +619,33 @@ static int binding_retarget(s600_ctx *ctx, s600_session *dst,
     return 0;
 }
 
+static int binding_is_free(const s600_binding *b)
+{
+    return b && b->task_ok && !b->inflight;
+}
+
+static int session_has_inflight(const s600_session *s)
+{
+    if (!s)
+        return 0;
+    for (size_t i = 0; i < s->nbindings; ++i) {
+        if (s->bindings[i].inflight)
+            return 1;
+    }
+    return 0;
+}
+
+static s600_binding *find_binding_by_id(s600_session *s, uint64_t id)
+{
+    if (!s || !id)
+        return NULL;
+    for (size_t i = 0; i < s->nbindings; ++i) {
+        if (s->bindings[i].id == id)
+            return &s->bindings[i];
+    }
+    return NULL;
+}
+
 /* ------------------------------------------------------------------ */
 /* sessions                                                            */
 /* ------------------------------------------------------------------ */
@@ -593,11 +681,13 @@ static int same_kernel_fields(const s600_session *s, const s600_kernel_t *k)
 /* Build the shared per-kernel part of a session: buffer metadata and (for
  * COPY) owned BPU data buffers.  Bindings are built separately. */
 static int session_build_shared(s600_session *s, const s600_kernel_t *k,
-                                const kinfo_t *ki, int mode, const char *who)
+                                const kinfo_t *ki, int mode, int copy_slot,
+                                const char *who)
 {
     size_t nalloc = ki->nbuf ? ki->nbuf : 1;
 
     s->mode = mode;
+    s->copy_slot = copy_slot;
     s->blob = k->blob;
     s->blob_len = k->blob_len;
     s->kimage = k->image;
@@ -659,20 +749,31 @@ static int ensure_core(s600_ctx *ctx, const char *who)
 /* session cache (bounded LRU + global task budget)                    */
 /* ------------------------------------------------------------------ */
 
-static s600_session *session_find(s600_ctx *ctx, int mode,
-                                  const s600_kernel_t *k, const kinfo_t *ki)
+static s600_session *session_lookup(s600_ctx *ctx, int mode,
+                                    const s600_kernel_t *k, const kinfo_t *ki,
+                                    int copy_slot)
 {
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         s600_session *s = ctx->sessions[i];
         if (!s)
             continue;
-        if (s->mode == mode && s->nbuf == ki->nbuf && same_kernel_fields(s, k)) {
-            s->last_used = ++ctx->clock;
-            ctx->stats.hits++;
+        if (s->mode == mode && s->copy_slot == copy_slot &&
+            s->nbuf == ki->nbuf && same_kernel_fields(s, k))
             return s;
-        }
     }
     return NULL;
+}
+
+static s600_session *session_find(s600_ctx *ctx, int mode,
+                                  const s600_kernel_t *k, const kinfo_t *ki,
+                                  int copy_slot)
+{
+    s600_session *s = session_lookup(ctx, mode, k, ki, copy_slot);
+    if (s) {
+        s->last_used = ++ctx->clock;
+        ctx->stats.hits++;
+    }
+    return s;
 }
 
 static void session_unlink(s600_ctx *ctx, s600_session *victim)
@@ -702,7 +803,7 @@ static int session_evict_lru(s600_ctx *ctx)
     s600_session *victim = NULL;
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         s600_session *s = ctx->sessions[i];
-        if (!s)
+        if (!s || session_has_inflight(s))
             continue;
         if (!victim || s->last_used < victim->last_used)
             victim = s;
@@ -720,7 +821,7 @@ static int session_evict_other_lru(s600_ctx *ctx, s600_session *exclude)
     s600_session *victim = NULL;
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         s600_session *s = ctx->sessions[i];
-        if (!s || s == exclude)
+        if (!s || s == exclude || session_has_inflight(s))
             continue;
         if (!victim || s->last_used < victim->last_used)
             victim = s;
@@ -731,11 +832,15 @@ static int session_evict_other_lru(s600_ctx *ctx, s600_session *exclude)
     return 1;
 }
 
-static size_t binding_lru_index(const s600_session *s)
+/* LRU index among free (not in-flight) bindings; SIZE_MAX if none. */
+static size_t binding_lru_free_index(const s600_session *s)
 {
-    size_t victim = 0;
-    for (size_t i = 1; i < s->nbindings; ++i) {
-        if (s->bindings[i].last_used < s->bindings[victim].last_used)
+    size_t victim = SIZE_MAX;
+    for (size_t i = 0; i < s->nbindings; ++i) {
+        if (!binding_is_free(&s->bindings[i]))
+            continue;
+        if (victim == SIZE_MAX ||
+            s->bindings[i].last_used < s->bindings[victim].last_used)
             victim = i;
     }
     return victim;
@@ -765,7 +870,7 @@ static int find_global_lru_binding(s600_ctx *ctx, const s600_session *exclude,
         if (!s || s == exclude)
             continue;
         for (size_t j = 0; j < s->nbindings; ++j) {
-            if (!s->bindings[j].task_ok)
+            if (!binding_is_free(&s->bindings[j]))
                 continue;
             uint64_t lu = s->bindings[j].last_used;
             if (!found || lu < best) {
@@ -798,9 +903,7 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
                                              void *const *ext_bufs,
                                              const char *who)
 {
-    unsigned max_tries = (unsigned)S600_MAX_SESSIONS +
-                         (unsigned)S600_MAX_TASKS + 8u;
-    for (unsigned tries = 0; tries < max_tries; ++tries) {
+    for (unsigned tries = 0; tries < 1000000u; ++tries) {
         int has_room = s->nbindings < S600_MAX_BINDINGS;
         int has_budget = ctx->ntasks < S600_MAX_TASKS;
 
@@ -815,10 +918,17 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
             if (s->nbindings == 0) {
                 if (session_evict_other_lru(ctx, s))
                     continue;
+                if (ctx_drain_one(ctx) == 1)
+                    continue;
                 return NULL;
             }
-            /* Build failed: retarget one of this session's existing bindings. */
-            size_t oi = binding_lru_index(s);
+            /* Build failed: retarget one of this session's free bindings. */
+            size_t oi = binding_lru_free_index(s);
+            if (oi == SIZE_MAX) {
+                if (ctx_drain_one(ctx) == 1)
+                    continue;
+                return NULL;
+            }
             if (binding_retarget(ctx, s, &s->bindings[oi], k, ki, ext_bufs,
                                  who) == 0) {
                 s->bindings[oi].last_used = ++ctx->clock;
@@ -831,8 +941,13 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
         }
 
         if (!has_room) {
-            /* Per-session binding cap: retarget this session's LRU binding. */
-            size_t oi = binding_lru_index(s);
+            /* Per-session binding cap: retarget this session's free LRU. */
+            size_t oi = binding_lru_free_index(s);
+            if (oi == SIZE_MAX) {
+                if (ctx_drain_one(ctx) == 1)
+                    continue;
+                return NULL;
+            }
             int budget_full = ctx->ntasks >= S600_MAX_TASKS;
             if (binding_retarget(ctx, s, &s->bindings[oi], k, ki, ext_bufs,
                                  who) == 0) {
@@ -848,28 +963,31 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
         }
 
         /* Global budget is full and this session has room: pick the LRU
-         * between this session's own binding and other sessions' bindings. */
+         * between this session's free bindings and other sessions' free
+         * bindings.  In-flight bindings are never retargeted/evicted. */
         s600_session *vs = NULL;
         size_t vi = 0;
         int have_glob = find_global_lru_binding(ctx, s, &vs, &vi);
-        if (s->nbindings > 0) {
-            size_t oi = binding_lru_index(s);
-            if (!have_glob ||
-                s->bindings[oi].last_used <= vs->bindings[vi].last_used) {
-                if (binding_retarget(ctx, s, &s->bindings[oi], k, ki,
-                                     ext_bufs, who) == 0) {
-                    s->bindings[oi].last_used = ++ctx->clock;
-                    ctx->stats.rebinds++;
-                    ctx->stats.task_evictions++;
-                    return &s->bindings[oi];
-                }
-                s600_binding dead = session_take_binding(s, oi);
-                binding_free(ctx, &dead);
-                continue;
+        size_t oi = binding_lru_free_index(s);
+        if (oi != SIZE_MAX &&
+            (!have_glob ||
+             s->bindings[oi].last_used <= vs->bindings[vi].last_used)) {
+            if (binding_retarget(ctx, s, &s->bindings[oi], k, ki,
+                                 ext_bufs, who) == 0) {
+                s->bindings[oi].last_used = ++ctx->clock;
+                ctx->stats.rebinds++;
+                ctx->stats.task_evictions++;
+                return &s->bindings[oi];
             }
+            s600_binding dead = session_take_binding(s, oi);
+            binding_free(ctx, &dead);
+            continue;
         }
-        if (!have_glob)
+        if (!have_glob) {
+            if (ctx_drain_one(ctx) == 1)
+                continue;
             return NULL;
+        }
         s600_binding moved;
         if (vs->nbindings == 1) {
             moved = session_take_binding(vs, 0);
@@ -888,8 +1006,7 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
         binding_free(ctx, &moved);
         /* The failed retarget may have freed a task; loop and retry. */
     }
-    fprintf(stderr, "%s: binding acquisition failed after %u attempts\n",
-            who, max_tries);
+    fprintf(stderr, "%s: binding acquisition failed after retries\n", who);
     return NULL;
 }
 
@@ -897,7 +1014,7 @@ static s600_binding *session_acquire_binding(s600_ctx *ctx, s600_session *s,
  * cache is full or a build fails while older sessions exist (e.g. BPU task /
  * memory pressure), evict LRU and retry. */
 static s600_session *session_create(s600_ctx *ctx, const s600_kernel_t *k,
-                                    const kinfo_t *ki, int mode,
+                                    const kinfo_t *ki, int mode, int copy_slot,
                                     void *const *ext_bufs, const char *who)
 {
     for (;;) {
@@ -909,7 +1026,7 @@ static s600_session *session_create(s600_ctx *ctx, const s600_kernel_t *k,
             }
         }
         if (slot == S600_MAX_SESSIONS) {
-            if (!session_evict_lru(ctx))
+            if (!session_evict_lru(ctx) && ctx_drain_one(ctx) != 1)
                 return NULL;
             continue;
         }
@@ -918,16 +1035,16 @@ static s600_session *session_create(s600_ctx *ctx, const s600_kernel_t *k,
             fprintf(stderr, "%s: out of memory allocating session\n", who);
             return NULL;
         }
-        if (session_build_shared(s, k, ki, mode, who) != 0) {
+        if (session_build_shared(s, k, ki, mode, copy_slot, who) != 0) {
             session_free(ctx, s);
-            if (session_evict_lru(ctx))
+            if (session_evict_lru(ctx) || ctx_drain_one(ctx) == 1)
                 continue;
             return NULL;
         }
         s600_binding *b = session_acquire_binding(ctx, s, k, ki, ext_bufs, who);
         if (!b) {
             session_free(ctx, s);
-            if (session_evict_lru(ctx))
+            if (session_evict_lru(ctx) || ctx_drain_one(ctx) == 1)
                 continue;
             return NULL;
         }
@@ -943,11 +1060,11 @@ static s600_session *session_create(s600_ctx *ctx, const s600_kernel_t *k,
 static s600_session *get_session_copy(s600_ctx *ctx, const s600_kernel_t *k,
                                       const kinfo_t *ki, const char *who)
 {
-    s600_session *s = session_find(ctx, SESSION_COPY, k, ki);
+    s600_session *s = session_find(ctx, SESSION_COPY, k, ki, 0);
     if (s)
         return s;
     ctx->stats.misses++;
-    return session_create(ctx, k, ki, SESSION_COPY, NULL, who);
+    return session_create(ctx, k, ki, SESSION_COPY, 0, NULL, who);
 }
 
 static int binding_ptrs_match(const s600_session *s, const s600_binding *b,
@@ -1040,6 +1157,10 @@ static void clean_ext_mask(s600_session *s, s600_binding *b, uint64_t mask)
     }
 }
 
+/* Blocking submit+wait used by the synchronous APIs.  All tasks are
+ * TASK_TYPE_TRIG_TASK so the same binding/task can also be submitted
+ * asynchronously; blocking semantics are restored by waiting for this task
+ * immediately after hb_bpu_core_process(). */
 static int process_loop(s600_ctx *ctx, hb_bpu_task_t task, int iters,
                         double *out_us, const char *who)
 {
@@ -1049,6 +1170,12 @@ static int process_loop(s600_ctx *ctx, hb_bpu_task_t task, int iters,
         rc = hb_bpu_core_process(ctx->core, task);
         if (rc != BPU_OK) {
             fprintf(stderr, "%s: hb_bpu_core_process failed rc=%d (iter %d/%d)\n",
+                    who, (int)rc, it + 1, iters);
+            return -1;
+        }
+        rc = hb_bpu_task_wait(task, -1);
+        if (rc != BPU_OK) {
+            fprintf(stderr, "%s: hb_bpu_task_wait failed rc=%d (iter %d/%d)\n",
                     who, (int)rc, it + 1, iters);
             return -1;
         }
@@ -1098,6 +1225,247 @@ static void invalidate_mask(s600_session *s, s600_binding *b, uint64_t mask)
 }
 
 /* ------------------------------------------------------------------ */
+/* async jobs and streams                                              */
+/* ------------------------------------------------------------------ */
+
+static int stream_valid(const s600_stream *st)
+{
+    return st && st->magic == S600_STREAM_MAGIC && st->ctx &&
+           ctx_valid(st->ctx);
+}
+
+static void binding_apply_invalidate(s600_session *s, s600_binding *b,
+                                     uint64_t mask)
+{
+    if (mask)
+        invalidate_mask(s, b, mask);
+}
+
+/* Complete the oldest in-flight job: wait for its task, apply post-completion
+ * cache maintenance/copy-out, release the binding and accounting.  Returns
+ * 1 if a job was completed, 0 if the queue was empty, -1 if the wait failed
+ * (the job is still retired). */
+static int ctx_drain_one(s600_ctx *ctx)
+{
+    if (!ctx_valid(ctx) || !ctx->jobs_head)
+        return 0;
+    s600_job *job = ctx->jobs_head;
+    int err = 0;
+    hb_bpu_err_t rc = hb_bpu_task_wait(job->task, -1);
+    if (rc != BPU_OK) {
+        fprintf(stderr, "s600: async task wait failed rc=%d (seq=%llu)\\n",
+                (int)rc, (unsigned long long)job->seq);
+        err = -1;
+    }
+    ctx->jobs_head = job->next;
+    if (!ctx->jobs_head)
+        ctx->jobs_tail = NULL;
+
+    s600_session *s = job->session;
+    s600_binding *b = find_binding_by_id(s, job->binding_id);
+    if (b)
+        b->inflight = 0;
+
+    if (job->is_copy) {
+        if (s) {
+            invalidate_first_out(s);
+            if (s->out_idx >= 0 && job->copy_out && s->buf_sz[s->out_idx]) {
+                size_t n = (size_t)s->buf_sz[s->out_idx];
+                if (n > job->copy_out_size)
+                    n = job->copy_out_size;
+                if (n)
+                    memcpy(job->copy_out, s->ptrs[s->out_idx], n);
+            }
+        }
+    } else if (b && s) {
+        binding_apply_invalidate(s, b, job->invalidate_mask);
+    } else {
+        fprintf(stderr, "s600: async job binding id %llu vanished (seq=%llu)\\n",
+                (unsigned long long)job->binding_id,
+                (unsigned long long)job->seq);
+        err = -1;
+    }
+
+    ctx->drained_seq = job->seq;
+    if (ctx->ninflight)
+        ctx->ninflight--;
+    if (g_inflight_total)
+        g_inflight_total--;
+    if (job->stream && job->stream->pending)
+        job->stream->pending--;
+    job->magic = 0;
+    free(job);
+    return err ? -1 : 1;
+}
+
+static int ctx_drain_all(s600_ctx *ctx)
+{
+    int err = 0;
+    while (ctx->jobs_head) {
+        if (ctx_drain_one(ctx) != 1)
+            err = -1;
+    }
+    return err;
+}
+
+static int ctx_drain_until_seq(s600_ctx *ctx, uint64_t seq)
+{
+    int err = 0;
+    while (ctx->jobs_head && ctx->jobs_head->seq <= seq) {
+        if (ctx_drain_one(ctx) != 1)
+            err = -1;
+    }
+    return err;
+}
+
+static int ctx_prepare_sync(s600_ctx *ctx, const char *who)
+{
+    if (ctx_drain_all(ctx) != 0)
+        return -1;
+    if (g_inflight_total != 0) {
+        fprintf(stderr, "%s: another context has async tasks in flight; "
+                        "call s600_ctx_sync() on it first\n", who);
+        return -1;
+    }
+    return 0;
+}
+
+static int async_check_owner(s600_ctx *ctx, const char *who)
+{
+    if (g_inflight_total != ctx->ninflight) {
+        fprintf(stderr, "%s: another context has async tasks in flight; "
+                        "call s600_ctx_sync() on it first\n", who);
+        return -1;
+    }
+    return 0;
+}
+
+/* Make k's image the active shared image.  If the active image differs, the
+ * ctx's whole in-flight queue must be drained first: the firmware latches the
+ * image mapping and in-flight tasks read the shared image contents. */
+static int async_ensure_image(s600_ctx *ctx, const s600_kernel_t *k,
+                              const char *who)
+{
+    if (g_shared_image.state > 0 &&
+        g_shared_image.active_src == k->image &&
+        g_shared_image.active_len == k->image_len)
+        return 0;
+    if (ctx_drain_all(ctx) != 0)
+        return -1;
+    return shared_image_activate(k, who);
+}
+
+static int ctx_enqueue_job(s600_ctx *ctx, s600_stream *st, s600_job *job,
+                           s600_session *s, s600_binding *b)
+{
+    hb_bpu_err_t rc = hb_bpu_core_process(ctx->core, b->task);
+    if (rc != BPU_OK) {
+        fprintf(stderr, "s600: hb_bpu_core_process (async) failed rc=%d\n",
+                (int)rc);
+        return -1;
+    }
+    b->inflight = 1;
+    job->magic = S600_JOB_MAGIC;
+    job->task = b->task;
+    job->session = s;
+    job->binding_id = b->id;
+    job->stream = st;
+    job->seq = ++ctx->next_seq;
+    job->next = NULL;
+    if (ctx->jobs_tail)
+        ctx->jobs_tail->next = job;
+    else
+        ctx->jobs_head = job;
+    ctx->jobs_tail = job;
+    ctx->ninflight++;
+    g_inflight_total++;
+    st->pending++;
+    st->last_seq = job->seq;
+    return 0;
+}
+
+static s600_binding *get_ext_binding_async(s600_ctx *ctx, s600_session *s,
+                                           const s600_kernel_t *k,
+                                           const kinfo_t *ki,
+                                           void *const *ext_bufs,
+                                           const char *who)
+{
+    for (;;) {
+        s600_binding *busy = NULL;
+        for (size_t i = 0; i < s->nbindings; ++i) {
+            s600_binding *b = &s->bindings[i];
+            if (!binding_ptrs_match(s, b, ki, ext_bufs))
+                continue;
+            if (binding_is_free(b)) {
+                b->last_used = ++ctx->clock;
+                return b;
+            }
+            if (!busy)
+                busy = b;
+        }
+        if (busy) {
+            /* The same pointer set is still in flight.  No free duplicate
+             * exists, so wait for that task and reuse its binding. */
+            uint64_t id = busy->id;
+            while (busy && busy->inflight) {
+                if (ctx_drain_one(ctx) != 1) {
+                    fprintf(stderr, "%s: failed draining in-flight binding\n",
+                            who);
+                    return NULL;
+                }
+                busy = find_binding_by_id(s, id);
+            }
+            if (busy && !busy->inflight) {
+                busy->last_used = ++ctx->clock;
+                return busy;
+            }
+            continue;
+        }
+        s600_binding *b = session_acquire_binding(ctx, s, k, ki, ext_bufs,
+                                                  who);
+        if (b)
+            return b;
+        return NULL;
+    }
+}
+
+/* Validate the copy-path arguments shared by sync/async entry points.
+ * `output` may be NULL only when the kernel has no OUT buffer. */
+static int validate_copy_args(const s600_kernel_t *k, const kinfo_t *ki,
+                              const void *const *inputs, size_t ninputs,
+                              const void *output, size_t output_size,
+                              const char *who)
+{
+    (void)k;
+    if (ninputs < ki->nin) {
+        fprintf(stderr, "%s: not enough inputs: need %zu, got %zu\n",
+                who, ki->nin, ninputs);
+        return -1;
+    }
+    if (ki->nin && !inputs) {
+        fprintf(stderr, "%s: inputs is NULL with %zu input buffers\n",
+                who, ki->nin);
+        return -1;
+    }
+    if (ki->out_idx >= 0) {
+        if (!output) {
+            fprintf(stderr, "%s: output is NULL but kernel has an OUT buffer "
+                            "(idx %d, %llu bytes)\n",
+                    who, ki->out_idx, (unsigned long long)ki->out_size);
+            return -1;
+        }
+        if (output_size < (size_t)ki->out_size) {
+            fprintf(stderr, "%s: output_size %zu smaller than OUT buffer size "
+                            "%llu (idx %d)\n",
+                    who, output_size, (unsigned long long)ki->out_size,
+                    ki->out_idx);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* public API                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -1138,6 +1506,8 @@ s600_ctx *s600_open(void)
     }
     runtime_raise_nofile();
     ctx->magic = S600_CTX_MAGIC;
+    ctx->default_stream.magic = S600_STREAM_MAGIC;
+    ctx->default_stream.ctx = ctx;
     return ctx;
 }
 
@@ -1145,6 +1515,8 @@ void s600_reset(s600_ctx *ctx)
 {
     if (!ctx_valid(ctx))
         return;
+    /* Complete all queued async work before freeing sessions/tasks. */
+    (void)ctx_drain_all(ctx);
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         if (ctx->sessions[i]) {
             session_free(ctx, ctx->sessions[i]);
@@ -1163,6 +1535,18 @@ void s600_close(s600_ctx *ctx)
     if (!ctx)
         return;
     if (ctx->magic == S600_CTX_MAGIC) {
+        (void)ctx_drain_all(ctx);
+        s600_stream *st = ctx->streams;
+        ctx->streams = NULL;
+        while (st) {
+            s600_stream *next = st->next;
+            st->magic = 0;
+            st->ctx = NULL;
+            free(st);
+            st = next;
+        }
+        ctx->default_stream.magic = 0;
+        ctx->default_stream.ctx = NULL;
         for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
             if (ctx->sessions[i]) {
                 session_free(ctx, ctx->sessions[i]);
@@ -1215,31 +1599,11 @@ static int run_copy_impl(s600_ctx *ctx, const s600_kernel_t *k,
     }
     if (scan_kernel(k, &ki, who) != 0)
         return -1;
-    if (ninputs < ki.nin) {
-        fprintf(stderr, "%s: not enough inputs: need %zu, got %zu\n",
-                who, ki.nin, ninputs);
+    if (validate_copy_args(k, &ki, inputs, ninputs, output, output_size,
+                           who) != 0)
         return -1;
-    }
-    if (ki.nin && !inputs) {
-        fprintf(stderr, "%s: inputs is NULL with %zu input buffers\n",
-                who, ki.nin);
+    if (ctx_prepare_sync(ctx, who) != 0)
         return -1;
-    }
-    if (ki.out_idx >= 0) {
-        if (!output) {
-            fprintf(stderr, "%s: output is NULL but kernel has an OUT buffer "
-                            "(idx %d, %llu bytes)\n",
-                    who, ki.out_idx, (unsigned long long)ki.out_size);
-            return -1;
-        }
-        if (output_size < (size_t)ki.out_size) {
-            fprintf(stderr, "%s: output_size %zu smaller than OUT buffer size "
-                            "%llu (idx %d)\n",
-                    who, output_size, (unsigned long long)ki.out_size,
-                    ki.out_idx);
-            return -1;
-        }
-    }
     if (ensure_core(ctx, who) != 0)
         return -1;
     if (shared_image_activate(k, who) != 0)
@@ -1327,14 +1691,16 @@ static int run_ext_impl(s600_ctx *ctx, const s600_kernel_t *k,
         return -1;
     if (validate_ext_args(k, &ki, bufs, nbufs, who) != 0)
         return -1;
+    if (ctx_prepare_sync(ctx, who) != 0)
+        return -1;
     if (ensure_core(ctx, who) != 0)
         return -1;
     if (shared_image_activate(k, who) != 0)
         return -1;
-    s600_session *s = session_find(ctx, SESSION_EXT, k, &ki);
+    s600_session *s = session_find(ctx, SESSION_EXT, k, &ki, 0);
     if (!s) {
         ctx->stats.misses++;
-        s = session_create(ctx, k, &ki, SESSION_EXT, bufs, who);
+        s = session_create(ctx, k, &ki, SESSION_EXT, 0, bufs, who);
         if (!s)
             return -1;
     }
@@ -1371,4 +1737,226 @@ int s600_run_ext_ex(s600_ctx *ctx, const s600_kernel_t *k,
 {
     return run_ext_impl(ctx, k, bufs, nbufs, 1, clean_mask,
                         invalidate_mask_bits, time_us, "s600_run_ext_ex");
+}
+
+/* ------------------------------------------------------------------ */
+/* public async/stream API                                             */
+/* ------------------------------------------------------------------ */
+
+s600_stream *s600_stream_create(s600_ctx *ctx)
+{
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_stream_create: invalid context (NULL or closed)\n");
+        return NULL;
+    }
+    s600_stream *st = calloc(1, sizeof(*st));
+    if (!st) {
+        fprintf(stderr, "s600_stream_create: out of memory\n");
+        return NULL;
+    }
+    st->magic = S600_STREAM_MAGIC;
+    st->ctx = ctx;
+    st->next = ctx->streams;
+    ctx->streams = st;
+    return st;
+}
+
+int s600_stream_destroy(s600_stream *st)
+{
+    if (!stream_valid(st)) {
+        fprintf(stderr, "s600_stream_destroy: invalid stream\n");
+        return -1;
+    }
+    s600_ctx *ctx = st->ctx;
+    if (st == &ctx->default_stream) {
+        fprintf(stderr, "s600_stream_destroy: cannot destroy the implicit default stream\n");
+        return -1;
+    }
+    int rc = 0;
+    if (st->last_seq > ctx->drained_seq)
+        rc = ctx_drain_until_seq(ctx, st->last_seq);
+    s600_stream **pp = &ctx->streams;
+    while (*pp && *pp != st)
+        pp = &(*pp)->next;
+    if (*pp == st)
+        *pp = st->next;
+    st->magic = 0;
+    st->ctx = NULL;
+    st->next = NULL;
+    free(st);
+    return rc;
+}
+
+int s600_stream_sync(s600_stream *st)
+{
+    if (!stream_valid(st)) {
+        fprintf(stderr, "s600_stream_sync: invalid stream\n");
+        return -1;
+    }
+    s600_ctx *ctx = st->ctx;
+    if (st->last_seq <= ctx->drained_seq)
+        return 0;
+    return ctx_drain_until_seq(ctx, st->last_seq);
+}
+
+int s600_ctx_sync(s600_ctx *ctx)
+{
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_ctx_sync: invalid context (NULL or closed)\n");
+        return -1;
+    }
+    return ctx_drain_all(ctx);
+}
+
+int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
+                       void *const *bufs, size_t nbufs,
+                       uint64_t clean_mask, uint64_t invalidate_mask)
+{
+    const char *who = "s600_run_ext_async";
+    kinfo_t ki;
+
+    if (!stream_valid(st)) {
+        fprintf(stderr, "%s: invalid stream\n", who);
+        return -1;
+    }
+    s600_ctx *ctx = st->ctx;
+    if (scan_kernel(k, &ki, who) != 0)
+        return -1;
+    if (validate_ext_args(k, &ki, bufs, nbufs, who) != 0)
+        return -1;
+    if (async_check_owner(ctx, who) != 0)
+        return -1;
+    if (ensure_core(ctx, who) != 0)
+        return -1;
+    if (async_ensure_image(ctx, k, who) != 0)
+        return -1;
+    while (ctx->ninflight >= (uint32_t)S600_MAX_INFLIGHT) {
+        if (ctx_drain_one(ctx) != 1) {
+            fprintf(stderr, "%s: queue full and no in-flight job to drain\n",
+                    who);
+            return -1;
+        }
+    }
+
+    s600_session *s = session_find(ctx, SESSION_EXT, k, &ki, 0);
+    if (!s) {
+        ctx->stats.misses++;
+        s = session_create(ctx, k, &ki, SESSION_EXT, 0, bufs, who);
+        if (!s)
+            return -1;
+    }
+    s600_binding *b = get_ext_binding_async(ctx, s, k, &ki, bufs, who);
+    if (!b)
+        return -1;
+
+    s600_job *job = calloc(1, sizeof(*job));
+    if (!job) {
+        fprintf(stderr, "%s: out of memory allocating async job\n", who);
+        return -1;
+    }
+    if (clean_mask)
+        clean_ext_mask(s, b, clean_mask);
+
+    job->is_copy = 0;
+    job->invalidate_mask = invalidate_mask;
+    if (ctx_enqueue_job(ctx, st, job, s, b) != 0) {
+        free(job);
+        return -1;
+    }
+    return 0;
+}
+
+int s600_run_async(s600_stream *st, const s600_kernel_t *k,
+                   void *const *inputs, size_t ninputs,
+                   void *out, size_t out_size)
+{
+    const char *who = "s600_run_async";
+    kinfo_t ki;
+
+    if (!stream_valid(st)) {
+        fprintf(stderr, "%s: invalid stream\n", who);
+        return -1;
+    }
+    s600_ctx *ctx = st->ctx;
+    if (scan_kernel(k, &ki, who) != 0)
+        return -1;
+    if (validate_copy_args(k, &ki, (const void *const *)inputs, ninputs, out,
+                           out_size, who) != 0)
+        return -1;
+    if (async_check_owner(ctx, who) != 0)
+        return -1;
+    if (ensure_core(ctx, who) != 0)
+        return -1;
+    if (async_ensure_image(ctx, k, who) != 0)
+        return -1;
+    while (ctx->ninflight >= (uint32_t)S600_MAX_INFLIGHT) {
+        if (ctx_drain_one(ctx) != 1) {
+            fprintf(stderr, "%s: queue full and no in-flight job to drain\n",
+                    who);
+            return -1;
+        }
+    }
+
+    s600_session *chosen = NULL;
+    for (;;) {
+        /* 1) reuse a free ring slot for this kernel */
+        for (int slot = 0; slot < S600_COPY_RING_SLOTS; ++slot) {
+            s600_session *cs = session_lookup(ctx, SESSION_COPY, k, &ki, slot);
+            if (cs && cs->nbindings > 0 && binding_is_free(&cs->bindings[0])) {
+                chosen = cs;
+                chosen->last_used = ++ctx->clock;
+                ctx->stats.hits++;
+                break;
+            }
+        }
+        if (chosen)
+            break;
+        /* 2) allocate a new ring slot if one does not exist yet */
+        int missing = -1;
+        for (int slot = 0; slot < S600_COPY_RING_SLOTS; ++slot) {
+            if (!session_lookup(ctx, SESSION_COPY, k, &ki, slot)) {
+                missing = slot;
+                break;
+            }
+        }
+        if (missing >= 0) {
+            ctx->stats.misses++;
+            chosen = session_create(ctx, k, &ki, SESSION_COPY, missing, NULL,
+                                    who);
+            if (!chosen)
+                return -1;
+            break;
+        }
+        /* 3) all ring slots are in flight: wait for the oldest job */
+        if (ctx_drain_one(ctx) != 1) {
+            fprintf(stderr, "%s: copy ring full and no in-flight job to drain\n",
+                    who);
+            return -1;
+        }
+    }
+
+    if (chosen->nbindings < 1 || !binding_is_free(&chosen->bindings[0])) {
+        fprintf(stderr, "%s: internal error: selected copy slot is not free\n",
+                who);
+        return -1;
+    }
+    s600_binding *b = &chosen->bindings[0];
+    if (upload_copy_inputs(chosen, (const void *const *)inputs, ninputs,
+                           who) != 0)
+        return -1;
+
+    s600_job *job = calloc(1, sizeof(*job));
+    if (!job) {
+        fprintf(stderr, "%s: out of memory allocating async job\n", who);
+        return -1;
+    }
+    job->is_copy = 1;
+    job->copy_out = out;
+    job->copy_out_size = out_size;
+    job->copy_out_buf_sz = (ki.out_idx >= 0) ? ki.out_size : 0;
+    if (ctx_enqueue_job(ctx, st, job, chosen, b) != 0) {
+        free(job);
+        return -1;
+    }
+    return 0;
 }

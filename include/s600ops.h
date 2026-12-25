@@ -37,6 +37,19 @@ extern "C" {
 #ifndef S600_SHARED_IMAGE_SIZE
 #define S600_SHARED_IMAGE_SIZE (8u * 1024u * 1024u)
 #endif
+/* Maximum number of async submissions kept in flight in one ctx.  The BPU
+ * driver accepted >=128 queued TRIG_TASKs in board tests; 256 leaves headroom
+ * while bounding the queue and guaranteeing evictable idle bindings under the
+ * S600_MAX_TASKS budget.  Override with -D... if needed. */
+#ifndef S600_MAX_INFLIGHT
+#define S600_MAX_INFLIGHT 256
+#endif
+/* Number of copy-path ring slots per kernel for s600_run_async().  Each slot
+ * is an independent cached COPY session (device buffers + task), so up to
+ * this many copy submissions for the same kernel can be in flight at once. */
+#ifndef S600_COPY_RING_SLOTS
+#define S600_COPY_RING_SLOTS 4
+#endif
 
 /* buffer roles (same as research repo derive_spec usage) */
 enum {
@@ -85,6 +98,7 @@ typedef struct {
 } s600_kernel_t;
 
 typedef struct s600_ctx s600_ctx;
+typedef struct s600_stream s600_stream;
 
 /* Cache statistics (cumulative since s600_open(), not cleared by
  * s600_reset()).  `nsessions` is the current number of cache slots in use. */
@@ -183,6 +197,78 @@ int s600_bench(s600_ctx *ctx, const s600_kernel_t *k,
                const void *const *inputs, size_t ninputs,
                void *output, size_t output_size,
                int iters, double *avg_us);
+
+/* ------------------------------------------------------------------ */
+/* Async submission streams (TRIG_TASK + ordered queue)                */
+/* ------------------------------------------------------------------ */
+/* A stream is an ordered submission queue attached to a ctx.  All streams
+ * of one ctx share the ctx's cached sessions/bindings and its single BPU
+ * core; submissions across streams are therefore executed in global
+ * submission order (the hardware runs kernel0's queue FIFO).  A stream may
+ * be used from one thread at a time; the runtime is not thread-safe.
+ *
+ * The existing synchronous s600_run*()/s600_bench() APIs are unchanged.
+ * They first wait for all async submissions in the ctx to finish, so mixing
+ * sync and async on one ctx is safe and ordered.
+ *
+ * Submission semantics:
+ *   - s600_run_ext_async()/s600_run_async() validate their arguments, perform
+ *     the CLEAN/copy-in work needed for this call, and enqueue the task.  They
+ *     return 0 once the task is queued; no output is ready yet.
+ *   - Tasks with the same kernel image are queued back-to-back.  When the
+ *     kernel image changes, all earlier in-flight tasks of the ctx are waited
+ *     for, the shared image is refreshed, then the new task is submitted.
+ *     (The firmware latches the image mapping, so only one kernel image
+ *     content can be in flight at a time.)
+ *   - Ordering: tasks of a stream run in submission order.  The queue is
+ *     FIFO on the single BPU core, so a task B submitted after A in the same
+ *     stream observes A's writes.  Cross-stream order is submission order
+ *     too, but callers should only rely on ordering within a stream.
+ *   - Caller buffer lifetime: after s600_run_ext_async() returns, the caller
+ *     must NOT overwrite/reuse any buffer read or written by that task until
+ *     s600_stream_sync(st) (or s600_ctx_sync(ctx), s600_stream_destroy(st),
+ *     s600_reset(ctx), s600_close(ctx)) has completed.  For the copy API,
+ *     input bytes are copied into the runtime's ring buffers before return;
+ *     `out` must stay valid until the same sync point.  Output invalidation
+ *     masks for ext (and copy-out for the copy API) are applied when the task
+ *     completes (during sync/drain), not at enqueue time.
+ *   - Same-binding reuse: a task handle is never submitted twice while it is
+ *     in flight.  If the same pointer set is submitted again before the old
+ *     task completes, the runtime either uses another free binding with the
+ *     same pointer set or waits for that task before reusing it.
+ *   - All async submissions of a ctx must be accounted for before
+ *     s600_reset()/s600_close(); both drain the queue internally.  A single
+ *     process may have in-flight tasks in only one ctx at a time (the shared
+ *     image is process-wide); other ctxs must be synced first.
+ */
+s600_stream *s600_stream_create(s600_ctx *ctx);
+/* Wait for all submissions of st and release st.  Does not release the ctx
+ * or its cached sessions; safe with in-flight work (it drains it). */
+int         s600_stream_destroy(s600_stream *st);
+/* Wait until all submissions queued on st so far have completed (and their
+ * output masks/copy-outs have been applied).  Because the core queue is one
+ * global FIFO, this may also wait for earlier submissions from other streams
+ * of the same ctx.  Returns 0 on success, non-zero if a task wait failed. */
+int         s600_stream_sync(s600_stream *st);
+/* Wait until all async submissions of ctx (all streams) have completed. */
+int         s600_ctx_sync(s600_ctx *ctx);
+
+/* Async ext submission.  Same validation/buffer rules as s600_run_ext_ex(),
+ * except that CLEAN (clean_mask) happens at enqueue and INVALIDATE
+ * (invalidate_mask) happens when the task completes during sync/drain.
+ * Buffers must remain untouched by the caller until sync (see above). */
+int s600_run_ext_async(s600_stream *st, const s600_kernel_t *k,
+                       void *const *bufs, size_t nbufs,
+                       uint64_t clean_mask, uint64_t invalidate_mask);
+/* Async copy-path submission.  Inputs are validated and copied into an
+ * internal ring slot's device buffers before return; the first OUT buffer is
+ * copied into `out` when the task completes (during sync/drain), so `out`
+ * must stay valid until sync.  Up to S600_COPY_RING_SLOTS (default 4)
+ * submissions per kernel can be in flight; when all ring slots are busy this
+ * call waits for the oldest in-flight task and reuses its slot. */
+int s600_run_async(s600_stream *st, const s600_kernel_t *k,
+                   void *const *inputs, size_t ninputs,
+                   void *out, size_t out_size);
 
 #ifdef __cplusplus
 }
