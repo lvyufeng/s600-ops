@@ -408,224 +408,584 @@ static int try_fused_softmax(s600_ctx *ctx, int blk, int R, int cols,
     return 0;
 }
 
-/* ---- long-column row softmax (cols 65..2048, rows in blocks of 16) ----
+/* ---- long-column row softmax (cols 65..2048) -------------------------
  *
- * Composed only from existing VPU programs:
- *   65..128    : red.{max,sum}.16x128  + binary.sub/mul @ n=2048  + unary560.exp
- *   129..1024  : red.{max,sum}.16x1024 + binary.sub/mul @ n=16384 + unary560.exp
- *   1025..2048 : two 16x1024 halves: red.max.16x1024 x2, binary.sub/exp @ n=32768,
- *                red.sum.16x1024 x2, binary.mul @ n=32768
- * i.e. 5 dispatches for 65..1024 and 7 dispatches for 1025..2048 per 16-row block.
- * The host only pads/stages, broadcasts row scalars and combines the two half
- * maxima/sums; every arithmetic operation runs on the VPU.  Scratch buffers
- * are process-global and grown on demand (same convention as g_red_in /
- * g_sm_in above); no per-call allocation and nothing is leaked across calls.
+ * Built exclusively from the existing captured programs (no new kernels):
+ *   cols 65..512  : split columns into K=ceil(cols/128) chunks of 128 cols;
+ *                   row capacity R in {16,128,256}; each chunk is an
+ *                   R x 128 tile handled by red.{max,sum}.<R>x128 +
+ *                   binary.sub/unary560.exp/binary.mul at n=R*128.  Same-image
+ *                   chunks are batched on an async stream so the per-task
+ *                   dispatch overhead is amortised.
+ *   cols 513..1024: one G=1 group of 1024 columns, R x 1024 red program;
+ *                   elementwise sub/exp use the largest f32 bucket (49152 =
+ *                   48 rows x 1024) in 5 or 6 row chunks, batched async;
+ *                   normalization uses binary.mul buckets 131072 (128 rows)
+ *                   or 16384 (16 rows).
+ *   cols 1025..2048: G=2 groups of 1024 columns, combined max/sum across the
+ *                   two groups, same chunked/async elementwise pipeline.
  *
- * Semantics match the cols<=64 path: finite padding -1e30f, input -inf mapped
- * to -1e30f, an all -inf row is consumed as zeros and its output row is
- * overwritten with NaN (both safe=0 and safe=1, like torch.softmax).
+ * All arithmetic stays on the VPU; the host only pads/stages inputs, fills
+ * per-row broadcast scalars and combines group/chunk maxima and sums.  The
+ * scratch buffers are process-global, grown on demand and reused.  Padding
+ * and input -inf map to -1e30f (exp -> 0); rows whose real inputs are all
+ * -inf are flagged and their output rows become NaN (safe=0/1, matching
+ * torch.softmax).  cols>2048 is rejected by the public entry as before.
  */
-static float *g_sm_l_x, *g_sm_l_bc, *g_sm_l_e, *g_sm_l_ex, *g_sm_l_out;
-static size_t g_sm_l_x_cap, g_sm_l_bc_cap, g_sm_l_e_cap;
-static size_t g_sm_l_ex_cap, g_sm_l_out_cap;
+#define SM_LONG_MAX_CHUNKS 12
+#define SM_LONG_ELEM_MAX 49152 /* largest captured f32 binary/unary560 bucket */
 
-static int row_softmax_long_f32(s600_ctx *ctx, int blk, int cols,
-                                const float *src, float *dst)
+static float *g_sm_l_x, *g_sm_l_bc, *g_sm_l_e, *g_sm_l_ex;
+static size_t g_sm_l_x_cap, g_sm_l_bc_cap, g_sm_l_e_cap, g_sm_l_ex_cap;
+
+static int sm_red_kernel(const char *kind, int R, int C,
+                         s600_kernel_t *k, size_t *out_sz)
+{
+    char name[40];
+    int n = R * C;
+    int ii, oi;
+    size_t in_sz;
+    snprintf(name, sizeof(name), "red.%s.%dx%d", kind, R, C);
+    if (s600_vpu_bucket_n(name, n) != n)
+        return -1;
+    if (slot_op(name, name, n, k) != 0)
+        return -1;
+    if (kinfo_get(k, &ii, &oi, &in_sz, out_sz) != 0)
+        return -1;
+    if (in_sz < (size_t)n * sizeof(float) ||
+        *out_sz < (size_t)R * sizeof(float))
+        return -1;
+    return 0;
+}
+
+/* Run `count` independent tasks of one kernel image.  For count > 1 (and a
+ * valid stream) they are queued back-to-back with s600_run_async, which keeps
+ * the same kernel image resident and amortises the per-dispatch overhead;
+ * count == 1 runs synchronously.  Inputs are copied by the runtime at enqueue
+ * time; outputs are complete after this returns. */
+static int sm_run_phase(s600_ctx *ctx, s600_stream *st, int nin,
+                        const s600_kernel_t *k,
+                        const void *const *in0, const void *const *in1,
+                        void *const *outs, size_t out_sz, int count)
+{
+    int i;
+    if (count <= 0)
+        return -1;
+    if (count > 1 && st) {
+        for (i = 0; i < count; ++i) {
+            void *ins[2];
+            ins[0] = (void *)(uintptr_t)in0[i];
+            if (nin > 1)
+                ins[1] = (void *)(uintptr_t)in1[i];
+            if (s600_run_async(st, k, ins, (size_t)nin, outs[i], out_sz) != 0)
+                return -2;
+        }
+        return s600_stream_sync(st) == 0 ? 0 : -2;
+    }
+    for (i = 0; i < count; ++i) {
+        const void *ins[2];
+        ins[0] = in0[i];
+        if (nin > 1)
+            ins[1] = in1[i];
+        if (s600_run(ctx, k, ins, (size_t)nin, outs[i], out_sz, NULL) != 0)
+            return -2;
+    }
+    return 0;
+}
+
+static void sm_fill_nan_row(float *d, int cols)
+{
+    int c;
+    for (c = 0; c < cols; ++c)
+        d[c] = NAN;
+}
+
+/* Replace -inf with -1e30f in one row and return 1 if any finite value was
+ * present (0 means the whole row was -inf).  NEON on aarch64 keeps the
+ * staging pass cheap; scalar fallback elsewhere. */
+#if defined(__aarch64__)
+#include <arm_neon.h>
+static int sm_map_inf_row(float *d, int n)
+{
+    const float32x4_t inf = vdupq_n_f32(-INFINITY);
+    const float32x4_t repl = vdupq_n_f32(-1e30f);
+    uint32x4_t any = vdupq_n_u32(0);
+    int i = 0, finite = 0;
+    for (; i + 8 <= n; i += 8) {
+        float32x4_t v0 = vld1q_f32(d + i);
+        float32x4_t v1 = vld1q_f32(d + i + 4);
+        uint32x4_t m0 = vceqq_f32(v0, inf);
+        uint32x4_t m1 = vceqq_f32(v1, inf);
+        vst1q_f32(d + i, vbslq_f32(m0, repl, v0));
+        vst1q_f32(d + i + 4, vbslq_f32(m1, repl, v1));
+        any = vorrq_u32(any, vorrq_u32(vmvnq_u32(m0), vmvnq_u32(m1)));
+    }
+    for (; i + 4 <= n; i += 4) {
+        float32x4_t v = vld1q_f32(d + i);
+        uint32x4_t m = vceqq_f32(v, inf);
+        vst1q_f32(d + i, vbslq_f32(m, repl, v));
+        any = vorrq_u32(any, vmvnq_u32(m));
+    }
+    {
+        uint32_t tmp[4];
+        vst1q_u32(tmp, any);
+        finite = (tmp[0] | tmp[1] | tmp[2] | tmp[3]) != 0;
+    }
+    for (; i < n; ++i) {
+        float v = d[i];
+        int inf = (v == -INFINITY);
+        d[i] = inf ? -1e30f : v;
+        finite |= !inf;
+    }
+    return finite;
+}
+#else
+static int sm_map_inf_row(float *d, int n)
+{
+    int c, finite = 0;
+    for (c = 0; c < n; ++c) {
+        float v = d[c];
+        int inf = (v == -INFINITY);
+        d[c] = inf ? -1e30f : v;
+        finite |= !inf;
+    }
+    return finite;
+}
+#endif
+
+/* cols 65..512: K chunks of 128 columns, row tile R.  blk <= R real rows. */
+static int sm_long_128(s600_ctx *ctx, s600_stream *st, int blk, int R,
+                       int cols, const float *src, float *dst)
 {
     const char *sub_ops[4] = { "sub", "sub", "sub", "sub" };
-    const char *mul_ops[4] = { "mul", "mul", "mul", "mul" };
     const char *exp_ops[4] = { "exp", "exp", "exp", "exp" };
-    const int half = cols > 1024;
-    const int chunk = half ? 1024 : (cols > 128 ? 1024 : 128);
-    const int n = (half ? 32 : 16) * chunk;
-    int allinf[16];
-    float maxv[32], sumv[32];
-    s600_kernel_t k;
-    const void *ins[2];
-    size_t bs_bin, bs_exp;
-    int rc, r, c;
+    const char *mul_ops[4] = { "mul", "mul", "mul", "mul" };
+    const int K = (cols + 127) / 128;
+    const int n = R * 128;
+    const size_t total = (size_t)K * (size_t)n;
+    const size_t bytes = total * sizeof(float);
+    const int direct_out = (K == 1 && cols == 128 && blk == R);
+    s600_kernel_t krmax, ksum, ksub, kexp, kmul;
+    size_t rmax_out, rsum_out;
+    size_t bs_bin, bs_exp, stride;
+    float maxv[4 * 256], sumv[4 * 256];
+    const void *in0[4], *in1[4];
+    void *outp[4];
+    float *xb, *bc, *eb, *exb;
+    int allinf[256];
+    int r, c, k, rc;
 
+    if (K < 1 || K > 4)
+        return -1;
+    if (sm_red_kernel("max", R, 128, &krmax, &rmax_out) != 0 ||
+        sm_red_kernel("sum", R, 128, &ksum, &rsum_out) != 0)
+        return -1;
+    if (slot_binary_n("binary.sub.%d", sub_ops, n, &ksub) != 0 ||
+        slot_unary560_n("unary560.exp.%d", exp_ops, n, &kexp) != 0 ||
+        slot_binary_n("binary.mul.%d", mul_ops, n, &kmul) != 0)
+        return -1;
     bs_bin = s600_vpu_buffer_size("binary", n);
     bs_exp = s600_vpu_buffer_size("unary560", n);
-    if (bs_bin == 0 || bs_exp == 0)
+    if (bs_bin < (size_t)n * sizeof(float) ||
+        bs_exp < (size_t)n * sizeof(float))
         return -1;
-    if (grow_buf(&g_sm_l_x, &g_sm_l_x_cap, bs_bin) != 0 ||
-        grow_buf(&g_sm_l_bc, &g_sm_l_bc_cap, bs_bin) != 0 ||
-        grow_buf(&g_sm_l_e, &g_sm_l_e_cap, bs_bin) != 0 ||
-        grow_buf(&g_sm_l_ex, &g_sm_l_ex_cap, bs_exp) != 0 ||
-        grow_buf(&g_sm_l_out, &g_sm_l_out_cap, bs_bin) != 0)
+    stride = rmax_out / sizeof(float);
+    if (stride > 256 || rsum_out / sizeof(float) > 256)
+        return -1;
+    if (grow_buf(&g_sm_l_x, &g_sm_l_x_cap, bytes) != 0 ||
+        grow_buf(&g_sm_l_bc, &g_sm_l_bc_cap, bytes) != 0 ||
+        grow_buf(&g_sm_l_e, &g_sm_l_e_cap, bytes) != 0 ||
+        grow_buf(&g_sm_l_ex, &g_sm_l_ex_cap, bytes) != 0)
         return -2;
+    xb = g_sm_l_x;
+    bc = g_sm_l_bc;
+    eb = g_sm_l_e;
+    exb = g_sm_l_ex;
 
-    /* Stage rows as padded (16 or 32) x chunk; -inf -> -1e30f, pad -1e30f.
-     * All -inf rows (over the real cols) are staged as zeros and flagged. */
-    if (!half) {
-        for (r = 0; r < 16; ++r) {
-            float *d = g_sm_l_x + (size_t)r * (size_t)chunk;
-            if (r < blk) {
-                const float *s = src + (size_t)r * (size_t)cols;
-                int all = 1;
-                for (c = 0; c < cols; ++c)
-                    if (s[c] != -INFINITY) { all = 0; break; }
-                allinf[r] = all;
-                if (all) {
-                    for (c = 0; c < chunk; ++c)
-                        d[c] = 0.0f;
-                } else {
-                    for (c = 0; c < cols; ++c)
-                        d[c] = (s[c] == -INFINITY) ? -1e30f : s[c];
-                    for (; c < chunk; ++c)
-                        d[c] = -1e30f;
+    /* Stage [K][R][128] from src with bulk copies (also safe for flag-0
+     * device pointers); map -inf/padding to -1e30f; flag all -inf rows. */
+    if (K == 1 && cols == 128) {
+        memcpy(xb, src, (size_t)blk * 128u * sizeof(float));
+        for (r = 0; r < blk; ++r) {
+            float *d = xb + (size_t)r * 128u;
+            allinf[r] = !sm_map_inf_row(d, 128);
+        }
+        for (r = blk; r < R; ++r)
+            memset(xb + (size_t)r * 128u, 0, 128u * sizeof(float));
+    } else {
+        for (r = 0; r < blk; ++r) {
+            const float *s = src + (size_t)r * (size_t)cols;
+            int finite = 0;
+            for (k = 0; k < K; ++k) {
+                float *d = xb + (size_t)k * (size_t)n + (size_t)r * 128u;
+                int col0 = k * 128;
+                int cnt = cols - col0;
+                if (cnt < 0)
+                    cnt = 0;
+                if (cnt > 128)
+                    cnt = 128;
+                if (cnt > 0) {
+                    memcpy(d, s + col0, (size_t)cnt * sizeof(float));
+                    finite |= sm_map_inf_row(d, cnt);
                 }
-            } else {
-                allinf[r] = 0;
-                for (c = 0; c < chunk; ++c)
-                    d[c] = 0.0f;
+                for (c = cnt; c < 128; ++c)
+                    d[c] = -1e30f;
+            }
+            allinf[r] = !finite;
+        }
+        for (r = blk; r < R; ++r)
+            for (k = 0; k < K; ++k)
+                memset(xb + (size_t)k * (size_t)n + (size_t)r * 128u, 0,
+                       128u * sizeof(float));
+    }
+
+    /* 1) per-chunk row max */
+    for (k = 0; k < K; ++k) {
+        in0[k] = xb + (size_t)k * (size_t)n;
+        outp[k] = maxv + (size_t)k * stride;
+    }
+    rc = sm_run_phase(ctx, st, 1, &krmax, in0, NULL, outp, rmax_out, K);
+    if (rc != 0)
+        return rc;
+
+    /* combine chunk maxima, broadcast 128x per row */
+    for (r = 0; r < R; ++r) {
+        float mx = 0.0f;
+        if (r < blk) {
+            mx = maxv[r];
+            for (k = 1; k < K; ++k) {
+                float v = maxv[(size_t)k * stride + r];
+                if (v > mx)
+                    mx = v;
             }
         }
-    } else {
-        const int c1 = cols - 1024;
-        for (r = 0; r < 16; ++r) {
-            float *d0 = g_sm_l_x + (size_t)r * 1024u;
-            float *d1 = g_sm_l_x + (size_t)(16 + r) * 1024u;
-            if (r < blk) {
-                const float *s0 = src + (size_t)r * (size_t)cols;
-                const float *s1 = s0 + 1024;
-                int a0 = 1, a1 = 1;
-                for (c = 0; c < 1024; ++c)
-                    if (s0[c] != -INFINITY) { a0 = 0; break; }
-                for (c = 0; c < c1; ++c)
-                    if (s1[c] != -INFINITY) { a1 = 0; break; }
-                allinf[r] = a0 && a1;
-                if (allinf[r]) {
-                    for (c = 0; c < 1024; ++c) {
-                        d0[c] = 0.0f;
-                        d1[c] = 0.0f;
-                    }
-                } else {
-                    if (a0) {
-                        for (c = 0; c < 1024; ++c)
-                            d0[c] = -1e30f;
-                    } else {
-                        for (c = 0; c < 1024; ++c)
-                            d0[c] = (s0[c] == -INFINITY) ? -1e30f : s0[c];
-                    }
-                    if (a1) {
-                        for (c = 0; c < 1024; ++c)
-                            d1[c] = -1e30f;
-                    } else {
-                        for (c = 0; c < c1; ++c)
-                            d1[c] = (s1[c] == -INFINITY) ? -1e30f : s1[c];
-                        for (; c < 1024; ++c)
-                            d1[c] = -1e30f;
-                    }
-                }
-            } else {
-                allinf[r] = 0;
-                for (c = 0; c < 1024; ++c) {
-                    d0[c] = 0.0f;
-                    d1[c] = 0.0f;
-                }
-            }
+        for (k = 0; k < K; ++k) {
+            float *d = bc + (size_t)k * (size_t)n + (size_t)r * 128u;
+            for (c = 0; c < 128; ++c)
+                d[c] = mx;
         }
     }
 
-    /* 1) row max, broadcast into bcast */
-    if (!half) {
-        rc = s600_vpu_reduce_f32(ctx, "max", 16, chunk, g_sm_l_x, maxv);
-        if (rc != 0)
-            return rc;
-        for (r = 0; r < 16; ++r) {
-            float *bc = g_sm_l_bc + (size_t)r * (size_t)chunk;
-            for (c = 0; c < chunk; ++c)
-                bc[c] = maxv[r];
+    /* 2) sub */
+    for (k = 0; k < K; ++k) {
+        size_t off = (size_t)k * (size_t)n;
+        in0[k] = xb + off;
+        in1[k] = bc + off;
+        outp[k] = eb + off;
+    }
+    rc = sm_run_phase(ctx, st, 2, &ksub, in0, in1, outp, bs_bin, K);
+    if (rc != 0)
+        return rc;
+
+    /* 3) exp */
+    for (k = 0; k < K; ++k) {
+        in0[k] = eb + (size_t)k * (size_t)n;
+        outp[k] = exb + (size_t)k * (size_t)n;
+    }
+    rc = sm_run_phase(ctx, st, 1, &kexp, in0, NULL, outp, bs_exp, K);
+    if (rc != 0)
+        return rc;
+
+    /* 4) per-chunk row sum */
+    for (k = 0; k < K; ++k) {
+        in0[k] = exb + (size_t)k * (size_t)n;
+        outp[k] = sumv + (size_t)k * stride;
+    }
+    rc = sm_run_phase(ctx, st, 1, &ksum, in0, NULL, outp, rsum_out, K);
+    if (rc != 0)
+        return rc;
+
+    /* combine sums, broadcast 1/sum */
+    for (r = 0; r < R; ++r) {
+        float inv = 0.0f;
+        if (r < blk) {
+            float sum = 0.0f;
+            for (k = 0; k < K; ++k)
+                sum += sumv[(size_t)k * stride + r];
+            inv = 1.0f / sum;
         }
-    } else {
-        rc = s600_vpu_reduce_f32(ctx, "max", 16, 1024, g_sm_l_x, maxv);
-        if (rc != 0)
-            return rc;
-        rc = s600_vpu_reduce_f32(ctx, "max", 16, 1024,
-                                 g_sm_l_x + 16u * 1024u, maxv + 16);
-        if (rc != 0)
-            return rc;
-        for (r = 0; r < 16; ++r) {
-            float mx = maxv[r] > maxv[16 + r] ? maxv[r] : maxv[16 + r];
-            float *b0 = g_sm_l_bc + (size_t)r * 1024u;
-            float *b1 = g_sm_l_bc + (size_t)(16 + r) * 1024u;
-            for (c = 0; c < 1024; ++c) {
-                b0[c] = mx;
-                b1[c] = mx;
-            }
+        for (k = 0; k < K; ++k) {
+            float *d = bc + (size_t)k * (size_t)n + (size_t)r * 128u;
+            for (c = 0; c < 128; ++c)
+                d[c] = inv;
         }
     }
 
-    /* 2) x - max */
-    if (slot_binary_n("binary.sub.%d", sub_ops, n, &k) != 0)
-        return -1;
-    ins[0] = g_sm_l_x;
-    ins[1] = g_sm_l_bc;
-    if (s600_run(ctx, &k, ins, 2, g_sm_l_e, bs_bin, NULL) != 0)
-        return -2;
-
-    /* 3) exp(x - max) */
-    if (slot_unary560_n("unary560.exp.%d", exp_ops, n, &k) != 0)
-        return -1;
-    ins[0] = g_sm_l_e;
-    if (s600_run(ctx, &k, ins, 1, g_sm_l_ex, bs_exp, NULL) != 0)
-        return -2;
-
-    /* 4) row sum, broadcast 1/sum into bcast */
-    if (!half) {
-        rc = s600_vpu_reduce_f32(ctx, "sum", 16, chunk, g_sm_l_ex, sumv);
-        if (rc != 0)
-            return rc;
-        for (r = 0; r < 16; ++r) {
-            float inv = 1.0f / sumv[r];
-            float *bc = g_sm_l_bc + (size_t)r * (size_t)chunk;
-            for (c = 0; c < chunk; ++c)
-                bc[c] = inv;
-        }
-    } else {
-        rc = s600_vpu_reduce_f32(ctx, "sum", 16, 1024, g_sm_l_ex, sumv);
-        if (rc != 0)
-            return rc;
-        rc = s600_vpu_reduce_f32(ctx, "sum", 16, 1024,
-                                 g_sm_l_ex + 16u * 1024u, sumv + 16);
-        if (rc != 0)
-            return rc;
-        for (r = 0; r < 16; ++r) {
-            float inv = 1.0f / (sumv[r] + sumv[16 + r]);
-            float *b0 = g_sm_l_bc + (size_t)r * 1024u;
-            float *b1 = g_sm_l_bc + (size_t)(16 + r) * 1024u;
-            for (c = 0; c < 1024; ++c) {
-                b0[c] = inv;
-                b1[c] = inv;
-            }
-        }
+    /* 5) normalize.  For the exact 128-col tile the output can go straight
+     * into dst; otherwise reuse xb as output and compact below. */
+    for (k = 0; k < K; ++k) {
+        size_t off = (size_t)k * (size_t)n;
+        in0[k] = exb + off;
+        in1[k] = bc + off;
+        outp[k] = direct_out ? (void *)(dst + (size_t)k * (size_t)n) : (void *)(xb + off);
     }
+    rc = sm_run_phase(ctx, st, 2, &kmul, in0, in1, outp, bs_bin, K);
+    if (rc != 0)
+        return rc;
 
-    /* 5) normalize */
-    if (slot_binary_n("binary.mul.%d", mul_ops, n, &k) != 0)
-        return -1;
-    ins[0] = g_sm_l_ex;
-    ins[1] = g_sm_l_bc;
-    if (s600_run(ctx, &k, ins, 2, g_sm_l_out, bs_bin, NULL) != 0)
-        return -2;
-
-    /* Copy valid columns; all -inf rows become NaN. */
+    if (direct_out) {
+        for (r = 0; r < blk; ++r) {
+            if (allinf[r])
+                sm_fill_nan_row(dst + (size_t)r * 128u, 128);
+        }
+        return 0;
+    }
+    /* compact [K][R][128] output -> row-major dst; all -inf rows become NaN */
     for (r = 0; r < blk; ++r) {
         float *d = dst + (size_t)r * (size_t)cols;
         if (allinf[r]) {
-            for (c = 0; c < cols; ++c)
-                d[c] = NAN;
-        } else if (!half) {
-            memcpy(d, g_sm_l_out + (size_t)r * (size_t)chunk,
+            sm_fill_nan_row(d, cols);
+        } else {
+            for (k = 0; k < K; ++k) {
+                int col0 = k * 128;
+                int cnt = cols - col0;
+                if (cnt <= 0)
+                    break;
+                if (cnt > 128)
+                    cnt = 128;
+                memcpy(d + col0,
+                       xb + (size_t)k * (size_t)n + (size_t)r * 128u,
+                       (size_t)cnt * sizeof(float));
+            }
+        }
+    }
+    return 0;
+}
+
+/* cols 513..2048: G=ceil(cols/1024) groups of 1024 columns, row tile R. */
+static int sm_long_1024(s600_ctx *ctx, s600_stream *st, int blk, int R,
+                        int cols, const float *src, float *dst)
+{
+    const char *sub_ops[4] = { "sub", "sub", "sub", "sub" };
+    const char *exp_ops[4] = { "exp", "exp", "exp", "exp" };
+    const char *mul_ops[4] = { "mul", "mul", "mul", "mul" };
+    const int G = cols > 1024 ? 2 : 1;
+    const int mul_rows = R >= 128 ? 128 : R;
+    const int chunk_rows = R <= 48 ? R : 48;
+    const int nchunks = (R + 47) / 48;
+    const int rows_padded = nchunks * chunk_rows;
+    const int n_chunk = chunk_rows * 1024;
+    const int n_mul = mul_rows * 1024;
+    const int nmul_chunks = R / mul_rows;
+    const int direct_out = (G == 1 && cols == 1024 && blk == R);
+    const size_t group_elems = (size_t)rows_padded * 1024u;
+    const size_t total = (size_t)G * group_elems;
+    const size_t bytes = total * sizeof(float);
+    s600_kernel_t krmax, ksum, ksub, kexp, kmul;
+    size_t rmax_out, rsum_out, bs_sub, bs_exp, bs_mul;
+    size_t stride;
+    float maxv[2 * 256], sumv[2 * 256];
+    const void *in0[SM_LONG_MAX_CHUNKS], *in1[SM_LONG_MAX_CHUNKS];
+    void *outp[SM_LONG_MAX_CHUNKS];
+    float *xb, *bc, *eb, *exb;
+    int allinf[256];
+    int r, c, g, ch, count, rc;
+
+    if (G < 1 || G > 2 || n_chunk > SM_LONG_ELEM_MAX || nchunks < 1)
+        return -1;
+    if (sm_red_kernel("max", R, 1024, &krmax, &rmax_out) != 0 ||
+        sm_red_kernel("sum", R, 1024, &ksum, &rsum_out) != 0)
+        return -1;
+    if (slot_binary_n("binary.sub.%d", sub_ops, n_chunk, &ksub) != 0 ||
+        slot_unary560_n("unary560.exp.%d", exp_ops, n_chunk, &kexp) != 0 ||
+        slot_binary_n("binary.mul.%d", mul_ops, n_mul, &kmul) != 0)
+        return -1;
+    bs_sub = s600_vpu_buffer_size("binary", n_chunk);
+    bs_exp = s600_vpu_buffer_size("unary560", n_chunk);
+    bs_mul = s600_vpu_buffer_size("binary", n_mul);
+    if (bs_sub < (size_t)n_chunk * sizeof(float) ||
+        bs_exp < (size_t)n_chunk * sizeof(float) ||
+        bs_mul < (size_t)n_mul * sizeof(float))
+        return -1;
+    stride = rmax_out / sizeof(float);
+    if (stride > 256 || rsum_out / sizeof(float) > 256)
+        return -1;
+    if (grow_buf(&g_sm_l_x, &g_sm_l_x_cap, bytes) != 0 ||
+        grow_buf(&g_sm_l_bc, &g_sm_l_bc_cap, bytes) != 0 ||
+        grow_buf(&g_sm_l_e, &g_sm_l_e_cap, bytes) != 0 ||
+        grow_buf(&g_sm_l_ex, &g_sm_l_ex_cap, bytes) != 0)
+        return -2;
+    xb = g_sm_l_x;
+    bc = g_sm_l_bc;
+    eb = g_sm_l_e;
+    exb = g_sm_l_ex;
+
+    /* Stage [G][rows_padded][1024] from src with bulk copies; map
+     * -inf/padding -> -1e30f; flag all -inf rows. */
+    if (G == 1 && cols == 1024) {
+        memcpy(xb, src, (size_t)blk * 1024u * sizeof(float));
+        for (r = 0; r < blk; ++r) {
+            float *d = xb + (size_t)r * 1024u;
+            allinf[r] = !sm_map_inf_row(d, 1024);
+        }
+        for (r = blk; r < rows_padded; ++r)
+            memset(xb + (size_t)r * 1024u, 0, 1024u * sizeof(float));
+    } else {
+        for (r = 0; r < blk; ++r) {
+            const float *s = src + (size_t)r * (size_t)cols;
+            int finite = 0;
+            for (g = 0; g < G; ++g) {
+                float *d = xb + (size_t)g * group_elems + (size_t)r * 1024u;
+                int gc = (g == 0) ? (G == 1 ? cols : 1024) : (cols - 1024);
+                const float *sg = s + (size_t)g * 1024u;
+                if (gc > 0) {
+                    memcpy(d, sg, (size_t)gc * sizeof(float));
+                    finite |= sm_map_inf_row(d, gc);
+                }
+                for (c = gc; c < 1024; ++c)
+                    d[c] = -1e30f;
+            }
+            allinf[r] = !finite;
+        }
+        for (r = blk; r < rows_padded; ++r)
+            for (g = 0; g < G; ++g)
+                memset(xb + (size_t)g * group_elems + (size_t)r * 1024u, 0,
+                       1024u * sizeof(float));
+    }
+
+    /* 1) per-group row max (only the first R rows are read by red.*) */
+    for (g = 0; g < G; ++g) {
+        in0[g] = xb + (size_t)g * group_elems;
+        outp[g] = maxv + (size_t)g * stride;
+    }
+    rc = sm_run_phase(ctx, st, 1, &krmax, in0, NULL, outp, rmax_out, G);
+    if (rc != 0)
+        return rc;
+    /* combine group maxima, broadcast rows 0..R-1 */
+    for (r = 0; r < R; ++r) {
+        float mx = 0.0f;
+        if (r < blk) {
+            mx = maxv[r];
+            for (g = 1; g < G; ++g) {
+                float v = maxv[(size_t)g * stride + r];
+                if (v > mx)
+                    mx = v;
+            }
+        }
+        for (g = 0; g < G; ++g) {
+            float *d = bc + (size_t)g * group_elems + (size_t)r * 1024u;
+            for (c = 0; c < 1024; ++c)
+                d[c] = mx;
+        }
+    }
+
+    /* 2) sub in row chunks (same kernel bucket for all chunks) */
+    count = 0;
+    for (g = 0; g < G; ++g) {
+        for (ch = 0; ch < nchunks; ++ch) {
+            size_t off = (size_t)g * group_elems +
+                         (size_t)ch * (size_t)chunk_rows * 1024u;
+            in0[count] = xb + off;
+            in1[count] = bc + off;
+            outp[count] = eb + off;
+            ++count;
+        }
+    }
+    rc = sm_run_phase(ctx, st, 2, &ksub, in0, in1, outp, bs_sub, count);
+    if (rc != 0)
+        return rc;
+    /* 3) exp in the same row chunks */
+    count = 0;
+    for (g = 0; g < G; ++g) {
+        for (ch = 0; ch < nchunks; ++ch) {
+            size_t off = (size_t)g * group_elems +
+                         (size_t)ch * (size_t)chunk_rows * 1024u;
+            in0[count] = eb + off;
+            outp[count] = exb + off;
+            ++count;
+        }
+    }
+    rc = sm_run_phase(ctx, st, 1, &kexp, in0, NULL, outp, bs_exp, count);
+    if (rc != 0)
+        return rc;
+    /* 4) per-group row sum over the first R rows */
+    for (g = 0; g < G; ++g) {
+        in0[g] = exb + (size_t)g * group_elems;
+        outp[g] = sumv + (size_t)g * stride;
+    }
+    rc = sm_run_phase(ctx, st, 1, &ksum, in0, NULL, outp, rsum_out, G);
+    if (rc != 0)
+        return rc;
+    /* combine group sums, broadcast 1/sum for rows 0..R-1 */
+    for (r = blk; r < R; ++r)
+        for (g = 0; g < G; ++g)
+            memset(bc + (size_t)g * group_elems + (size_t)r * 1024u, 0,
+                   1024u * sizeof(float));
+    for (r = 0; r < blk; ++r) {
+        float sum = 0.0f;
+        float inv;
+        for (g = 0; g < G; ++g)
+            sum += sumv[(size_t)g * stride + r];
+        inv = 1.0f / sum;
+        for (g = 0; g < G; ++g) {
+            float *d = bc + (size_t)g * group_elems + (size_t)r * 1024u;
+            for (c = 0; c < 1024; ++c)
+                d[c] = inv;
+        }
+    }
+
+    /* 5) normalize with binary.mul 131072 / 16384.  For the exact 1024-col
+     * tile the output goes straight to dst; otherwise reuse xb as output. */
+    count = 0;
+    for (g = 0; g < G; ++g) {
+        for (ch = 0; ch < nmul_chunks; ++ch) {
+            size_t off = (size_t)g * group_elems +
+                         (size_t)ch * (size_t)mul_rows * 1024u;
+            in0[count] = exb + off;
+            in1[count] = bc + off;
+            outp[count] = direct_out ? (void *)(dst + off) : (void *)(xb + off);
+            ++count;
+        }
+    }
+    rc = sm_run_phase(ctx, st, 2, &kmul, in0, in1, outp, bs_mul, count);
+    if (rc != 0)
+        return rc;
+    if (direct_out) {
+        for (r = 0; r < blk; ++r)
+            if (allinf[r])
+                sm_fill_nan_row(dst + (size_t)r * 1024u, 1024);
+        return 0;
+    }
+    /* compact group-major output -> row-major dst; all -inf rows -> NaN */
+    for (r = 0; r < blk; ++r) {
+        float *d = dst + (size_t)r * (size_t)cols;
+        if (allinf[r]) {
+            sm_fill_nan_row(d, cols);
+        } else if (G == 1) {
+            memcpy(d, xb + (size_t)r * 1024u,
                    (size_t)cols * sizeof(float));
         } else {
-            memcpy(d, g_sm_l_out + (size_t)r * 1024u,
-                   1024u * sizeof(float));
-            memcpy(d + 1024, g_sm_l_out + (size_t)(16 + r) * 1024u,
-                   (size_t)(cols - 1024) * sizeof(float));
+            int gc1 = cols - 1024;
+            memcpy(d, xb + (size_t)r * 1024u, 1024u * sizeof(float));
+            memcpy(d + 1024,
+                   xb + group_elems + (size_t)r * 1024u,
+                   (size_t)gc1 * sizeof(float));
         }
+    }
+    return 0;
+}
+
+static int row_softmax_long_f32(s600_ctx *ctx, s600_stream *st, int rows,
+                                int cols, const float *x, float *y)
+{
+    int off = 0;
+    while (off < rows) {
+        int rem = rows - off;
+        int R = rem <= 16 ? 16 : (rem <= 128 ? 128 : 256);
+        int blk = rem > R ? R : rem;
+        const float *src = x + (size_t)off * (size_t)cols;
+        float *dst = y + (size_t)off * (size_t)cols;
+        int rc;
+        /* For R=16 the 128-col chunks are only 2048 elements, where the
+         * per-task overhead dominates; the 1024-col tile (padded) is faster
+         * for cols > 128 even below 512. */
+        if (cols <= 512 && !(R == 16 && cols > 128))
+            rc = sm_long_128(ctx, st, blk, R, cols, src, dst);
+        else
+            rc = sm_long_1024(ctx, st, blk, R, cols, src, dst);
+        if (rc != 0)
+            return rc;
+        off += blk;
     }
     return 0;
 }
@@ -643,20 +1003,11 @@ int s600_vpu_row_softmax_f32(s600_ctx *ctx, int rows, int cols,
         return -1;
 
     if (cols > 64) {
-        for (off = 0; off < rows; off += 16) {
-            int blk = rows - off > 16 ? 16 : rows - off;
-            size_t blk_bytes = (size_t)blk * (size_t)cols * sizeof(float);
-            int rc;
-            if (grow_buf(&g_sm_x, &g_sm_x_cap, blk_bytes) != 0 ||
-                grow_buf(&g_sm_y, &g_sm_y_cap, blk_bytes) != 0)
-                return -2;
-            memcpy(g_sm_x, x + (size_t)off * (size_t)cols, blk_bytes);
-            rc = row_softmax_long_f32(ctx, blk, cols, g_sm_x, g_sm_y);
-            if (rc != 0)
-                return rc;
-            memcpy(y + (size_t)off * (size_t)cols, g_sm_y, blk_bytes);
-        }
-        return 0;
+        s600_stream *st = s600_stream_create(ctx);
+        int rc = row_softmax_long_f32(ctx, st, rows, cols, x, y);
+        if (st && s600_stream_destroy(st) != 0 && rc == 0)
+            rc = -2;
+        return rc;
     }
 
     for (off = 0; off < rows; off += 256) {
@@ -846,7 +1197,21 @@ typedef struct {
 } red_devbuf;
 static red_devbuf g_bmm_dev[4];
 
-static int dev_grow(red_devbuf *d, size_t bytes)
+/* Retired device blocks: never freed while the process lives.  g_bmm_dev is
+ * process-global, so an EXT binding cached in this ctx (or another ctx on a
+ * multi-core open) may still reference an old allocation.  Keeping retired
+ * blocks mapped means their CPU VA and BPU IOVA stay valid even if an old
+ * binding is used again, which rules out stale-binding corruption without
+ * depending on any runtime IOVA revalidation fallback.  Growth happens only
+ * when a larger bmm shape is seen, so the retained total is bounded by the
+ * number of distinct growth steps (typically 0-2 per buffer, a few MB). */
+typedef struct red_retired {
+    void *ptr;
+    struct red_retired *next;
+} red_retired;
+static red_retired *g_bmm_retired;
+
+static int dev_grow(s600_ctx *ctx, red_devbuf *d, size_t bytes)
 {
     size_t cap;
     bpu_addr_t a;
@@ -855,13 +1220,29 @@ static int dev_grow(red_devbuf *d, size_t bytes)
     cap = (bytes + 4095u) & ~(size_t)4095u;
     if (cap < 65536u)
         cap = 65536u;
-    if (d->ptr)
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)d->ptr);
-    d->ptr = NULL;
-    d->cap = 0;
     a = hb_bpu_mem_alloc((uint64_t)cap, BPU_CACHEABLE);
     if (!a)
         return -1;
+    if (d->ptr) {
+        red_retired *r;
+        /* Complete in-flight work and drop this ctx's EXT sessions before
+         * switching to the new allocation (no task may still reference the
+         * old block; a failed drain aborts before anything changes).  Then
+         * retire the old block instead of freeing it so EXT bindings cached
+         * in any ctx cannot become stale. */
+        if (s600_purge_bindings(ctx) != 0) {
+            hb_bpu_mem_free(a);
+            return -1;
+        }
+        r = (red_retired *)malloc(sizeof(*r));
+        if (!r) {
+            hb_bpu_mem_free(a);
+            return -1;
+        }
+        r->ptr = d->ptr;
+        r->next = g_bmm_retired;
+        g_bmm_retired = r;
+    }
     d->ptr = (void *)(uintptr_t)a;
     d->cap = cap;
     return 0;
@@ -912,10 +1293,10 @@ static int bmm_merged_ext(s600_ctx *ctx, int B, int M, int K, int N,
     if ((size_t)R * (size_t)Kp * sizeof(float) > prod_bytes)
         prod_bytes = (size_t)R * (size_t)Kp * sizeof(float);
 
-    if (dev_grow(&g_bmm_dev[0], used_bytes) != 0 ||
-        dev_grow(&g_bmm_dev[1], used_bytes) != 0 ||
-        dev_grow(&g_bmm_dev[2], prod_bytes) != 0 ||
-        dev_grow(&g_bmm_dev[3], out_bytes) != 0)
+    if (dev_grow(ctx, &g_bmm_dev[0], used_bytes) != 0 ||
+        dev_grow(ctx, &g_bmm_dev[1], used_bytes) != 0 ||
+        dev_grow(ctx, &g_bmm_dev[2], prod_bytes) != 0 ||
+        dev_grow(ctx, &g_bmm_dev[3], out_bytes) != 0)
         return -1;
     a_dev = g_bmm_dev[0].ptr;
     b_dev = g_bmm_dev[1].ptr;

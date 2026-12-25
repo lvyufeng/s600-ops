@@ -235,13 +235,20 @@ task。生成器为每个 family 生成了独立的 patches 表，因此切换 f
 打包的 `red.{sum,mean,max}.<rows>x<cols>` VPU 程序；softmax 对
 `cols<=64` 优先用单个融合程序 `sm.<R>x64`（无融合程序时回退到行
 max/sum 归约 + 现有 f32 sub/exp/div 的 5-dispatch 链），对
-`65<=cols<=2048` 则用现有 `red.{max,sum}.16x{128,1024}` 与
-`binary.sub/mul`、`unary560.exp` 大桶组合（65..1024 为 5 dispatch，
-1025..2048 拆两个 1024 半行为 7 dispatch，按 16 行分块）；bmm 用展开后的 f32 `mul`（大桶
-65536/131072）+ 行 sum 归约；浮点计算全部在 VPU 上完成，host 只做输入/
-中间缓冲的搬运、padding、行广播和转置。host 缓冲按需增长并复用；x/y 先用
-整块 `memcpy` 拷入/拷出 host 暂存，因此输入/输出放在 flag-0 设备内存时
-耗时基本不变（避免逐元素标量访问非 cacheable 内存）。
+`65<=cols<=2048` **只使用现有 443 个静态程序/桶、不新增 kernel**：按大
+tile 组合 `red.{max,sum}` 与 `binary.sub/mul`、`unary560.exp` 大桶，并把
+同一 kernel 的多个 tile 用 `s600_run_async` 批量排队（同一 image 连续在飞，
+摊薄单次 dispatch 开销）；bmm 用展开后的 f32 `mul`（大桶 65536/131072）+
+行 sum 归约；浮点计算全部在 VPU 上完成，host 只做输入/中间缓冲的搬运、
+padding、行广播和转置。host 缓冲按需增长并复用；长列 x/y 用 bulk `memcpy`
+配合 NEON `-inf` 扫描/替换，因此输入/输出放在 flag-0 设备内存时语义一致
+（设备内存因额外拷贝比 host 指针慢，见 §3.4.1）。bmm 的零拷贝 device
+staging 缓冲（`g_bmm_dev[4]`）按需增长：扩容时 `dev_grow()` 先调用
+`s600_purge_bindings(ctx)`（排空 in-flight 任务并清掉本 ctx 的 EXT
+binding；失败则不改状态）再切换到新分配；**旧块不 `hb_bpu_mem_free()`，
+而是 retire 保留映射**，使可能被本/其他 ctx 缓存引用的 CPU VA/IOVA 保持
+有效，从源头消除 stale binding（不依赖 runtime 的 IOVA 校验兜底）。扩容
+只在遇到更大 bmm 形状时发生，保留量有界。
 
 ```c
 /* kind: "sum" | "mean" | "max"；x (rows,cols) row-major，y 接收 rows 个 f32 */
@@ -250,9 +257,9 @@ int s600_vpu_reduce_f32(s600_ctx *ctx, const char *kind, int rows, int cols,
 
 /* 行 softmax：1 <= cols <= 2048，rows 任意；x/y (rows,cols) row-major。
  * cols<=64：sm.<R>x64 融合 1 dispatch（按最多 256 行分块）；
- * 65..2048：按 16 行分块，red/binary/unary560 组合（65..1024 5 dispatch，
- * 1025..2048 7 dispatch）。整行 -inf 在 safe=0/1 下都得到 NaN（与
- * torch.softmax 一致）。 */
+ * 65..2048：只用现有静态桶，按 128/1024 列大块 + 行容量 16/128/256
+ * 组合（同 kernel 多 tile 走 async 批量），详见 §2.4 与 §3.4.1。
+ * 整行 -inf 在 safe=0/1 下都得到 NaN（与 torch.softmax 一致）。 */
 int s600_vpu_row_softmax_f32(s600_ctx *ctx, int rows, int cols,
                              const float *x, float *y, int safe);
 
@@ -289,21 +296,37 @@ int s600_vpu_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
     `reduce_max → sub → exp → reduce_sum → div`，单 VPU 程序），因此
     典型路径是 **1 dispatch/块**；若某 R 的融合程序缺失则自动回退到
     5-dispatch 链（red.max → sub → exp → red.sum → 736 div）。
-  - **长列 softmax（cols 65..2048，全部复用现有桶、无新 kernel）**：
-    按 16 行分块，host 只做 pad/搬运/行标量广播/Half max/sum 合并，
-    所有算术在 VPU 上：
-    - 65..128：`red.max.16x128` → `binary.sub`(n=2048) →
-      `unary560.exp`(n=2048) → `red.sum.16x128` → `binary.mul`(n=2048)，
-      **5 dispatch/块**；
-    - 129..1024：同上换成 `red.{max,sum}.16x1024` 与 n=16384，
-      **5 dispatch/块**；
-    - 1025..2048：两个 16×1024 半行，`red.max.16x1024`×2 → host 取最大 →
-      `binary.sub`(n=32768) → `unary560.exp`(n=32768) →
-      `red.sum.16x1024`×2 → host 求和 → `binary.mul`(n=32768)，
-      **7 dispatch/块**。
-    - 内部 host scratch（`g_sm_l_*`）为进程级按需增长并复用，无逐调用
-      malloc/泄漏（与 `g_red_in`/`g_sm_in` 同一约定）；`-inf→-1e30f`、
-      padding `-1e30f`，整行 -inf 输出 NaN（safe=0/1 均如此）。
+  - **长列 softmax（cols 65..2048，只用现有静态桶、无新 kernel、无 hbdk）**：
+    row tile `R` 按剩余行取 `{16,128,256}`（>256 循环；不能放下时 pad），
+    host 只做 pad/搬运/行标量广播/合并，所有算术在 VPU 上：
+    - **cols 65..512**（且非 `R=16 && cols>128`）：列切成
+      `K=ceil(cols/128)` 个 128 列块（K=1..4），每块 `R×128`：
+      `red.max.<R>x128` → `binary.sub`(n=R*128) → `unary560.exp`(n=R*128)
+      → `red.sum.<R>x128` → `binary.mul`(n=R*128)。5 个 phase，每个 phase
+      的 K 个块是同一 kernel image，用 `s600_run_async` 批量提交后
+      `s600_stream_sync`（K=1 时同步单次）。K 块 max/sum 在 host 合并并
+      广播；`R*128` 取 2048/16384/32768 桶。`R=16 && cols>128` 时改走下面
+      的 1024 列路径（2048 元素的 tile 太小，async 固定开销反而更大）。
+    - **cols 513..2048**（以及 `R=16, cols>128`）：取 `G=1`（≤1024 列）或
+      `G=2`（1025..2048 列）个 1024 列组；每组 `R×1024`：
+      `red.max.<R>x1024`（n=16384/131072/262144）→
+      `binary.sub` / `unary560.exp` 按行块拆分（R=256 时 6 块 ×48 行 =
+      n=49152 最大 f32 桶；R=128 时 3 块，rows padded 到 144；R=16 时
+      1 块 n=16384）→ `red.sum.<R>x1024` → `binary.mul`（R≥128 时
+      n=131072=128 行，R=16 时 n=16384）。G=2 时两组 max/sum 由 host 合并；
+      各 phase 内所有块同一 kernel image，async 批量提交。
+    - **实现细节**：`C==cols` 且无 padding 的精确 tile（如 256×128、
+      256×1024）直接把 kernel 输出写入调用方 `y`；`-inf`/padding 映射为
+      `-1e30f`（exp→0），整行 -inf 行在 host 标记后结果行写 NaN
+      （safe=0/1 均如此）；host scratch `g_sm_l_*` 进程级按需增长复用，
+      无逐调用 malloc/泄漏；device（flag-0）指针通过 bulk memcpy staging
+      与输出，语义与 host 完全一致（结果 max_abs=0，但耗时比 host 高，
+      见 §3.4.1）。
+    - **为什么不用 online 64 列分块**：现有 `sm.<R>x64` 只输出归一化概率、
+      不暴露块 max/sum；若用 `red.{max,sum}.<R>x64` 逐 64 列块 online 化，
+      2048 列需 32 块、每块至少 2 个 reduce dispatch，仅调度就 ≥15ms，
+      远慢于本实现 ~7.4ms。当前实现把长列做成大 tile + async 批量，已把
+      原 16 行小块 80/112 次 dispatch 降到 5–32 个异步任务。
 - `s600_vpu_bmm_f32`：**优先走跨 batch 合并路径**——把所有 batch 的
   `B*M*N` 行展开成 `(rows, Kp)`（`Kp` 为归约程序的物理列宽），用分块 f32
   `mul`（每块最大 131072 元素，对应新增的 `binary.mul` 65536/131072 桶）
@@ -448,17 +471,27 @@ f16 binary、f32 binary max/min、f32 neg 逐位精确；f32 add/sub/mul 在
 
 ### 3.4 reduce / softmax / bmm 板上实测（`tests/test_vpu_reduce.c`）
 
-最终表（**443 程序 / 110 op 名**：375 个旧程序 + 61 个 `red.*` + 5 个
-`sm.<R>x64` + `binary.mul` 65536/131072 两桶）在板上编译，旧 434 个程序
-数据逐字节不变，新 9 个程序同样经 hbdk VPU 编译 + capture + oracle 校验。
-测试在锁窗口内一次运行，**73 cases 全部 PASS**：
+最终表仍为 **443 程序 / 110 op 名**（375 个旧程序 + 61 个 `red.*` + 5 个
+`sm.<R>x64` + `binary.mul` 65536/131072 两桶）；本轮**未新增/未重生成任何
+程序、未调用 hbdk**（`vpu_progs.py`/`vpu_data.c` 与 HEAD 完全一致，长列
+softmax 只使用上述静态桶）。测试在锁窗口内一次运行，**100 cases 全部
+PASS**：
 
 | 测试 | 结果 |
 |---|---|
 | reduce | **PASS，55 形状**：sum/mean/max 网格 45 + sum 额外（含新增 272x128、512x128）+ 不支持形状检查；`max_abs=3.25e-5`、`max_rel=4.39e-4` |
-| softmax | **PASS，7 cases**（16×17 / 256×16 / 1×64 / 8×33 / 128×64 / 300×17 + safe 全 -inf 行）+ 2 个 flag-0 设备内存 case；`max_abs=5.58e-8`（设备内存结果与 host 路径**逐位相同**） |
+| softmax 短列 | **PASS**（16×17 / 256×16 / 1×64 / 8×33 / 128×64 / 300×17 + safe 全 -inf 行，累计打印 62 cases）；`max_abs=5.58e-8` |
+| softmax long（16 行） | **PASS**（16 行 × cols 64/65/128/129/256/1024/1025/2048 + 17×65 + 全 -inf safe=0/1，共 11 个 case；累计打印 73 cases）；`max relL2=1.93e-7`（阈值 1e-5）、`max_abs=1.41e-8` |
+| softmax long rows=256 | **PASS，13 cases**（256 行 × cols 64/65/128/129/256/257/512/513/1024/1025/2048 + 300×129 + 17×129，覆盖 K=1..4 128 列分块、G=1/2 1024 列分组、R=16/128/256、padding、行/列非 2 次幂）；`max relL2=1.74e-7`、`max_abs=2.59e-8` |
+| softmax devmem | **PASS，5 cases**：256×16、16×17、**256×128、256×129、256×256**（flag-0 x/y，结果与 host 路径 `max_abs=0`）；另用板端探针验证了 256×1024/2048 devmem 结果同样 `max_abs=0`（耗时见 §3.4.1） |
 | bmm | Qwen3 四形状 host 指针 4/4 + flag-0 设备内存 a/b/c 4/4 + 通用形状 `(2,3,5)x(2,5,7)` 1/1 全部 PASS；relL2 2.0e-7 / 8.1e-8 / 1.9e-7 / 8.3e-8（阈值 1e-4，设备内存 2.1e-7 / 8.1e-8 / 1.9e-7 / 8.1e-8） |
 | 旧回归 | `test_vpu_large` 217/217、`test_vpu_ops`、`test_vpu_shapes`、`test_vpu_f32`、`test_vpu_f16` 全部 PASS |
+
+**测试/数据安全**：`dev_grow()` 在切换 `g_bmm_dev[4]` 前先调用
+`s600_purge_bindings(ctx)` 并检查返回值（排空 in-flight 任务、清掉 EXT
+sessions），失败则保留旧缓冲并返回错误；旧设备块改为 retire 保留映射、
+不释放，避免任何 ctx 已缓存的 EXT binding 变 stale；不依赖 runtime 的
+IOVA 自动校验兜底。
 
 新旧耗时对比（20 次均值；bmm 同时给 host 指针与 flag-0 设备内存 a/b/c）：
 
@@ -489,6 +522,48 @@ f16 binary、f32 binary max/min、f32 neg 逐位精确；f32 add/sub/mul 在
 - softmax 采用 `-1e30f` padding、host 标记整行 -inf 写 NaN；safe=0 行为与
   torch/numpy 普通 softmax 对整行 -inf 的结果一致（NaN）。
 
+### 3.4.1 长列 softmax 性能（只用现有静态桶，rows=256，Qwen3 prefill）
+
+测试条件：板端 `tests/test_vpu_reduce.c` 10 次均值（host 指针 x/y）；
+“旧路径”为 16 行分块 × 5/7 dispatch 的组合实现。目标列按 lead 最新要求：
+128 ≤1.5ms、256 ≤2.5ms、1024 ≤4ms（2048 目标 ≤6ms，**未达**，见下）。
+
+| 形状 rows×cols | 旧路径（16 行块 × 5/7 dispatch） | 本轮（现有桶 + async 批量） | 加速 | 目标 |
+|---|---:|---:|---:|---:|
+| 256×64 | 0.260 ms（`sm.256x64`） | **0.253 ms** | 1.0× | – |
+| 256×128 | 13.38 ms（80 dispatch） | **1.13–1.17 ms** | **~11.7×** | ≤1.5 ms ✅ |
+| 256×256 | 16.10 ms（80 dispatch） | **1.75–1.79 ms** | **~9.1×** | ≤2.5 ms ✅ |
+| 256×512 | ~15.9 ms（旧 129..1024 同路径推算） | **3.03 ms** | **~5.3×** | – |
+| 256×1024 | 16.36 ms（80 dispatch） | **3.90–3.99 ms** | **~4.2×** | ≤4.0 ms ✅（余量小） |
+| 256×2048 | 24.41 ms（112 dispatch） | **7.29–7.40 ms** | **~3.3×** | ≤6.0 ms ❌ |
+
+devmem（flag-0 x/y，结果 `max_abs=0`）：256×128=1.22ms、256×129=1.91ms、
+256×256=2.00ms、256×1024=4.52ms、256×2048=8.56ms（host 指针路径的额外
+拷贝来自 flag0 内存的 bulk staging/copyout，语义不变）。
+
+其他行数（现有桶 + async，host 指针）：rows=16：16×128≈0.82ms、
+16×256≈0.98ms、16×1024≈0.98ms、16×2048≈1.56ms（相对旧 0.84/1.00/1.02/
+1.53ms 基本持平或略优；`R=16 && cols>128` 走 1024 列单组路径）。
+
+**为何 2048 未达 6ms（瓶颈明确）**：现有捕获表中 f32 逐元素
+`binary.sub`/`unary560.exp` 最大桶只有 **49152**（48 行×1024），
+`binary.mul` 最大桶 131072（本实现已用于归一化）。rows=256×cols=2048
+共 524288 元素：sub 和 exp 各至少需要 12 个 49152 桶任务（2 组 ×6 块），
+归一化 4 个 131072 桶任务，再加 2 个 red.max.256x1024 + 2 个
+red.sum.256x1024。async 批量下这些任务实测约 185µs/个（sub/exp）/
+436µs/个（mul 131072）/170µs/个（red），纯 VPU 任务约 6.6ms，加上
+staging/广播/拷贝后为 ~7.4ms，已接近现有桶的任务数下界；如需 ≤6ms，
+需要新的更大逐元素 sub/exp 桶（本轮禁止 hbdk，且不引入自研发射器，故
+按约定如实记录并接受 ~7.4ms；rows=256×2048 仅长上下文尾部偶发使用）。
+1024 档 3.9–4.0ms 也接近该下界（6 个 49152 sub + 6 个 exp + 2 个 mul
+131072 + 2 个 red + staging）。
+
+**async 批量收益（实测同 kernel 任务）**：`binary.sub` n=49152 同步
+~320µs/任务、6 块 async ~191µs/任务；`unary560.exp` n=49152 同步
+~306µs、6 块 async ~184µs；`red.max.256x128` 2 块同步 327µs、async
+271µs；`binary.mul` n=131072 2 块同步 1201µs、async 969µs。这是把
+80/112 次同步 16 行小块 dispatch 压到 5–32 个异步大块任务的关键。
+
 ## 4. 测试与 oracle
 
 ```sh
@@ -500,7 +575,7 @@ make bin/tests/test_vpu_f32 bin/tests/test_vpu_f16 bin/tests/test_vpu_shapes \
 ./bin/tests/test_vpu_shapes
 ./bin/tests/test_vpu_ops        # 21 op x 8 小桶 = 168, PASS
 ./bin/tests/test_vpu_large      # 大桶/f16 silu = 217 cases, PASS
-./bin/tests/test_vpu_reduce     # 73 cases (reduce 55 / softmax 7+2 / bmm 9), PASS
+./bin/tests/test_vpu_reduce     # 100 cases (reduce 55 / softmax 7+11+13 / devmem 5 / bmm 9), PASS
 
 # 本地（可选）：与 research capture 逐字节比对
 python3 kernels/vpu/oracle_check.py --extra-shapes <board shapes JSON 目录>
@@ -598,15 +673,19 @@ python3 kernels/vpu/build_progs.py --caps <capture dir>
      - reduce 只覆盖已捕获的 (kind,rows,cols) 网格（见 §2.4），
        其余返回 -1；`min` 未收录进最终表（当前构建只有 sum/mean/max）；
      - softmax 仅 f32、cols≤2048：cols≤64 用融合 `sm.<R>x64`
-       （R∈{1,8,16,128,256}，缺失时回退 5-dispatch 链）；65..2048 用现有
-       `red`/`binary`/`unary560` 大桶组合（5/7 dispatch/16 行块）；
-       cols>2048 返回 -1；
+       （R∈{1,8,16,128,256}，缺失时回退 5-dispatch 链）；65..2048 **只用
+       现有 443 静态桶**，按 128 列分块（65..512）或 1024 列分组
+       （>512）组合 `red`/`binary`/`unary560`，同 kernel 多块走 async
+       批量；无新 kernel/无 hbdk；cols>2048 返回 -1；2048 档受现有
+       f32 sub/exp 49152 桶限制约 7.4ms（见 §3.4.1）；
      - bmm 覆盖 Qwen3 四个形状和 `M*N` 可放进已捕获行桶的形状。Qwen3：
        prefill 5 dispatch、decode QKᵀ 2、decode PV 3；只有
        `R == B*M*N` 且运行时提供 `hb_bpu_mem.h` 时走零拷贝 ext 路径，
        其余走 host-staged 合并路径或 per-batch (`2*B`) 回退；非连续/
-       带 stride 输入由调用方先连续化；devices 静态 staging 缓冲按进程
-       常驻（4 块，仅增长），不释放；
+       带 stride 输入由调用方先连续化；device staging 缓冲按进程常驻
+       （4 块，按需增长；扩容时 `dev_grow()` 先 `s600_purge_bindings(ctx)`
+       排空 in-flight 并清本 ctx EXT binding，旧块 retire 不释放，避免
+       stale binding）；
      - 组合使用静态 image/kernel 缓存（每个程序一块，进程内只增不减）；
        在新 runtime 的共享 image 机制下，**不要复用同一 image 指针写不同
        kernel 的 image**（否则共享 image 会因指针/长度相同而跳过拷贝）；

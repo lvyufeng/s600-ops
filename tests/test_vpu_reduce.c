@@ -260,6 +260,78 @@ static void test_softmax(s600_ctx *ctx)
     }
 }
 
+/* Check one arbitrary (rows, cols) softmax case against a CPU double
+ * reference; includes partial -inf and one all -inf row when rows > 3. */
+static void softmax_long_check_case(s600_ctx *ctx, int rows, int cols,
+                                    unsigned seed, const char *tag)
+{
+    size_t n = (size_t)rows * (size_t)cols;
+    float *x = malloc(n * sizeof(float));
+    float *y = malloc(n * sizeof(float));
+    double *e = malloc((size_t)cols * sizeof(double));
+    double err2 = 0.0, ref2 = 0.0, maxabs = 0.0;
+    int r, c, rc, bad = 0;
+    if (!x || !y || !e) { printf("FAIL alloc softmax long %s\n", tag); ++g_fail; free(x); free(y); free(e); return; }
+    fill_mat(x, n, seed);
+    x[0] = -INFINITY;
+    x[cols - 1] = -INFINITY;
+    if (rows > 3)
+        for (c = 0; c < cols; ++c)
+            x[(size_t)3 * (size_t)cols + (size_t)c] = -INFINITY;
+    rc = s600_vpu_row_softmax_f32(ctx, rows, cols, x, y, 1);
+    ++g_cases;
+    if (rc != 0) {
+        printf("FAIL softmax long %s rc=%d\n", tag, rc);
+        ++g_fail; free(x); free(y); free(e); return;
+    }
+    for (r = 0; r < rows && !bad; ++r) {
+        double mx = -INFINITY, sum = 0.0;
+        int all = 1;
+        for (c = 0; c < cols; ++c) {
+            double v = x[(size_t)r * (size_t)cols + (size_t)c];
+            if (v != -INFINITY) all = 0;
+            if (v > mx) mx = v;
+        }
+        if (all) {
+            for (c = 0; c < cols; ++c)
+                if (!isnan(y[(size_t)r * (size_t)cols + (size_t)c])) {
+                    printf("FAIL softmax long %s NaN row %d col %d got=%g\n",
+                           tag, r, c, (double)y[(size_t)r * (size_t)cols + (size_t)c]);
+                    ++g_fail; bad = 1; break;
+                }
+            continue;
+        }
+        for (c = 0; c < cols; ++c) {
+            double v = x[(size_t)r * (size_t)cols + (size_t)c];
+            e[c] = (v == -INFINITY) ? 0.0 : exp(v - mx);
+            sum += e[c];
+        }
+        for (c = 0; c < cols; ++c) {
+            double ref = e[c] / sum;
+            double got = y[(size_t)r * (size_t)cols + (size_t)c];
+            double d = got - ref, ad = fabs(d);
+            err2 += d * d; ref2 += ref * ref;
+            if (ad > maxabs) maxabs = ad;
+            if (ad > 2e-5) {
+                if (g_fail < 5)
+                    printf("FAIL softmax long %s r=%d c=%d got=%.9g ref=%.9g\n",
+                           tag, r, c, got, ref);
+                ++g_fail; bad = 1; break;
+            }
+        }
+    }
+    if (!bad) {
+        double rel = sqrt(err2 / (ref2 + 1e-300));
+        if (rel >= 1e-5) {
+            printf("FAIL softmax long %s relL2=%.3e\n", tag, rel);
+            ++g_fail;
+        } else {
+            printf("OK   softmax long %-10s relL2=%.3e max_abs=%.3e\n", tag, rel, maxabs);
+        }
+    }
+    free(x); free(y); free(e);
+}
+
 /* Long-column row softmax (cols 65..2048) via the existing VPU bucket
  * composition; compared with a CPU double reference. */
 static void test_softmax_long(s600_ctx *ctx)
@@ -427,11 +499,43 @@ static void test_softmax_long(s600_ctx *ctx)
             for (it = 0; it < 10; ++it)
                 (void)s600_vpu_row_softmax_f32(ctx, 16, cols, x, y, 1);
             t1 = now_us();
-            printf("TIME softmax 16x%d : %.1f us/call (dispatches=%d)\n",
-                   cols, (t1 - t0) / 10.0,
-                   cols <= 64 ? 1 : (cols <= 1024 ? 5 : 7));
+            printf("TIME softmax 16x%d : %.1f us/call (async-batched existing buckets)\n",
+                   cols, (t1 - t0) / 10.0);
             free(x); free(y);
         }
+    }
+    /* Timing for Qwen3 prefill rows=256 x kv_len. */
+    {
+        const int tl[] = { 64, 128, 256, 512, 1024, 2048 };
+        int ti, it;
+        for (ti = 0; ti < 6; ++ti) {
+            int cols = tl[ti];
+            size_t n = 256u * (size_t)cols;
+            float *x = malloc(n * sizeof(float));
+            float *y = malloc(n * sizeof(float));
+            double t0, t1;
+            fill_mat(x, n, 0x5500u + (unsigned)ti);
+            (void)s600_vpu_row_softmax_f32(ctx, 256, cols, x, y, 1);
+            t0 = now_us();
+            for (it = 0; it < 10; ++it)
+                (void)s600_vpu_row_softmax_f32(ctx, 256, cols, x, y, 1);
+            t1 = now_us();
+            printf("TIME softmax 256x%d : %.1f us/call (existing buckets)\n",
+                   cols, (t1 - t0) / 10.0);
+            free(x); free(y);
+        }
+    }
+    /* Rows=256 / non-multiple-of-16 / rows>256 numerical cases. */
+    {
+        const int c256[] = { 64, 65, 128, 129, 256, 257, 512, 513, 1024, 1025, 2048 };
+        char tag[32];
+        int i;
+        for (i = 0; i < (int)(sizeof(c256) / sizeof(c256[0])); ++i) {
+            snprintf(tag, sizeof(tag), "256x%d", c256[i]);
+            softmax_long_check_case(ctx, 256, c256[i], 0x7000u + (unsigned)i, tag);
+        }
+        softmax_long_check_case(ctx, 300, 129, 0x7100u, "300x129");
+        softmax_long_check_case(ctx, 17, 129, 0x7101u, "17x129");
     }
 }
 
@@ -592,9 +696,11 @@ static void test_bmm(s600_ctx *ctx)
 #ifdef TEST_HAVE_BPU_MEM
 static void test_softmax_devmem(s600_ctx *ctx)
 {
-    struct { int rows, cols; } cases[] = { { 256, 16 }, { 16, 17 } };
+    struct { int rows, cols; } cases[] = {
+        { 256, 16 }, { 16, 17 }, { 256, 128 }, { 256, 129 }, { 256, 256 }
+    };
     int ci;
-    for (ci = 0; ci < 2; ++ci) {
+    for (ci = 0; ci < (int)(sizeof(cases) / sizeof(cases[0])); ++ci) {
         int rows = cases[ci].rows, cols = cases[ci].cols;
         size_t n = (size_t)rows * cols;
         float *x = malloc(n * sizeof(float)), *yref = malloc(n * sizeof(float));

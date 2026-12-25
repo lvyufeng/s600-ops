@@ -226,17 +226,24 @@ int s600_vpu_f16_silu_make(s600_kernel_t *out, uint8_t *img);
  *   to 256: for row capacities R in {1,8,16,128,256} the single fused VPU
  *   program `sm.<R>x64` is used (1 dispatch per block); otherwise the
  *   5-dispatch composition (red.max / sub / exp / red.sum / div) is used.
- *   For cols 65..2048, rows are processed in blocks of 16 and softmax is
- *   composed from existing VPU buckets:
- *     65..128    : red.{max,sum}.16x128  + binary.sub/mul n=2048  + unary560.exp  (5 dispatches)
- *     129..1024  : red.{max,sum}.16x1024 + binary.sub/mul n=16384 + unary560.exp  (5 dispatches)
- *     1025..2048 : two 16x1024 halves: red.max x2, binary.sub/exp n=32768,
- *                  red.sum x2, binary.mul n=32768 (7 dispatches)
+ *   For cols 65..2048, no new kernels are used; the existing captured
+ *   programs are composed in large tiles and same-kernel tiles are batched
+ *   with an async stream to amortise the per-dispatch overhead:
+ *     - cols 65..512: columns split into K=ceil(cols/128) chunks of 128;
+ *       row tile R in {16,128,256}; red.{max,sum}.<R>x128 and
+ *       binary.sub/unary560.exp/binary.mul at n=R*128 (2048/16384/32768).
+ *     - cols 513..2048: G=1 or 2 groups of 1024 columns; row tile R in
+ *       {16,128,256}; red.{max,sum}.<R>x1024; elementwise sub/exp use the
+ *       largest f32 bucket (49152 = 48 rows x 1024) in row chunks; normalize
+ *       uses binary.mul 131072 (128 rows) or 16384 (16 rows).  Group max/sum
+ *       are combined on the host.
+ *   row tiles 16, 128, 256 are chosen by remaining rows; rows > 256 loop.
  *   cols > 2048 returns -1.  Inputs -inf and padding are mapped to finite
  *   -1e30f; a row whose inputs are all -inf yields NaN in that row for both
  *   safe=0 and safe=1 (matching existing sm.* / torch.softmax behavior).
  *   Internal scratch buffers are process-global, grown on demand and reused;
- *   the host stages/pads data with bulk memcpy so flag-0 device pointers work.
+ *   the host uses bulk memcpy for staging and output so flag-0 device pointers
+ *   work (device-resident long softmax is slower than host buffers but exact).
  *
  * s600_vpu_bmm_f32():
  *   a is (B,M,K), b is (B,K,N), c is (B,M,N), all f32 row-major contiguous.
