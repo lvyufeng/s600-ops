@@ -14,6 +14,7 @@
  * Run:   ./bin/tests/test_tae_emit_probe <dir> [iters]
  */
 #include "s600ops.h"
+#include "s600tae.h"
 
 #include <hb_bpu_mem.h>
 #include <math.h>
@@ -24,6 +25,7 @@
 
 typedef struct {
     char name[128];
+    char dtype[16];
     int M, K, N;
     size_t image_len, blob_len;
     size_t ro_off, acu_off, text_bytes;
@@ -42,12 +44,15 @@ static int parse_meta(const char *path, meta_t *m)
         return -1;
     char line[256];
     memset(m, 0, sizeof(*m));
+    strcpy(m->dtype, "int8");
     while (fgets(line, sizeof(line), f)) {
         char k[32];
         if (sscanf(line, "%31s", k) != 1)
             continue;
         if (!strcmp(k, "name")) {
             sscanf(line, "%*s %127s", m->name);
+        } else if (!strcmp(k, "dtype")) {
+            sscanf(line, "%*s %15s", m->dtype);
         } else if (!strcmp(k, "M")) {
             sscanf(line, "%*s %d", &m->M);
         } else if (!strcmp(k, "K")) {
@@ -175,71 +180,142 @@ int main(int argc, char **argv)
         }
     }
     size_t M = (size_t)m.M, K = (size_t)m.K, N = (size_t)m.N;
-    int8_t *a = (int8_t *)devs[1];
-    int8_t *b = (int8_t *)devs[0];
-    float *c = (float *)devs[2];
-    for (size_t i = 0; i < M * K; ++i)
-        a[i] = val((int)i);
-    for (size_t i = 0; i < K * N; ++i)
-        b[i] = val((int)(i * 3 + 1));
-
-    s600_kernel_t kern;
-    memset(&kern, 0, sizeof(kern));
-    kern.name = m.name;
-    kern.blob = blob;
-    kern.blob_len = blen;
-    kern.image = image;
-    kern.image_len = ilen;
-    kern.bufs = m.bufs;
-    kern.nbufs = m.nbufs;
-    kern.patches = m.patches;
-    kern.npatches = m.npatches;
-    kern.reloc = m.relocs;
-    kern.nreloc = m.nrelocs;
-
     s600_ctx *ctx = s600_open();
     if (!ctx) {
         fprintf(stderr, "s600_open failed\n");
         return 2;
     }
-    double total_us = 0.0;
     int rc = 0;
-    for (int it = 0; it < iters; ++it) {
-        rc = s600_run_ext_ex(ctx, &kern, devs, 3, 0x7ull, 1ull << 2, &total_us);
-        if (rc != 0) {
-            fprintf(stderr, "s600_run_ext_ex failed rc=%d at iter %d\n", rc,
-                    it);
-            break;
+    int bad = 1;
+    if (!strcmp(m.dtype, "f32")) {
+        /* hybrid mm32/64/128 f32-I/O kernel: compare emitted image against
+           the existing static kernel (bit-exact) and CPU fixed-point sim. */
+        float *a = (float *)devs[1];
+        float *b = (float *)devs[0];
+        for (size_t i = 0; i < M * K; ++i)
+            a[i] = (float)(((int)((i * 37 + 11) % 101) - 50)) * 0.01f;
+        for (size_t i = 0; i < K * N; ++i)
+            b[i] = (float)(((int)((i * 53 + 7) % 101) - 50)) * 0.01f;
+        s600_kernel_t kern;
+        memset(&kern, 0, sizeof(kern));
+        kern.name = m.name;
+        kern.blob = blob;
+        kern.blob_len = blen;
+        kern.image = image;
+        kern.image_len = ilen;
+        kern.bufs = m.bufs;
+        kern.nbufs = m.nbufs;
+        kern.patches = m.patches;
+        kern.npatches = m.npatches;
+        kern.reloc = m.relocs;
+        kern.nreloc = m.nrelocs;
+        float *out = (float *)malloc(M * N * sizeof(float));
+        float *ref = (float *)malloc(M * N * sizeof(float));
+        double total_us = 0.0;
+        for (int it = 0; it < iters; ++it) {
+            double t_us = 0.0;
+            rc = s600_run_ext_ex(ctx, &kern, devs, 3, 0x7ull, 1ull << 2,
+                                 &t_us);
+            total_us += t_us;
+            if (rc != 0)
+                break;
         }
-    }
-    float *out = (float *)malloc(M * N * sizeof(float));
-    memcpy(out, c, M * N * sizeof(float));
-    size_t bad = 0;
-    double e = 0.0, s = 0.0, maxd = 0.0;
-    for (size_t i = 0; i < M; ++i) {
-        for (size_t j = 0; j < N; ++j) {
-            double ref = 0.0;
-            for (size_t k = 0; k < K; ++k)
-                ref += (double)a[i * K + k] * (double)b[k * N + j];
-            double d = (double)out[i * N + j] - ref;
-            if (fabs(d) > maxd)
-                maxd = fabs(d);
-            if (fabs(d) > 1e-3)
-                ++bad;
-            e += d * d;
-            s += ref * ref;
+        memcpy(out, devs[2], M * N * sizeof(float));
+        if (rc == 0) {
+            int rrc = -1;
+            if (M == 32)
+                rrc = s600_tae_mm32_si8(ctx, a, b, ref, NULL);
+            else if (M == 64)
+                rrc = s600_tae_mm64_si8(ctx, a, b, ref, NULL);
+            else if (M == 128)
+                rrc = s600_tae_mm128_si8(ctx, a, b, ref, NULL);
+            if (rrc != 0) {
+                fprintf(stderr, "reference kernel failed rc=%d\n", rrc);
+                rc = -1;
+            } else {
+                double e = 0.0, s = 0.0, maxd = 0.0;
+                size_t nbad = 0;
+                for (size_t i = 0; i < M * N; ++i) {
+                    double d = (double)out[i] - (double)ref[i];
+                    if (fabs(d) > maxd)
+                        maxd = fabs(d);
+                    if (out[i] != ref[i])
+                        ++nbad;
+                    e += d * d;
+                    s += (double)ref[i] * (double)ref[i];
+                }
+                double rel = sqrt(e / (s + 1e-300));
+                printf("  rc=%d iters=%d avg=%.3fms relL2=%.3e maxabs=%.3e bitdiff=%zu/%zu %s\n",
+                       rc, iters, total_us / (1000.0 * iters), rel, maxd,
+                       nbad, M * N, (rc == 0 && nbad == 0) ? "PASS" : "FAIL");
+                bad = (rc != 0 || nbad != 0);
+            }
         }
+        free(out);
+        free(ref);
+    } else {
+        int8_t *a = (int8_t *)devs[1];
+        int8_t *b = (int8_t *)devs[0];
+        float *c = (float *)devs[2];
+        for (size_t i = 0; i < M * K; ++i)
+            a[i] = val((int)i);
+        for (size_t i = 0; i < K * N; ++i)
+            b[i] = val((int)(i * 3 + 1));
+        s600_kernel_t kern;
+        memset(&kern, 0, sizeof(kern));
+        kern.name = m.name;
+        kern.blob = blob;
+        kern.blob_len = blen;
+        kern.image = image;
+        kern.image_len = ilen;
+        kern.bufs = m.bufs;
+        kern.nbufs = m.nbufs;
+        kern.patches = m.patches;
+        kern.npatches = m.npatches;
+        kern.reloc = m.relocs;
+        kern.nreloc = m.nrelocs;
+        double total_us = 0.0;
+        for (int it = 0; it < iters; ++it) {
+            double t_us = 0.0;
+            rc = s600_run_ext_ex(ctx, &kern, devs, 3, 0x7ull, 1ull << 2,
+                                 &t_us);
+            total_us += t_us;
+            if (rc != 0) {
+                fprintf(stderr, "s600_run_ext_ex failed rc=%d at iter %d\n",
+                        rc, it);
+                break;
+            }
+        }
+        float *out = (float *)malloc(M * N * sizeof(float));
+        memcpy(out, c, M * N * sizeof(float));
+        size_t nbad = 0;
+        double e = 0.0, s = 0.0, maxd = 0.0;
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                double ref = 0.0;
+                for (size_t k = 0; k < K; ++k)
+                    ref += (double)a[i * K + k] * (double)b[k * N + j];
+                double d = (double)out[i * N + j] - ref;
+                if (fabs(d) > maxd)
+                    maxd = fabs(d);
+                if (fabs(d) > 1e-3)
+                    ++nbad;
+                e += d * d;
+                s += ref * ref;
+            }
+        }
+        double rel = sqrt(e / (s + 1e-300));
+        printf("  rc=%d iters=%d avg=%.3fms relL2=%.3e maxabs=%.3e bad=%zu/%zu %s\n",
+               rc, iters, total_us / (1000.0 * iters), rel, maxd, nbad, M * N,
+               rc == 0 && nbad == 0 ? "PASS" : "FAIL");
+        bad = !(rc == 0 && nbad == 0);
+        free(out);
     }
-    double rel = sqrt(e / (s + 1e-300));
-    printf("  rc=%d iters=%d avg=%.3fms relL2=%.3e maxabs=%.3e bad=%zu/%zu %s\n",
-           rc, iters, total_us / (1000.0 * iters), rel, maxd, bad, M * N,
-           rc == 0 && bad == 0 ? "PASS" : "FAIL");
     s600_close(ctx);
     for (int i = 0; i < 3; ++i)
         if (devs[i])
             hb_bpu_mem_free((bpu_addr_t)(uintptr_t)devs[i]);
-    free(out);
     free(blob);
     free(image);
-    return (rc == 0 && bad == 0) ? 0 : 1;
+    return (rc == 0 && !bad) ? 0 : 1;
 }

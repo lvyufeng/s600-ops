@@ -53,7 +53,7 @@ def _round_div(num, den):
 
 class EmittedKernel:
     def __init__(self, name, M, K, N, image, blob, bufs, patches, relocs,
-                 layout, family):
+                 layout, family, dtype="int8"):
         self.name = name
         self.M, self.K, self.N = M, K, N
         self.image = bytes(image)
@@ -63,6 +63,7 @@ class EmittedKernel:
         self.relocs = [tuple(x) for x in relocs]
         self.layout = dict(layout)
         self.family = family
+        self.dtype = dtype
 
     def spec_text(self):
         lines = ["img_size %d" % len(self.image),
@@ -87,6 +88,7 @@ class EmittedKernel:
             "name %s" % self.name,
             "M %d" % self.M, "K %d" % self.K, "N %d" % self.N,
             "family %s" % self.family,
+            "dtype %s" % self.dtype,
             "image_len %d" % len(self.image),
             "blob_len %d" % len(self.blob),
             "ro_off %d" % self.layout["ro_off"],
@@ -117,6 +119,7 @@ class EmittedKernel:
         with open(os.path.join(out_dir, "kernel.json"), "w") as f:
             json.dump({"name": self.name, "M": self.M, "K": self.K,
                        "N": self.N, "family": self.family,
+                       "dtype": self.dtype,
                        "layout": self.layout,
                        "bufs": self.bufs, "patches": self.patches,
                        "relocs": self.relocs,
