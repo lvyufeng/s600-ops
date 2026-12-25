@@ -764,10 +764,13 @@ keys：
 - **PV**：把 key 轴按 64 分块，每 slot 计算 64 keys 的 partial O（128 维），
   host 跨块累加；同样 1 launch 64 keys。
 - **GQA 行打包**：Qwen3 的 16 个 Q head 由 8 个 KV head 经相邻重复展开
-  （head 2g 与 2g+1 的 K/V 逐位相同，HF repeat_kv 布局）。用一次 `memcmp`
-  确认后，把 g 组两个 Q head 放进同一 slot 的 row0/row1，共享同一份 K/V，
+  （head 2g 与 2g+1 的 K/V 逐位相同，HF repeat_kv 布局）。用 8 路并行的
+  `memcmp` 确认后，把 g 组两个 Q head 放进同一 slot 的 row0/row1，共享同一份 K/V，
   于是 48 slots 可放 **2 个 64-key 块 = 128 keys/launch**；不满足配对时自动
   走通用 16-head 打包（仍 64 keys/launch），保证任意 B=16 输入正确。
+  **仅当 kv_len>64 时启用 GQA 打包**（此时它把 launch 数减半）；kv_len≤64
+  时通用/GQA 都是 1 launch，直接走通用路径，避免在 flag-0 设备内存上做
+  全量配对扫描（见下文修正）。
 - 3-term hi/lo、per-row/per-column scale 与原生 bmm 相同；PV partial 按
   `65536*o1+256*(o2+o3)` 合并后再乘 `sa*sb` 并跨块累加，精度保持 ~2.7e-5。
 
@@ -787,12 +790,59 @@ keys：
 | 1024 | 8.441 / 8.332 | 4.343 / 4.339 | 通用 16，GQA 8 |
 | 2048 | — | 8.667 / 8.753 | GQA 16 |
 
+> 上表 GQA 列是 kv_len≤64 的历史 host 测值；当前 dispatch 在 kv_len≤64
+> 直接走通用路径（数值见下文 flag-0 修正），kv_len>64 仍走 GQA。
+
 所有 kv_len 的 relL2 2.0e-5–3.0e-5（与原生 4 shape 同级）。相对 VPU：
 kv_len=19 时 TAE 单层 0.76ms vs VPU 1.24ms（28 层 21.4 vs 34.7ms）；
 kv_len=64 时 1.09 vs 1.96ms（30.5 vs 55ms）；kv_len=128 时 GQA 1.27ms vs
 VPU 2.12ms（35.4 vs 59ms）；kv_len=256 时 2.27ms vs 18.8ms（63 vs 526ms）。
-`test_replay` 中 kv_len=19 的 56 次 bmm 从 VPU 回退 ~64ms 降到 TAE GQA
+`test_replay` 中 kv_len=19 的 56 次 bmm 从 VPU 回退 ~64ms 降到 TAE
 约 28 层×0.76ms≈21.4ms（按 56 次算约 22–25ms）。
+
+**GQA 配对路径在 flag-0 设备内存上的修正（torchfl 复现）**
+
+torchfl 的 `flagos` 张量位于 flag-0 非 cacheable 设备内存；其复现
+`torch.bmm`（B=16,M=1,K=128,N=19，20 warm+100 iter，非零随机数据）曾测得
+QK plain 0.46ms、QK GQA-paired 1.65ms、PV plain 0.45ms、PV GQA 0.58ms。
+定位到两个 flag-0 标量访问问题：
+1. `bmm_long_qk_gqa` 在调用线程量化 A 时对每个 Q head 反复标量读取 `a`
+   （幅度 1 遍 + ci×term 6 遍，共 7×2048 次 flag-0 scalar load，实测
+   8KB scalar read ≈0.168ms，合计 ~1.0ms）；`gqa_pv_task` 对 P 重复读
+   5 遍（~0.12ms）。host 内存上这些开销被掩盖，flag-0 上被放大 30× 以上。
+2. `bmm_pairs_equal` 在 flag-0 `b` 上对 8 对 head 做完整 `memcmp`
+   （~0.146ms），kv_len≤64 时它省下的 launch 数为 0。
+
+修正：
+- `long_qk_head` / `long_pv_head` / GQA A 量化 / `gqa_pv_task` 全部改为先
+  用整块 `memcpy` 把本 head 的 A/P 搬进局部数组，再量化一次并复用
+  qh/ql；不再重复读 flag-0。
+- `bmm_pairs_equal` 改为 8 路并行比较（复用 TAE 线程池）：flag-0 上
+  L=128 的完整配对扫描从 ~1.0ms 降到 ~0.35ms，L=2048 从 ~16ms 降到
+  ~2.3ms；不配对数据每个 memcmp 首字节即失败。
+- `s600_tae_bmm_f32` 与 plan API 仅在 `L>64` 时做配对检测并走 GQA 打包；
+  `L≤64` 直接走通用单 launch 路径（无配对扫描）。
+- plan API 新增通用单 launch 异步路径（`gen_qk/pv_prepare_one/finish_one`）：
+  L≤64 走通用 async，65..128 走 GQA async，更长的分段/多块 shape 仍在
+  submit 内同步计算、finish 拷贝。
+
+修正后实测（同 torchfl 脚本，非零随机数据）：
+
+| 测量 | 修正前 | 修正后 |
+|---|---|---|
+| torchfl `torch.bmm` QK L=19 plain / GQA | 0.46 / **1.65** ms | **0.439 / 0.437** ms |
+| torchfl `torch.bmm` PV L=19 plain / GQA | 0.45 / **0.58** ms | **0.448 / 0.448** ms |
+| C API flag-0 QK L=19（由 probe 直测） | 1.530 ms | **0.400 ms**（通用路径） |
+| C API flag-0 PV L=19（由 probe 直测） | 0.518 ms | **0.367 ms**（通用路径） |
+| plan submit+finish flag-0 L=19 QK / PV | — | **0.394 / 0.369 ms** |
+| `test_tae_bmm_long` flag-0 QK128 / PV128 | 1.595 / 1.558 ms（gqa 在 flag-0） | **0.795 / 0.796 ms** |
+| `test_replay.py` sync `ms_tae_bmm`（56 次） | **34.36 ms** | **18.53 ms**（约 0.331 ms/次） |
+| `test_replay.py` remap 1/5 `ms_tae_bmm` | 58.9 / 53.3 ms | 36.3 / 38.9 ms |
+
+说明：replay remap 的缓冲区是全零初始化的（`memset`），零值在前端
+量化/合并中略快；非零随机数据 C flag-0 直测 QK+PV≈0.767ms/layer
+（28 层≈21.5ms），与目标 ~22ms 一致。`test_tae_bmm_long` 新增 flag-0
+operand 回归（QK/PV 19、128 与 plan 输出 relL2 检查）。
 
 **长 kv_len softmax（复用现有 VPU 桶，已落到 `src/vpu/vpu_reduce.c`）**
 
@@ -864,9 +914,10 @@ int s600_tae_bmm_plan_exec(s600_tae_bmm_plan_t *p, s600_ctx *ctx,
 void s600_tae_bmm_plan_destroy(s600_tae_bmm_plan_t *p);
 ```
 - `submit` 做 host 量化/pack/上传，然后对单 launch 形状（4 个原生形状、
-  GQA kv_len≤128）直接 `s600_run_ext_async(stream,...)` 入队并立即返回，
-  不再在提交时等待设备；`finish` 才 `s600_stream_sync` + host combine。
-  多 launch 的长形状在 submit 内按块同步执行并缓存结果，finish 只拷贝。
+  通用 kv_len≤64、GQA 65..128）直接 `s600_run_ext_async(stream,...)`
+  入队并立即返回，不再在提交时等待设备；`finish` 才 `s600_stream_sync` +
+  host combine。多 launch 的长形状在 submit 内按块同步执行并缓存结果，
+  finish 只拷贝。
 - 所有 scratch 固定地址、零分配；适合 plan 回放时反复调用。配套
   `tests/test_tae_bmm_long.c` 验证了 plan 与普通 API 输出逐位/数值一致。
 - **host 优化**（原生 4 形状）：去掉了每次调用的 padding 清零写（每个
@@ -879,8 +930,9 @@ void s600_tae_bmm_plan_destroy(s600_tae_bmm_plan_t *p);
   prefill QK **0.484/0.500ms**、prefill PV **0.429/0.445ms**（优化前
   decode QK/PV 0.428/0.433ms）。plan API 实测（与普通 API 输出
   bit-identical，rel=0）：exact QK17 0.335ms、exact PV17 0.310ms、
-  GQA QK19 0.448ms、GQA PV19 0.356ms、GQA QK128 0.661ms、GQA PV128
-  0.661ms（由 `tests/test_tae_bmm_long.c` 覆盖）。
+  通用 QK19 0.372ms、通用 PV19 0.359ms、GQA QK128 0.639ms、GQA PV128
+  0.611ms（由 `tests/test_tae_bmm_long.c` 覆盖；L=19 现在走通用单 launch
+  异步路径）。
 
 
 ## 8. Image 重定位元数据（reloc 表）

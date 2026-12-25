@@ -11,6 +11,7 @@
 #include "s600ops.h"
 #include "s600tae.h"
 
+#include <hb_bpu_mem.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -138,6 +139,80 @@ static int test_pv(s600_ctx *ctx, int L, int gqa, float *out)
     return (rc == 0 && rel < 5e-4) ? 0 : 1;
 }
 
+/* Flag-0 (non-cacheable BPU device memory) operands, as used by torchfl:
+ * L=19 must take the generic single-launch path (pair scan on flag-0 memory
+ * costs more than GQA can save when both paths are 1 launch); L=128 keeps
+ * the GQA 128-key single-launch path.  Also checks plan submit/finish on the
+ * same flag-0 buffers. */
+static void *alloc_f0(size_t bytes)
+{
+    bpu_addr_t a = hb_bpu_mem_alloc((uint64_t)bytes, 0);
+    return (void *)(uintptr_t)a;
+}
+
+static int test_flag0_gqa(s600_ctx *ctx, s600_stream *stream)
+{
+    struct { int K, N; const char *name; } cases[] = {
+        { 128, 19, "qk19" }, { 19, 128, "pv19" },
+        { 128, 128, "qk128" }, { 128, 128, "pv128" },
+    };
+    int ci, rc = 0;
+    for (ci = 0; ci < 4; ++ci) {
+        int K = cases[ci].K, N = cases[ci].N, M = 1;
+        int qk = (K == 128);
+        size_t an = 16u * K, bn = 16u * (size_t)K * N, cn = 16u * N;
+        float *a = calloc(an, 4), *b = calloc(bn, 4);
+        float *ref = calloc(cn, 4), *got = calloc(cn, 4), *pl = calloc(cn, 4);
+        void *ad = alloc_f0(an * 4), *bd = alloc_f0(bn * 4), *cd = alloc_f0(cn * 4);
+        for (size_t i = 0; i < an; ++i)
+            a[i] = (float)((urand() * 2 - 1) * 0.5);
+        for (size_t i = 0; i < bn; ++i)
+            b[i] = (float)((urand() * 2 - 1) * 0.3);
+        size_t blk = (size_t)K * N;
+        for (int g = 0; g < 8; ++g)
+            memcpy(b + (size_t)(2 * g + 1) * blk, b + (size_t)(2 * g) * blk,
+                   blk * 4);
+        memcpy(ad, a, an * 4);
+        memcpy(bd, b, bn * 4);
+        rc |= s600_tae_bmm_f32(ctx, 16, M, K, N, a, b, ref);
+        int rc1 = s600_tae_bmm_f32(ctx, 16, M, K, N, ad, bd, cd);
+        memcpy(got, cd, cn * 4);
+        double r1 = rel_l2(got, ref, cn);
+        s600_tae_bmm_plan_t *p = NULL;
+        rc |= s600_tae_bmm_plan_create(16, M, K, N, &p);
+        if (p) {
+            for (int it = 0; it < 3; ++it) {
+                rc |= s600_tae_bmm_plan_submit(p, ctx, stream, ad, bd);
+                rc |= s600_tae_bmm_plan_finish(p, pl);
+            }
+            double r2 = rel_l2(pl, ref, cn);
+            int iters = (K == 128 && N == 19) || (K == 19 && N == 128) ? 100 : 20;
+            double t0 = now_ms();
+            for (int it = 0; it < iters; ++it)
+                rc |= s600_tae_bmm_f32(ctx, 16, M, K, N, ad, bd, cd);
+            double tdir = (now_ms() - t0) / iters;
+            t0 = now_ms();
+            for (int it = 0; it < iters; ++it) {
+                rc |= s600_tae_bmm_plan_submit(p, ctx, stream, ad, bd);
+                rc |= s600_tae_bmm_plan_finish(p, pl);
+            }
+            double tplan = (now_ms() - t0) / iters;
+            printf("  flag0 %-5s direct=%.3f ms plan=%.3f ms rel=%.3e/%.3e\n",
+                   cases[ci].name, tdir, tplan, r1, r2);
+            if (r1 > 1e-4 || r2 > 1e-4)
+                rc = 1;
+            s600_tae_bmm_plan_destroy(p);
+        }
+        if (rc1 != 0)
+            rc = 1;
+        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)ad);
+        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)bd);
+        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)cd);
+        free(a); free(b); free(ref); free(got); free(pl);
+    }
+    return rc;
+}
+
 int main(void)
 {
     s600_ctx *ctx = s600_open();
@@ -228,6 +303,8 @@ int main(void)
         s600_tae_bmm_plan_destroy(p);
         free(a); free(b); free(c1); free(c2);
     }
+    printf("== flag-0 (torchfl-style) operands ==\n");
+    rc |= test_flag0_gqa(ctx, stream);
     s600_stream_destroy(stream);
     s600_close(ctx);
     printf("%s\n", rc ? "FAIL" : "PASS");
