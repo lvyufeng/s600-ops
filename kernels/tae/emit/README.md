@@ -161,11 +161,22 @@ new image address and inserts a 4-insn VPU call after ACU instruction
 reloc entries.  New block addresses default past the VPU template area
 (`vpu_text_off+vpu_text_len`); pass an explicit `new_block_addr` only if it
 does not overlap.  `sync=True` on an insert appends S1
-{1,4,0x4000,0x10000} after the call (required if a following ACU/TAE phase
-depends on the VPU result).  The emitter now also pads ACU text to an even
-instruction count (16-byte multiple) with FLAG(0) before the trailing S4
-flags; odd text lengths take ~23.7ms and may corrupt results (llc-isa board
-probe).  `add_segments(base_name, inserts, new_name)` applies several
+{1,4,0x4000,0x10000} after the call; per llc-isa's final semantics
+(`docs/acu_isa.md §6.3/§6.6`):
+  - FLAG sets are blocking waits for an engine class: S1 waits TAE
+    (engines 0,1,7,8), S2 waits setup/CFG (4,0xc), S3 waits ptr (2,3,0xa),
+    S4 waits fin (5,0xd); sets are not interchangeable (single bit of S1
+    also works).
+  - A VPU call (4x `f8c1xxxx`) can be issued back-to-back, same or different
+    slot/block/channel, without any sync; commit itself is synchronous.  The
+    SYNC triple (`fc0000XX`+`f840001d`+`f8f00008`) is a VPU-slot wait and is
+    optional when the call is synchronous.
+  - Minimal hybrid super-task pattern:
+        ... [TAE batch] -> S1 -> [VPU call] -> S1 -> [TAE batch] ... -> S4
+    plus 16-byte text alignment (pad with FLAG(0) before S4).
+The emitter pads ACU text to an even instruction count (16-byte multiple)
+with FLAG(0) before the trailing S4 flags; odd text lengths take ~23.7ms and
+may corrupt results (llc-isa board probe).  `add_segments(base_name, inserts, new_name)` applies several
 inserts (positions refer to the original program) for a multi-phase
 ACU→VPU→ACU→VPU super-task.
 

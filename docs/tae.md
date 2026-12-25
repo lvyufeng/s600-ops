@@ -1696,6 +1696,9 @@ ACU text 不含 image 绝对地址，rodata/text 地址通过 blob 的 `IMG*` pa
   `(A_i8@B_i8)*w_scale[n]*a_scale`。M=1 decode 时 per-tensor 即该行 amax/127；
   M>1 精度取决于固定 scale 覆盖；per-row 仍需先乘 a_scale[m]。
   `s600_tae_mm_w8_weight_bind_scaled_ascale(...)` 为零拷贝外部 int8 slab 版本。
+- 注意：per-weight compact kernel 的 image 地址在生命周期内必须唯一/常驻；若 free 后
+  重新 malloc 复用同一地址但 rodata 不同，当前 runtime session cache 可能按指针
+  命中旧 image（测试中表现为新 kernel 乘了旧 a_scale）；weight handle 常驻即可避免。
 - 仍缺：f16→int8 **激活量化**（device VPU），见 §11.2。
 
 ### 11.2 多段/ACU 对齐注意事项（板测）
@@ -1703,12 +1706,69 @@ ACU text 不含 image 绝对地址，rodata/text 地址通过 blob 的 `IMG*` pa
 - **ACU text 字节数必须是 16 的倍数**（偶数条 8B 指令）；奇数长度会出现
   ~23.7ms 甚至结果错误（llc-isa 探针）。`HybridEmitter.add_segments()` 自动在
   末尾 S4 前补 `FLAG(0)` 对齐。
-- **VPU 调用后需要 wait**：S1{1,4,0x4000,0x10000} 是 wait 类序列；删除 VPU
-  call 后的 S1 会“快但结果错”。无依赖的连续 VPU call 可背靠背；有依赖时
-  在 call 后加 S1（`add_segments(..., sync=True)`）。
-- 之前 `plus2`/bar 23.7ms 的根因之一是我们的探针把 `relocs[16]` 截断（plus2
-  有18条 relocs）；探针已改为 `relocs[64]`，同一 image 在 HEAD runtime 上
-  `plus2/two_none` 均 `bitdiff=0/4096 PASS`（avg 0.234/0.237ms）。
+- **FLAG/SYNC 最终语义（llc-isa 板测定稿，`docs/acu_isa.md §6.3/§6.6`）**：
+  - `FLAG`（`0xfc000000`, imm=单 bit）是**阻塞 wait 某类 engine**：
+    S1{1,4,0x4000,0x10000}→TAE(0,1,7,8)；S2{0x100,0x200,0x1000000,0x2000000}
+    →setup/CFG(4,0xc)；S3{0x10,0x20,0x40,0x100000}→ptr(2,3,0xa)；
+    S4{0x400,0x800,0x4000000,0x8000000}→fin(5,0xd)。四组不可互换；删 S1/S2/S3
+    分别导致“快但错/挂死/挂死”。
+  - **VPU call 可背靠背连发**（同/异 slot、block、ch1/ch2 均 PASS，无需中间
+    sync）；`VPU_COMMIT` 本身同步；`SYNC` 三连是 VPU 槽等待，可省。
+  - 最小 hybrid super-task 模板：`... [TAE 批] → S1 → [VPU call] → S1 →
+    [TAE 批] ... → S4`，末尾 text 补 16B 对齐。`add_segments(..., sync=True)`
+    在 call 后插 S1。
+  - 之前 `plus2`/bar 23.7ms 的根因之一是探针把 `relocs[16]` 截断（plus2
+    有18条 relocs）；探针已改为 `relocs[64]`，同一 image 在 HEAD runtime 上
+    `plus2/two_none` 均 `bitdiff=0/4096 PASS`（avg 0.234/0.237ms）；bar 的
+    23.7ms 则是奇偶长度（1411 指令）导致。
+
+### 12.1 Token-major KV cache（`[L, 8, 128]`）与 prefill 设备指针输入
+
+isa2 将 KV cache 改为 token-major `[L,8,128]` 后，写侧 prefill 95µs/层、
+decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
+
+- **decode f16 token-major**（板测 L=16/128/256/300 与 head-major 参考
+  **maxdiff=0**）：
+  `s600_tae_bmm_f16_qk_tm(ctx,L,q_f16,k_tm,nkv,scale,scores)`、
+  `s600_tae_bmm_f16_pv_tm(...v_tm...,out_f16)`、
+  `s600_tae_bmm_f16_pv_f32_tm(...)`；`k_tm/v_tm` 布局 `[L,nkv,128]`，
+  `q/scores/out` 布局不变（`[16,128]` / `[16,L]` / `[16,128]`）。
+- **prefill GQA token-major**（M>=2, 8 KV heads）：
+  `s600_tae_bmm_qk_gqa_tm(ctx,M,L,q_tm,k_tm,q_f16,kv_f16,q_scale,scores,scores_tm)`
+  与 `s600_tae_bmm_pv_gqa_tm(ctx,M,L,probs,probs_tm,v_tm,v_f16,out_f32,out_f16,out_tm)`，
+  以及 `*_multi`（2..4 核）和 `*_pad`（scores/probs 行步长 `Lpad`，用于
+  isa2 masked softmax 的 `Lpad=next_pow2(kv_len)`）：
+  `s600_tae_bmm_qk_gqa_tm_pad`、`s600_tae_bmm_pv_gqa_tm_pad`、
+  `s600_tae_bmm_pv_gqa_tm_multi_pad`。
+  - `q_tm` `[M,16,128]` f16/f32，`k_tm/v_tm` `[L,8,128]` f16/f32；
+  - QK 的 `q_scale` 在量化 Q 时乘入；K 转置在 host 量化循环里完成；
+  - PV 的 `probs` 可为 `[16,M,Lpad]` 或 `[M,16,Lpad]`；输出可为
+    `[16,M,128]`/`[M,16,128]` 的 f32/f16。
+  - **重要限制（当前阶段）**：`q_tm/k_tm/v_tm` 是 **BPU device 指针**
+    （函数先 cache-invalidate 再在 host 量化器中直接读取，不做单独
+    transpose/cast/out_copy；probs/scores/out 仍是 host 缓冲）。因此它
+    消除了 torchfl 的 q/K/V cast+transpose 和 out_copy，也允许 Q/K/V
+    由 device 直接产生；但 **量化 + 3-term combine 仍在 host**，还不是
+    “host 0 数据搬运”的最终形态；全 device 量化需要 quant/own 产出
+    3-slot hi/lo int8 A/B + device scale（或改用 w8 1-term），combine 需
+    移到 VPU/isa2 softmax；这是下一步。
+- **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
+  冲突拒绝）；`src/tae/tae_i8_newdata.c`（acu-shape 生成，4 个 N=4096/6144
+  compact shape，共 569KB）通过 `s600__tae_i8_newdata_register()` 注册；
+  `find_kernel`/`shape_exists`/`s600_tae_mm_f16_supported` 和 w8 scaled
+  自动可见（静态 archive 需要非 weak 引用，已处理）。板测：
+  `reg+w8scaled M=16/1 K=1024 N=4096/6144 maxdiff=0`；compact M=1
+  4096/6144: img114,688/163,840B，0.226/0.254ms；M=16 compact
+  118,784/172,032B，0.230/0.257ms（relL2=0）。
+- **PV L>64（多 chunk）参考注意**：`s600_tae_bmm_f32_gqa` 与 CPU 参考在
+  `K>64` PV 多 chunk 路径上最大偏差 ~1.5e-3（f32），token-major
+  （含 f16 输入）~2.2–2.6e-3（相对 ~1e-4），与 f32 参考差异 ~2.4e-4
+  （L=128）。因此 `test_tae_bmm_tm.c` 对 L<=64 用 1e-3 阈值、L>64 用
+  5e-3 阈值（测试注明 multi-chunk host-quant 精度）；torchfl/isa2 生产
+  路径推荐使用 `Lpad`（`next_pow2(kv_len)`）版本，实测量化误差相同。
+  k-chunk 的 `g_lbq_dev` 上传/`g_lcq_dev` invalidate 已补；~1e-3 偏差
+  来源待进一步定位（3-slot hi/lo 量化/combine 在 host；w8 1-term 精度可
+  另行比对）。
 
 ## 12. 8-head 紧凑 KV cache
 

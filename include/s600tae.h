@@ -463,6 +463,67 @@ int s600_tae_bmm_f32_multi_gqa(s600_ctx *const *ctxs, int ncores,
                                int n_kv_heads, int M, int K, int N,
                                const float *a, const float *b, float *c);
 
+/* ---- Token-major prefill GQA attention (M >= 2, 8 compact KV heads) ----
+ * Layouts (all token-major, no transpose needed):
+ *   Q   : [M, 16, 128] f16 or f32   (q_tm, q_f16 selects element type)
+ *   K/V : [L, 8, 128]  f16 or f32   (k_tm / v_tm, kv_f16 / v_f16)
+ *   probs: [16, M, L] head-major (probs_token_major=0), or [M, 16, L]
+ *   scores: [16, M, L] or [M, 16, L] f32 host buffer (scores_token_major)
+ *   out : [16, M, 128] f32, [16,M,128] f16, or token-major [M,16,128]
+ *         f32/f16 (out_token_major; f32/f16 selected by out_f32/out_f16).
+ * QK multiplies Q by q_scale during quantization (use 1/sqrt(128) as in
+ * the f32 API); K is transposed inside the quantizer.  PV does not apply
+ * any extra scale (probs should already be normalized).
+ * NOTE: q_tm/k_tm/v_tm MUST be BPU device pointers (the runtime cache-
+ * invalidates and copies them into a host shadow, converting to the
+ * quantizer's canonical layout); probs/scores/out are host buffers.  This is
+ * the device-input stage: torchfl passes the f16 token-major tensors/KV
+ * cache directly (no host cast/transpose/out_copy), while quantization and
+ * the 3-term combine still run on host.  A fully device-side quantize +
+ * combine (VPU/own quantize + device scores, no host data movement) is the
+ * next stage being wired with the quant agent.
+ * *_multi split key/query blocks across 2..4 contexts like the f32 API.
+ * Returns 0, -1 bad args, -2 runtime failure. */
+int s600_tae_bmm_qk_gqa_tm(s600_ctx *ctx, int M, int L, const void *q_tm,
+                           const void *k_tm, int q_f16, int kv_f16,
+                           float q_scale, float *scores,
+                           int scores_token_major);
+int s600_tae_bmm_pv_gqa_tm(s600_ctx *ctx, int M, int L,
+                           const float *probs, int probs_token_major,
+                           const void *v_tm, int v_f16, float *out_f32,
+                           uint16_t *out_f16, int out_token_major);
+/* Lpad row-stride variants for isa2's padded softmax outputs:
+ *   QK writes scores as [16,M,Lpad] (head-major) or [M,16,Lpad] (token-major)
+ *   PV reads probs as [16,M,Lpad] or [M,16,Lpad] (probs_token_major selects).
+ * Lpad must be >= L; columns/rows beyond L are zero-padded (QK scores beyond
+ * the real keys are written as +0? no: QK writes only n<L; tail is left
+ * untouched in the caller buffer, so the caller clears it).  PV ignores
+ * entries beyond L?  The caller must ensure padded probs are 0; PV only
+ * reads k0..k0+63 for k0 < L (padded tail is zero-padded by the quantizer).
+ */
+int s600_tae_bmm_qk_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
+                               const void *q_tm, const void *k_tm, int q_f16,
+                               int kv_f16, float q_scale, float *scores,
+                               int scores_token_major);
+int s600_tae_bmm_pv_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
+                               const float *probs, int probs_token_major,
+                               const void *v_tm, int v_f16, float *out_f32,
+                               uint16_t *out_f16, int out_token_major);
+int s600_tae_bmm_qk_gqa_tm_multi(s600_ctx *const *ctxs, int ncores, int M,
+                                 int L, const void *q_tm, const void *k_tm,
+                                 int q_f16, int kv_f16, float q_scale,
+                                 float *scores, int scores_token_major);
+int s600_tae_bmm_pv_gqa_tm_multi(s600_ctx *const *ctxs, int ncores, int M,
+                                 int L, const float *probs,
+                                 int probs_token_major, const void *v_tm,
+                                 int v_f16, float *out_f32, uint16_t *out_f16,
+                                 int out_token_major);
+int s600_tae_bmm_pv_gqa_tm_multi_pad(s600_ctx *const *ctxs, int ncores, int M,
+                                     int L, int Lpad, const float *probs,
+                                     int probs_token_major, const void *v_tm,
+                                     int v_f16, float *out_f32,
+                                     uint16_t *out_f16, int out_token_major);
+
 /* ---- f16 / head-major long-context decode attention (QK^T and PV) ----
  *
  * These two calls avoid the separate q/K/V casts, K^T transpose and

@@ -1149,6 +1149,22 @@ static int g_dyn_nshapes;
 static const s600_reloc_t g_dummy_reloc[1];
 static pthread_mutex_t g_dyn_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* Generated extra-shape object (src/tae/tae_i8_newdata.c).  A plain
+ * reference (not weak) is required so a static archive link pulls the
+ * member in; constructors in an unreferenced archive member are not run.
+ * The generated file is part of the repository (tracked); its
+ * s600__tae_i8_newdata_register() is idempotent and also called by its
+ * constructor for shared-library/whole-archive builds. */
+extern void s600__tae_i8_newdata_register(void);
+static void tae_i8_ensure_dynamic(void)
+{
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        s600__tae_i8_newdata_register();
+    }
+}
+
 int s600_tae_i8_register_shape(const s600_tae_i8_desc_t *d)
 {
     if (!d || !d->name || d->M <= 0 || d->K <= 0 || d->N <= 0 ||
@@ -1200,6 +1216,7 @@ static const s600_kernel_t *find_kernel(int M, int K, int N)
 {
     int i;
     s600__tae_i8_init_static();
+    tae_i8_ensure_dynamic();
     for (i = 0; i < s600__tae_i8_nshapes; ++i) {
         const s600_tae_i8_shape_t *s = &s600__tae_i8_shapes[i];
         if (s->M == M && s->K == K && s->N == N)
@@ -1217,6 +1234,8 @@ static const s600_kernel_t *find_kernel(int M, int K, int N)
 static int shape_exists(int M, int K, int N)
 {
     int i;
+    s600__tae_i8_init_static();
+    tae_i8_ensure_dynamic();
     for (i = 0; i < s600__tae_i8_nshapes; ++i) {
         const s600_tae_i8_shape_t *s = &s600__tae_i8_shapes[i];
         if (s->M == M && s->K == K && s->N == N)
