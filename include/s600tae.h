@@ -503,12 +503,34 @@ int s600_tae_bmm_pv_gqa_tm(s600_ctx *ctx, int M, int L,
  * The functions invalidate A/B and clean C; combine/scale is done by a VPU
  * pass (or host for tests) using the formulas in the contract doc.
  */
-int s600_tae_bmm_qk_i8_2term_dev(s600_ctx *ctx, int M, int Lpad,
+int s600_tae_bmm_qk_i8_2term_bmm24_dev(s600_ctx *ctx, int M, int Lpad,
+                                       const int8_t *a_dev,
+                                       const int8_t *b_dev, float *c_dev,
+                                       int nchunks);
+int s600_tae_bmm_pv_i8_2term_bmm24_dev(s600_ctx *ctx, int M, int L,
+                                       const int8_t *a_dev,
+                                       const int8_t *b_dev, float *c_dev,
+                                       int nchunks);
+/* New acu-shape i8 kernels (per-64-key block; 1-term and 2-term).
+ * QK: a_dev [2][16][M][128] (hi/lo, head order p), b_dev
+ *     [nblk][2][8][128][64] (K^T), c_dev [nblk][3][16][M][64].
+ * PV: a_dev [nblk][48][M][64] (3h+t hi/hi/lo), b_dev
+ *     [nblk][2][8][64][128], c_dev [nblk][48][M][128].
+ * 1-term: QK a [16][M][128], b [nblk][8][128][64], c [nblk][16][M][64];
+ *         PV a [nblk][48][M][64], b [nblk][8][64][128], c [nblk][16][M][128].
+ * A/B are cache-invalidated and C cleaned by the functions. */
+int s600_tae_bmm_qk_i8_2term_dev(s600_ctx *ctx, int M, int nblk,
                                  const int8_t *a_dev, const int8_t *b_dev,
-                                 float *c_dev, int nchunks);
-int s600_tae_bmm_pv_i8_2term_dev(s600_ctx *ctx, int M, int L,
+                                 float *c_dev);
+int s600_tae_bmm_pv_i8_2term_dev(s600_ctx *ctx, int M, int nblk,
                                  const int8_t *a_dev, const int8_t *b_dev,
-                                 float *c_dev, int nchunks);
+                                 float *c_dev);
+int s600_tae_bmm_qk_i8_1term_dev(s600_ctx *ctx, int M, int nblk,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev);
+int s600_tae_bmm_pv_i8_1term_dev(s600_ctx *ctx, int M, int nblk,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev);
 
 /* Decode device-buffer variants (isa2 head-batched softmax):
  *   q_dev [16,128] f16, k_tm/v_tm_dev [L,nkv,128] f16 (BPU device);

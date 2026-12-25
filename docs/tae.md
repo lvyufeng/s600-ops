@@ -1829,6 +1829,13 @@ decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
   （单 A/B buffer 两段 hi/lo、QK A 头序 p、K^T B、PV B `[2][8][64][128]`）
   落盘后替换兜底 bmm24 API；host 0 还需 quant 头序 p/转置、isa2 probs pack
   与 VPU combine。
+- **acu-shape 新 i8 2-term kernel 接入**（`s600_tae_bmm_{qk,pv}_i8_2term_dev`
+  + `tae_bmm_i8_data.c` 4 kernel）：
+  `tests/test_tae_attn_i8_kernel.c`（L16,M=16；`mr2_hm_p` Q、`mr2_hm` K/V、
+  `pack_v_i8_blocks`；K^T/probs pack/combine 暂 host 占位）板测：
+  quant Q=1227µs（冷）K=349µs V=332µs；Vpack=131µs；QK=430µs（冷，稳态
+  0.165ms）PV=448µs（冷，稳态 0.177ms）；**relL2=3.812e-4 maxabs=9.90e-4 PASS**。
+  （host 仅剩 K^T、probs pack、combine；isa2 出设备版后 host 0。）
 - **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
   冲突拒绝）；`src/tae/tae_i8_newdata.c`（acu-shape 生成，4 个 N=4096/6144
   compact shape，共 569KB）通过 `s600__tae_i8_newdata_register()` 注册；

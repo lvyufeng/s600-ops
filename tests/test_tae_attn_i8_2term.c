@@ -182,7 +182,7 @@ int main(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     t0 = ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
-    int rc = s600_tae_bmm_qk_i8_2term_dev(ctx, M, Lpad, a_qk_d, b_qk_d, c_qk_d, nchunks);
+    int rc = s600_tae_bmm_qk_i8_2term_bmm24_dev(ctx, M, Lpad, a_qk_d, b_qk_d, c_qk_d, nchunks);
     clock_gettime(CLOCK_MONOTONIC, &ts);
     double qk_us = ts.tv_sec * 1e6 + ts.tv_nsec / 1e3 - t0;
     if (rc != 0) { printf("QK dev FAIL rc=%d\n", rc); return 1; }
@@ -300,7 +300,7 @@ int main(void)
     hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)b_pv_d, (uint64_t)nchunks * 24 * 64 * 128, BPU_MEM_CLEAN);
     clock_gettime(CLOCK_MONOTONIC, &ts);
     t0 = ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
-    rc = s600_tae_bmm_pv_i8_2term_dev(ctx, M, L, a_pv_d, b_pv_d, c_pv_d, nchunks);
+    rc = s600_tae_bmm_pv_i8_2term_bmm24_dev(ctx, M, L, a_pv_d, b_pv_d, c_pv_d, nchunks);
     clock_gettime(CLOCK_MONOTONIC, &ts);
     double pv_us = ts.tv_sec * 1e6 + ts.tv_nsec / 1e3 - t0;
     if (rc != 0) { printf("PV dev FAIL rc=%d\n", rc); return 1; }

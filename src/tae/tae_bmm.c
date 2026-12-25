@@ -31,6 +31,7 @@
 #include "s600tae.h"
 #include "tae_bmm_internal.h"
 #include "tae_bmm24_internal.h"
+#include "tae_bmm_i8_internal.h"
 #include "tae_mm_f16_internal.h"
 
 #include <hb_bpu_mem.h>
@@ -350,7 +351,7 @@ static void *g_lcq_dev;
 static int g_long_tried;
 static int g_long_failed;
 
-int s600_tae_bmm_qk_i8_2term_dev(s600_ctx *ctx, int M, int Lpad,
+int s600_tae_bmm_qk_i8_2term_bmm24_dev(s600_ctx *ctx, int M, int Lpad,
                                  const int8_t *a_dev, const int8_t *b_dev,
                                  float *c_dev, int nchunks)
 {
@@ -379,7 +380,7 @@ int s600_tae_bmm_qk_i8_2term_dev(s600_ctx *ctx, int M, int Lpad,
     return 0;
 }
 
-int s600_tae_bmm_pv_i8_2term_dev(s600_ctx *ctx, int M, int L,
+int s600_tae_bmm_pv_i8_2term_bmm24_dev(s600_ctx *ctx, int M, int L,
                                  const int8_t *a_dev, const int8_t *b_dev,
                                  float *c_dev, int nchunks)
 {
@@ -407,6 +408,79 @@ int s600_tae_bmm_pv_i8_2term_dev(s600_ctx *ctx, int M, int L,
         (bpu_addr_t)(uintptr_t)c_dev,
         (uint64_t)((size_t)nchunks * 48 * 16 * 128 * 4), BPU_MEM_CLEAN);
     return 0;
+}
+
+static const s600_tae_bmm_i8_shape_t *i8_shape(int terms, int kind)
+{
+    s600__tae_bmm_i8_init_static();
+    for (int i = 0; i < s600__tae_bmm_i8_nshapes; ++i)
+        if (s600__tae_bmm_i8_shapes[i].terms == terms &&
+            s600__tae_bmm_i8_shapes[i].kind == kind)
+            return &s600__tae_bmm_i8_shapes[i];
+    return NULL;
+}
+
+static int i8_run_blocks(s600_ctx *ctx, int terms, int kind, int M, int nblk,
+                         const int8_t *a_dev, const int8_t *b_dev,
+                         float *c_dev)
+{
+    const s600_tae_bmm_i8_shape_t *sh = i8_shape(terms, kind);
+    if (!sh || !ctx || M != sh->M || nblk < 1 || !a_dev || !b_dev || !c_dev)
+        return -1;
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)a_dev,
+                           (uint64_t)sh->A_bytes, BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush(
+        (bpu_addr_t)(uintptr_t)b_dev,
+        (uint64_t)((size_t)nblk * sh->B_block_stride), BPU_MEM_INVALIDATE);
+    for (int blk = 0; blk < nblk; ++blk) {
+        void *bufs[3];
+        bufs[0] = (void *)(uintptr_t)(b_dev + (size_t)blk * sh->B_block_stride);
+        bufs[1] = (void *)(uintptr_t)(a_dev + (size_t)blk * sh->A_block_stride);
+        bufs[2] = (void *)(uintptr_t)(c_dev + (size_t)blk * sh->C_block_stride);
+        if (s600_run_ext_ex(ctx, sh->kernel, bufs, 3, 0ull,
+                            (1ull << 2), NULL) != 0)
+            return -2;
+    }
+    hb_bpu_mem_cache_flush(
+        (bpu_addr_t)(uintptr_t)c_dev,
+        (uint64_t)((size_t)nblk * sh->C_block_stride), BPU_MEM_CLEAN);
+    return 0;
+}
+
+/* New acu-shape device-int8 kernels (per 64-key block; see
+ * kernels/tae/emit/ATTENTION_I8_2TERM.md):
+ * QK: a_dev [2][16][M][128] (hi/lo, head order p), b_dev
+ *     [nblk][2][8][128][64], c_dev [nblk][3][16][M][64].
+ * PV: a_dev [nblk][48][M][64] (3h+t hi/hi/lo), b_dev
+ *     [nblk][2][8][64][128], c_dev [nblk][48][M][128].
+ * QK only needs nblk = ceil(L/64) blocks for the real keys; columns
+ * >= nblk*64 must be zeroed by the caller / masked by softmax. */
+int s600_tae_bmm_qk_i8_2term_dev(s600_ctx *ctx, int M, int nblk,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev)
+{
+    return i8_run_blocks(ctx, 2, 0, M, nblk, a_dev, b_dev, c_dev);
+}
+
+int s600_tae_bmm_pv_i8_2term_dev(s600_ctx *ctx, int M, int nblk,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev)
+{
+    return i8_run_blocks(ctx, 2, 1, M, nblk, a_dev, b_dev, c_dev);
+}
+
+int s600_tae_bmm_qk_i8_1term_dev(s600_ctx *ctx, int M, int nblk,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev)
+{
+    return i8_run_blocks(ctx, 1, 0, M, nblk, a_dev, b_dev, c_dev);
+}
+
+int s600_tae_bmm_pv_i8_1term_dev(s600_ctx *ctx, int M, int nblk,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev)
+{
+    return i8_run_blocks(ctx, 1, 1, M, nblk, a_dev, b_dev, c_dev);
 }
 
 static int bmm_ensure_long(void)
