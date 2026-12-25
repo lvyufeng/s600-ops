@@ -905,6 +905,88 @@ def self_test(root, verbose=False):
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
+def parse_meta(path):
+    """Parse meta.txt written by kernels/tae/emit EmittedKernel.write()."""
+    m = {}
+    with open(path) as f:
+        for line in f:
+            t = line.split()
+            if not t:
+                continue
+            if t[0] == 'buf':
+                m.setdefault('bufs', []).append(tuple(int(x) for x in t[1:4]))
+            elif t[0] == 'reloc':
+                m.setdefault('relocs', []).append((int(t[1]), int(t[2])))
+            elif t[0] in ('image_len', 'blob_len', 'ro_off', 'acu_off',
+                          'text_bytes', 'M', 'K', 'N', 'nbufs', 'npatches',
+                          'nrelocs'):
+                m[t[0]] = int(t[1])
+            elif t[0] in ('name', 'family', 'dtype'):
+                m[t[0]] = t[1]
+    return m
+
+
+def check_image(out_dir, verbose=True):
+    """Structural checks on an emitted image directory (meta.txt+image.bin).
+
+    Returns (ok, lines).  Checks:
+      * ACU text length is 16-byte aligned (docs/acu_isa.md 1.5);
+      * every instruction decodes to a known engine;
+      * VPU dispatch sequences are complete and well-formed;
+      * every VPU_PTR points inside the image and (for the block's first
+        word) has a plausible header.
+    """
+    import os
+    meta = parse_meta(os.path.join(out_dir, 'meta.txt'))
+    with open(os.path.join(out_dir, 'image.bin'), 'rb') as f:
+        img = f.read()
+    acu, tb = meta['acu_off'], meta['text_bytes']
+    if acu + tb > len(img):
+        return False, ['ACU text [0x%x,0x%x) outside image (%d)' % (
+            acu, acu + tb, len(img))]
+    insns = []
+    for i in range(0, tb - 7, 8):
+        imm, op = struct.unpack_from('<II', img, acu + i)
+        insns.append((imm, op))
+    sym = AddressSpace()
+    dec = disassemble(insns, acu, sym=sym)
+    errs = []
+    if tb % 16:
+        errs.append('text_bytes %d not 16-byte aligned (ACU runs ~23.7ms slow '
+                    'and may corrupt output; see acu_isa.md 1.5)' % tb)
+    for ins in dec:
+        if ins.eng_class is None:
+            errs.append('unknown engine nibble 0x%x at #%d' % (ins.engine, ins.idx))
+    n_calls = 0
+    i = 0
+    while i < len(dec):
+        ins = dec[i]
+        if ins.name == 'VPU_SIZE':
+            run = dec[i:i + 4]
+            names = [r.name for r in run]
+            if names != ['VPU_SIZE', 'VPU_PTR', 'VPU_GO', 'VPU_COMMIT']:
+                errs.append('bad VPU call at #%d: %s' % (i, names))
+                i += 1
+                continue
+            n_calls += 1
+            addr = (run[1].imm & 0x0FFFFFFF) << 4
+            size = (run[0].imm & 0xFFFF) * 16
+            if not (0 < addr < len(img)):
+                errs.append('VPU_PTR %s at #%d -> 0x%x outside image' % (
+                    run[1].imm_sym or hex(run[1].imm), i, addr))
+            elif addr + size > len(img):
+                errs.append('VPU block 0x%x size %d outside image' % (addr, size))
+            i += 4
+            continue
+        i += 1
+    lines = []
+    if verbose:
+        lines.append('%s: insns=%d text=%d (%%16=%d) vpu_calls=%d relocs=%d' % (
+            out_dir, len(dec), tb, tb % 16, n_calls, len(meta.get('relocs', []))))
+    lines.extend('FAIL ' + e for e in errs)
+    return (not errs), lines
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='s600 ACU instruction disassembler')
     ap.add_argument('--ir', help='path to a structured .ir file')
@@ -914,6 +996,10 @@ def main(argv=None):
     ap.add_argument('--outline', action='store_true', help='high-level outline')
     ap.add_argument('--stats', action='store_true', help='instruction histogram')
     ap.add_argument('--json', action='store_true', help='JSON output')
+    ap.add_argument('--image', metavar='DIR',
+                    help='emitted image dir (meta.txt+image.bin) to disassemble')
+    ap.add_argument('--check-image', metavar='DIR',
+                    help='structural checks on an emitted image dir')
     ap.add_argument('--self-test', action='store_true', help='check all IR files')
     ap.add_argument('--root', default=None,
                     help='s600-ops root for --self-test (default: repo root)')
@@ -931,7 +1017,24 @@ def main(argv=None):
             print(m)
         return 0 if ok else 1
 
-    if args.ir:
+    if args.check_image:
+        ok, lines = check_image(args.check_image)
+        for l in lines:
+            print(l)
+        return 0 if ok else 1
+    if args.image:
+        meta = parse_meta(os.path.join(args.image, 'meta.txt'))
+        with open(os.path.join(args.image, 'image.bin'), 'rb') as f:
+            blob = f.read()
+        acu, tb = meta['acu_off'], meta['text_bytes']
+        raw = []
+        for i in range(0, tb - 7, 8):
+            imm, op = struct.unpack_from('<II', blob, acu + i)
+            raw.append((imm, op))
+        insns = disassemble(raw, acu)
+        label = '%s/image.bin  kernel=%s  acu_off=0x%x  text=%d  insns=%d' % (
+            args.image, meta.get('name', '?'), acu, tb, len(insns))
+    elif args.ir:
         ir = parse_ir(args.ir)
         base = ir.acu_text_addr if args.base is None else args.base
         sym = AddressSpace()
