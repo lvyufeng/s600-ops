@@ -221,15 +221,22 @@ int s600_vpu_f16_silu_make(s600_kernel_t *out, uint8_t *img);
  *     mean/max only: 256x16, 16x17
  *
  * s600_vpu_row_softmax_f32():
- *   x/y are (rows, cols) row-major f32 with 1 <= cols <= 64; rows may be any
- *   positive number (processed in blocks of up to 256 rows; cols are padded
- *   to 64 with -inf inside the kernel composition).  For row capacities
- *   R in {1,8,16,128,256} the single fused VPU program `sm.<R>x64` is used
- *   (1 dispatch per block); otherwise the 5-dispatch composition (red.max /
- *   sub / exp / red.sum / div) is used.  safe != 0 selects
- *   aten._safe_softmax semantics: a row whose inputs are all -inf yields NaN
- *   in that row (both natural NaN propagation and an explicit row check are
- *   applied); safe == 0 is plain softmax.
+ *   x/y are (rows, cols) row-major f32 with 1 <= cols <= 2048; rows may be
+ *   any positive number.  For cols <= 64, rows are processed in blocks of up
+ *   to 256: for row capacities R in {1,8,16,128,256} the single fused VPU
+ *   program `sm.<R>x64` is used (1 dispatch per block); otherwise the
+ *   5-dispatch composition (red.max / sub / exp / red.sum / div) is used.
+ *   For cols 65..2048, rows are processed in blocks of 16 and softmax is
+ *   composed from existing VPU buckets:
+ *     65..128    : red.{max,sum}.16x128  + binary.sub/mul n=2048  + unary560.exp  (5 dispatches)
+ *     129..1024  : red.{max,sum}.16x1024 + binary.sub/mul n=16384 + unary560.exp  (5 dispatches)
+ *     1025..2048 : two 16x1024 halves: red.max x2, binary.sub/exp n=32768,
+ *                  red.sum x2, binary.mul n=32768 (7 dispatches)
+ *   cols > 2048 returns -1.  Inputs -inf and padding are mapped to finite
+ *   -1e30f; a row whose inputs are all -inf yields NaN in that row for both
+ *   safe=0 and safe=1 (matching existing sm.* / torch.softmax behavior).
+ *   Internal scratch buffers are process-global, grown on demand and reused;
+ *   the host stages/pads data with bulk memcpy so flag-0 device pointers work.
  *
  * s600_vpu_bmm_f32():
  *   a is (B,M,K), b is (B,K,N), c is (B,M,N), all f32 row-major contiguous.

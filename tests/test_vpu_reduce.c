@@ -260,6 +260,181 @@ static void test_softmax(s600_ctx *ctx)
     }
 }
 
+/* Long-column row softmax (cols 65..2048) via the existing VPU bucket
+ * composition; compared with a CPU double reference. */
+static void test_softmax_long(s600_ctx *ctx)
+{
+    const int lens[] = { 64, 65, 128, 129, 256, 1024, 1025, 2048 };
+    int li, fails0 = g_fail;
+    double maxrel = 0.0, maxabs = 0.0;
+
+    for (li = 0; li < (int)(sizeof(lens) / sizeof(lens[0])); ++li) {
+        int cols = lens[li], rows = 16;
+        size_t n = (size_t)rows * (size_t)cols;
+        float *x = malloc(n * sizeof(float));
+        float *y = malloc(n * sizeof(float));
+        double *e = malloc((size_t)cols * sizeof(double));
+        double err2 = 0.0, ref2 = 0.0;
+        int r, c;
+        if (!x || !y || !e) { printf("FAIL alloc softmax long\n"); ++g_fail; free(x); free(y); free(e); continue; }
+        fill_mat(x, n, 0x10c0u + (unsigned)li);
+        /* Partial -inf entries in row 0, all -inf row 3. */
+        x[0] = -INFINITY;
+        x[cols - 1] = -INFINITY;
+        for (c = 0; c < cols; ++c)
+            x[(size_t)3 * cols + c] = -INFINITY;
+        int rc = s600_vpu_row_softmax_f32(ctx, rows, cols, x, y, 1);
+        ++g_cases;
+        if (rc != 0) {
+            printf("FAIL softmax long 16x%d rc=%d\n", cols, rc);
+            ++g_fail;
+            free(x); free(y); free(e); continue;
+        }
+        for (r = 0; r < rows; ++r) {
+            double mx = -INFINITY, s = 0.0;
+            int all = 1;
+            for (c = 0; c < cols; ++c) {
+                double v = x[(size_t)r * cols + c];
+                if (v != -INFINITY) all = 0;
+                if (v > mx) mx = v;
+            }
+            if (all) {
+                for (c = 0; c < cols; ++c)
+                    if (!isnan(y[(size_t)r * cols + c])) {
+                        printf("FAIL softmax long 16x%d NaN row %d col %d got=%g\n",
+                               cols, r, c, (double)y[(size_t)r * cols + c]);
+                        ++g_fail; break;
+                    }
+                continue;
+            }
+            for (c = 0; c < cols; ++c) {
+                double v = x[(size_t)r * cols + c];
+                e[c] = (v == -INFINITY) ? 0.0 : exp(v - mx);
+                s += e[c];
+            }
+            for (c = 0; c < cols; ++c) {
+                double ref = e[c] / s;
+                double got = y[(size_t)r * cols + c];
+                double d = got - ref;
+                double ad = fabs(d);
+                err2 += d * d;
+                ref2 += ref * ref;
+                if (ad > maxabs) maxabs = ad;
+                if (ad > 2e-5) {
+                    if (g_fail < 5)
+                        printf("FAIL softmax long 16x%d r=%d c=%d got=%.9g ref=%.9g\n",
+                               cols, r, c, got, ref);
+                    ++g_fail;
+                }
+            }
+        }
+        {
+            double rel = sqrt(err2 / (ref2 + 1e-300));
+            if (rel > maxrel) maxrel = rel;
+            if (rel >= 1e-5) {
+                printf("FAIL softmax long 16x%d relL2=%.3e\n", cols, rel);
+                ++g_fail;
+            }
+        }
+        free(x); free(y); free(e);
+    }
+    /* Non-multiple-of-16 rows (17 x 65): last block has 1 row. */
+    {
+        int rows = 17, cols = 65;
+        size_t n = (size_t)rows * (size_t)cols;
+        float *x = malloc(n * sizeof(float));
+        float *y = malloc(n * sizeof(float));
+        int r, c;
+        fill_mat(x, n, 0x77u);
+        for (c = 0; c < cols; ++c)
+            x[(size_t)5 * cols + c] = -INFINITY;
+        int rc = s600_vpu_row_softmax_f32(ctx, rows, cols, x, y, 1);
+        ++g_cases;
+        if (rc != 0) { printf("FAIL softmax long 17x65 rc=%d\n", rc); ++g_fail; }
+        else {
+            for (r = 0; r < rows; ++r) {
+                double mx = -INFINITY, s = 0.0;
+                int all = 1;
+                for (c = 0; c < cols; ++c) {
+                    double v = x[(size_t)r * cols + c];
+                    if (v != -INFINITY) all = 0;
+                    if (v > mx) mx = v;
+                }
+                if (all) {
+                    for (c = 0; c < cols; ++c)
+                        if (!isnan(y[(size_t)r * cols + c])) { ++g_fail; break; }
+                    continue;
+                }
+                for (c = 0; c < cols; ++c) {
+                    double v = x[(size_t)r * cols + c];
+                    s += (v == -INFINITY) ? 0.0 : exp(v - mx);
+                }
+                for (c = 0; c < cols; ++c) {
+                    double v = x[(size_t)r * cols + c];
+                    double ref = ((v == -INFINITY) ? 0.0 : exp(v - mx)) / s;
+                    double got = y[(size_t)r * cols + c];
+                    if (is_bad(got, ref, 2e-5, 2e-5)) {
+                        if (g_fail < 5)
+                            printf("FAIL softmax long 17x65 r=%d c=%d got=%.9g ref=%.9g\n",
+                                   r, c, got, ref);
+                        ++g_fail; break;
+                    }
+                }
+            }
+        }
+        free(x); free(y);
+    }
+    /* All -inf rows must be NaN for both safe=1 and safe=0 (existing API
+     * behavior: torch.softmax also yields NaN for all -inf rows). */
+    {
+        int cols = 129, rows = 16, safe, r, c;
+        size_t n = (size_t)rows * (size_t)cols;
+        float *x = malloc(n * sizeof(float));
+        float *y = malloc(n * sizeof(float));
+        for (c = 0; c < (int)n; ++c)
+            x[c] = -INFINITY;
+        for (safe = 0; safe <= 1; ++safe) {
+            int rc = s600_vpu_row_softmax_f32(ctx, rows, cols, x, y, safe);
+            ++g_cases;
+            if (rc != 0) { printf("FAIL softmax long all -inf safe=%d rc=%d\n", safe, rc); ++g_fail; continue; }
+            for (r = 0; r < rows; ++r)
+                for (c = 0; c < cols; ++c)
+                    if (!isnan(y[(size_t)r * cols + c])) {
+                        printf("FAIL softmax long all -inf safe=%d r=%d c=%d got=%g\n",
+                               safe, r, c, (double)y[(size_t)r * cols + c]);
+                        ++g_fail; r = rows; break;
+                    }
+        }
+        free(x); free(y);
+    }
+    if (g_fail == fails0) {
+        printf("softmax long: PASS (%d cases, max relL2=%.3e, max_abs=%.3e)\n",
+               g_cases, maxrel, maxabs);
+    }
+    /* Timing for representative long kv_len (16 rows, one block). */
+    {
+        const int tl[] = { 64, 256, 1024, 2048 };
+        int ti, it;
+        for (ti = 0; ti < 4; ++ti) {
+            int cols = tl[ti];
+            size_t n = 16u * (size_t)cols;
+            float *x = malloc(n * sizeof(float));
+            float *y = malloc(n * sizeof(float));
+            double t0, t1;
+            fill_mat(x, n, 0x3300u + (unsigned)ti);
+            (void)s600_vpu_row_softmax_f32(ctx, 16, cols, x, y, 1);
+            t0 = now_us();
+            for (it = 0; it < 10; ++it)
+                (void)s600_vpu_row_softmax_f32(ctx, 16, cols, x, y, 1);
+            t1 = now_us();
+            printf("TIME softmax 16x%d : %.1f us/call (dispatches=%d)\n",
+                   cols, (t1 - t0) / 10.0,
+                   cols <= 64 ? 1 : (cols <= 1024 ? 5 : 7));
+            free(x); free(y);
+        }
+    }
+}
+
 /* ---- bmm -------------------------------------------------------------- */
 static double rel_l2(const float *got, const double *ref, size_t n)
 {
@@ -476,6 +651,7 @@ int main(void)
     if (!ctx) { printf("s600_open failed\n"); return 1; }
     test_reduce(ctx);
     test_softmax(ctx);
+    test_softmax_long(ctx);
     test_bmm(ctx);
 #ifdef TEST_HAVE_BPU_MEM
     test_softmax_devmem(ctx);

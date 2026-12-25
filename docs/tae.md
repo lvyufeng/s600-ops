@@ -101,6 +101,7 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `tests/test_tae_prepare_bench.c` | 模拟 torch_fl（flag0 权重/A/C）的 prepare + mm + 28 层序列基准 |
 | `tests/test_tae_bmm.c` | TAE bmm 四形状数值（host/flag0）、attention 链路误差与耗时测试 |
 | `tests/test_tae_bmm_long.c` | 长上下文 decode QK/PV（通用/GQA，kv_len 18..256）与 plan/async API 测试 |
+| `tests/test_tae_long_attn.c` | 长 kv_len QK→长 softmax→PV 全链参考实现与实测（kv_len 64/256/1024/2048） |
 | `tests/test_tae_mm_batch.c` | 多核 batch 调度、rowstack、2/1-term 精度与 wall 测试 |
 | `tests/test_tae_mm_threads.c` | 普通 API 多线程并发正确性（per-thread scratch）测试 |
 | `tests/test_tae_reloc.c` | TAE image reloc 完备性测试（19 个 kernel，+0x100000/+0x180000 重定位） |
@@ -792,6 +793,64 @@ kv_len=64 时 1.09 vs 1.96ms（30.5 vs 55ms）；kv_len=128 时 GQA 1.27ms vs
 VPU 2.12ms（35.4 vs 59ms）；kv_len=256 时 2.27ms vs 18.8ms（63 vs 526ms）。
 `test_replay` 中 kv_len=19 的 56 次 bmm 从 VPU 回退 ~64ms 降到 TAE GQA
 约 28 层×0.76ms≈21.4ms（按 56 次算约 22–25ms）。
+
+**长 kv_len softmax（复用现有 VPU 桶，已落到 `src/vpu/vpu_reduce.c`）**
+
+本轮已把长列 softmax 组合落到 `s600_vpu_row_softmax_f32`：`cols<=64` 仍走
+原有 1 dispatch 融合路径不变；`cols` 65..2048 走下面的现有桶组合
+（全部复用现有 VPU 程序，**无新 kernel / hbdk**）；`cols>2048` 返回 -1。
+按 16 行分块，内部 host scratch（`g_sm_l_*`）为进程级按需增长并复用，
+无逐调用 malloc/泄漏；输入输出仍用整块 memcpy 搬运，支持 flag0 设备内存：
+
+- `red.{max,sum,mean}`：`cols ∈ {64,128,1024} × rows ∈ {1,8,16,128,256}`
+  共 45 组；另有 sum-only 的 `2048x{16,17,64,128}`、`272x128`、`512x128`、
+  `4096x128`、`32768x16` 等，以及 max/mean-only 的 `256x16`、`16x17`。
+  **没有 cols>1024 的 red 桶**；`s600_vpu_reduce_f32` 按 `red.<kind>.<rows>x<cols>`
+  精确匹配（不自动取整）。
+- f32 `unary560.exp`、`binary.{sub,mul,add,max,min}`、`736.div` 大桶均有
+  `{2048,3072,4096,6144,8192,12288,16384,24576,32768,49152}`（binary.mul
+  另有 65536/131072），覆盖 16×2048=32768 个元素一次处理。
+- 因此可按下表组合（16 heads 固定；`-inf→-1e30f`，padding 用 `-1e30f`，
+  host 记录全 -inf 行最后写 NaN，与现有 `sm` 语义一致）：
+
+| kv_len | softmax 组合 | VPU dispatches |
+|---|---|---|
+| ≤64 | 现有 `s600_vpu_row_softmax_f32(16,L)`（`sm.16x64`） | **1** |
+| 65..128 | pad 到 128：`red.max.16x128` → bcast + `binary.sub`(n=2048) → `unary560.exp`(n=2048) → `red.sum.16x128` → bcast + `binary.mul`(n=2048) | **5** |
+| 129..1024 | pad 到 1024：`red.max.16x1024` → `binary.sub`(n=16384) → `unary560.exp`(n=16384) → `red.sum.16x1024` → `binary.mul`(n=16384) | **5** |
+| 1025..2048 | 拆两个 1024 半行：`red.max.16x1024`×2 → host 取最大 → `binary.sub`(n=32768) → `unary560.exp`(n=32768) → `red.sum.16x1024`×2 → host 求和 → `binary.mul`(n=32768) | **7** |
+
+回归：`tests/test_vpu_reduce.c` 的 `test_softmax_long` 覆盖
+kv_len=64/65/128/129/256/1024/1025/2048、17×65 非整块行、以及全 -inf 行
+（safe=0/1）与 CPU double 对比（relL2<1e-5）；`tests/test_tae_long_attn.c`
+用正式 API 跑 QK→softmax→PV 全链。torchfl 现在可直接调用
+`s600_vpu_row_softmax_f32(ctx, 16, kv_len, ...)` 处理长 kv_len。
+
+**Decode attention 全链实测（QK→softmax→PV，GQA 配对输入；`test_tae_long_attn`）**
+
+| kv_len | TAE QK (ms) | 长 softmax (ms/disp) | TAE PV (ms) | 全链/layer | 28 层全链 | TAE launches/layer | 总设备 dispatch/layer |
+|---|---|---|---|---|---|---|---|
+| 64 | 0.602 | 0.180 (1) | 0.498 | **1.280 ms** | 35.8 ms | 1+1 | 3 |
+| 256 | 1.243 | 1.116 (5) | 1.124 | **3.483 ms** | **97.5 ms** | 2+2 | 9 |
+| 1024 | 4.440 | 1.136 (5) | 4.336 | **9.911 ms** | **277.5 ms** | 8+8 | 21 |
+| 2048 | 8.761 | 1.748 (7) | 8.766 | **19.275 ms** | **539.7 ms** | 16+16 | 39 |
+
+- 所有 kv_len 长 softmax 对 CPU double 的 relL2 ≈6.5e-8–2.0e-7（`test_softmax_long`
+  实测 max relL2=1.93e-7、max_abs=1.41e-8）；QK/PV 3-term 精度同 §7.6。
+- 每个 attention 层在 **graph/replay 层仍是 3 个 op 任务**（QK bmm、softmax、
+  PV bmm）：28 层=56 bmm +28 softmax=84 task/token（不含 mm/lm_head）。
+  若 long softmax 被拆成 graph 级独立 op，则额外 +(disp-1)×28：
+  kv_len=256/1024 共 196 task，kv_len=2048 共 252 task。
+- 对比 **VPU bmm + 长 softmax**（方案 b）：kv_len=64 全链 1.341+0.191+
+  1.045=**2.577 ms/layer**（72.2ms/28 层）；kv_len=256 为 2.805+1.164+
+  15.856=**19.825 ms/layer**（555ms/28 层）；**kv_len=1024/2048 时
+  `s600_vpu_bmm_f32` 的 QK 直接返回 -1**（`red.sum` 行桶/`binary.mul` 桶
+  超出范围），VPU 链不可用。因此长上下文 decode 必须用 **TAE 长 bmm +
+  上述长 softmax 组合**：kv_len=64 比 VPU 快 2.0×，256 快 5.7×，
+  1024/2048 只有 TAE 路径可用。
+- 长 kv_len 的瓶颈已从 bmm 转到 softmax/分块数：softmax 在 129..1024 固定
+  5 dispatch（~1.1ms），2048 为 7 dispatch（~1.75ms）；TAE QK/PV 随
+  ceil(kv_len/128) 线性增长。
 
 **Prepared/async plan API**（`include/s600tae.h`）：
 ```c

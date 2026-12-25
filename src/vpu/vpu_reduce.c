@@ -408,6 +408,228 @@ static int try_fused_softmax(s600_ctx *ctx, int blk, int R, int cols,
     return 0;
 }
 
+/* ---- long-column row softmax (cols 65..2048, rows in blocks of 16) ----
+ *
+ * Composed only from existing VPU programs:
+ *   65..128    : red.{max,sum}.16x128  + binary.sub/mul @ n=2048  + unary560.exp
+ *   129..1024  : red.{max,sum}.16x1024 + binary.sub/mul @ n=16384 + unary560.exp
+ *   1025..2048 : two 16x1024 halves: red.max.16x1024 x2, binary.sub/exp @ n=32768,
+ *                red.sum.16x1024 x2, binary.mul @ n=32768
+ * i.e. 5 dispatches for 65..1024 and 7 dispatches for 1025..2048 per 16-row block.
+ * The host only pads/stages, broadcasts row scalars and combines the two half
+ * maxima/sums; every arithmetic operation runs on the VPU.  Scratch buffers
+ * are process-global and grown on demand (same convention as g_red_in /
+ * g_sm_in above); no per-call allocation and nothing is leaked across calls.
+ *
+ * Semantics match the cols<=64 path: finite padding -1e30f, input -inf mapped
+ * to -1e30f, an all -inf row is consumed as zeros and its output row is
+ * overwritten with NaN (both safe=0 and safe=1, like torch.softmax).
+ */
+static float *g_sm_l_x, *g_sm_l_bc, *g_sm_l_e, *g_sm_l_ex, *g_sm_l_out;
+static size_t g_sm_l_x_cap, g_sm_l_bc_cap, g_sm_l_e_cap;
+static size_t g_sm_l_ex_cap, g_sm_l_out_cap;
+
+static int row_softmax_long_f32(s600_ctx *ctx, int blk, int cols,
+                                const float *src, float *dst)
+{
+    const char *sub_ops[4] = { "sub", "sub", "sub", "sub" };
+    const char *mul_ops[4] = { "mul", "mul", "mul", "mul" };
+    const char *exp_ops[4] = { "exp", "exp", "exp", "exp" };
+    const int half = cols > 1024;
+    const int chunk = half ? 1024 : (cols > 128 ? 1024 : 128);
+    const int n = (half ? 32 : 16) * chunk;
+    int allinf[16];
+    float maxv[32], sumv[32];
+    s600_kernel_t k;
+    const void *ins[2];
+    size_t bs_bin, bs_exp;
+    int rc, r, c;
+
+    bs_bin = s600_vpu_buffer_size("binary", n);
+    bs_exp = s600_vpu_buffer_size("unary560", n);
+    if (bs_bin == 0 || bs_exp == 0)
+        return -1;
+    if (grow_buf(&g_sm_l_x, &g_sm_l_x_cap, bs_bin) != 0 ||
+        grow_buf(&g_sm_l_bc, &g_sm_l_bc_cap, bs_bin) != 0 ||
+        grow_buf(&g_sm_l_e, &g_sm_l_e_cap, bs_bin) != 0 ||
+        grow_buf(&g_sm_l_ex, &g_sm_l_ex_cap, bs_exp) != 0 ||
+        grow_buf(&g_sm_l_out, &g_sm_l_out_cap, bs_bin) != 0)
+        return -2;
+
+    /* Stage rows as padded (16 or 32) x chunk; -inf -> -1e30f, pad -1e30f.
+     * All -inf rows (over the real cols) are staged as zeros and flagged. */
+    if (!half) {
+        for (r = 0; r < 16; ++r) {
+            float *d = g_sm_l_x + (size_t)r * (size_t)chunk;
+            if (r < blk) {
+                const float *s = src + (size_t)r * (size_t)cols;
+                int all = 1;
+                for (c = 0; c < cols; ++c)
+                    if (s[c] != -INFINITY) { all = 0; break; }
+                allinf[r] = all;
+                if (all) {
+                    for (c = 0; c < chunk; ++c)
+                        d[c] = 0.0f;
+                } else {
+                    for (c = 0; c < cols; ++c)
+                        d[c] = (s[c] == -INFINITY) ? -1e30f : s[c];
+                    for (; c < chunk; ++c)
+                        d[c] = -1e30f;
+                }
+            } else {
+                allinf[r] = 0;
+                for (c = 0; c < chunk; ++c)
+                    d[c] = 0.0f;
+            }
+        }
+    } else {
+        const int c1 = cols - 1024;
+        for (r = 0; r < 16; ++r) {
+            float *d0 = g_sm_l_x + (size_t)r * 1024u;
+            float *d1 = g_sm_l_x + (size_t)(16 + r) * 1024u;
+            if (r < blk) {
+                const float *s0 = src + (size_t)r * (size_t)cols;
+                const float *s1 = s0 + 1024;
+                int a0 = 1, a1 = 1;
+                for (c = 0; c < 1024; ++c)
+                    if (s0[c] != -INFINITY) { a0 = 0; break; }
+                for (c = 0; c < c1; ++c)
+                    if (s1[c] != -INFINITY) { a1 = 0; break; }
+                allinf[r] = a0 && a1;
+                if (allinf[r]) {
+                    for (c = 0; c < 1024; ++c) {
+                        d0[c] = 0.0f;
+                        d1[c] = 0.0f;
+                    }
+                } else {
+                    if (a0) {
+                        for (c = 0; c < 1024; ++c)
+                            d0[c] = -1e30f;
+                    } else {
+                        for (c = 0; c < 1024; ++c)
+                            d0[c] = (s0[c] == -INFINITY) ? -1e30f : s0[c];
+                    }
+                    if (a1) {
+                        for (c = 0; c < 1024; ++c)
+                            d1[c] = -1e30f;
+                    } else {
+                        for (c = 0; c < c1; ++c)
+                            d1[c] = (s1[c] == -INFINITY) ? -1e30f : s1[c];
+                        for (; c < 1024; ++c)
+                            d1[c] = -1e30f;
+                    }
+                }
+            } else {
+                allinf[r] = 0;
+                for (c = 0; c < 1024; ++c) {
+                    d0[c] = 0.0f;
+                    d1[c] = 0.0f;
+                }
+            }
+        }
+    }
+
+    /* 1) row max, broadcast into bcast */
+    if (!half) {
+        rc = s600_vpu_reduce_f32(ctx, "max", 16, chunk, g_sm_l_x, maxv);
+        if (rc != 0)
+            return rc;
+        for (r = 0; r < 16; ++r) {
+            float *bc = g_sm_l_bc + (size_t)r * (size_t)chunk;
+            for (c = 0; c < chunk; ++c)
+                bc[c] = maxv[r];
+        }
+    } else {
+        rc = s600_vpu_reduce_f32(ctx, "max", 16, 1024, g_sm_l_x, maxv);
+        if (rc != 0)
+            return rc;
+        rc = s600_vpu_reduce_f32(ctx, "max", 16, 1024,
+                                 g_sm_l_x + 16u * 1024u, maxv + 16);
+        if (rc != 0)
+            return rc;
+        for (r = 0; r < 16; ++r) {
+            float mx = maxv[r] > maxv[16 + r] ? maxv[r] : maxv[16 + r];
+            float *b0 = g_sm_l_bc + (size_t)r * 1024u;
+            float *b1 = g_sm_l_bc + (size_t)(16 + r) * 1024u;
+            for (c = 0; c < 1024; ++c) {
+                b0[c] = mx;
+                b1[c] = mx;
+            }
+        }
+    }
+
+    /* 2) x - max */
+    if (slot_binary_n("binary.sub.%d", sub_ops, n, &k) != 0)
+        return -1;
+    ins[0] = g_sm_l_x;
+    ins[1] = g_sm_l_bc;
+    if (s600_run(ctx, &k, ins, 2, g_sm_l_e, bs_bin, NULL) != 0)
+        return -2;
+
+    /* 3) exp(x - max) */
+    if (slot_unary560_n("unary560.exp.%d", exp_ops, n, &k) != 0)
+        return -1;
+    ins[0] = g_sm_l_e;
+    if (s600_run(ctx, &k, ins, 1, g_sm_l_ex, bs_exp, NULL) != 0)
+        return -2;
+
+    /* 4) row sum, broadcast 1/sum into bcast */
+    if (!half) {
+        rc = s600_vpu_reduce_f32(ctx, "sum", 16, chunk, g_sm_l_ex, sumv);
+        if (rc != 0)
+            return rc;
+        for (r = 0; r < 16; ++r) {
+            float inv = 1.0f / sumv[r];
+            float *bc = g_sm_l_bc + (size_t)r * (size_t)chunk;
+            for (c = 0; c < chunk; ++c)
+                bc[c] = inv;
+        }
+    } else {
+        rc = s600_vpu_reduce_f32(ctx, "sum", 16, 1024, g_sm_l_ex, sumv);
+        if (rc != 0)
+            return rc;
+        rc = s600_vpu_reduce_f32(ctx, "sum", 16, 1024,
+                                 g_sm_l_ex + 16u * 1024u, sumv + 16);
+        if (rc != 0)
+            return rc;
+        for (r = 0; r < 16; ++r) {
+            float inv = 1.0f / (sumv[r] + sumv[16 + r]);
+            float *b0 = g_sm_l_bc + (size_t)r * 1024u;
+            float *b1 = g_sm_l_bc + (size_t)(16 + r) * 1024u;
+            for (c = 0; c < 1024; ++c) {
+                b0[c] = inv;
+                b1[c] = inv;
+            }
+        }
+    }
+
+    /* 5) normalize */
+    if (slot_binary_n("binary.mul.%d", mul_ops, n, &k) != 0)
+        return -1;
+    ins[0] = g_sm_l_ex;
+    ins[1] = g_sm_l_bc;
+    if (s600_run(ctx, &k, ins, 2, g_sm_l_out, bs_bin, NULL) != 0)
+        return -2;
+
+    /* Copy valid columns; all -inf rows become NaN. */
+    for (r = 0; r < blk; ++r) {
+        float *d = dst + (size_t)r * (size_t)cols;
+        if (allinf[r]) {
+            for (c = 0; c < cols; ++c)
+                d[c] = NAN;
+        } else if (!half) {
+            memcpy(d, g_sm_l_out + (size_t)r * (size_t)chunk,
+                   (size_t)cols * sizeof(float));
+        } else {
+            memcpy(d, g_sm_l_out + (size_t)r * 1024u,
+                   1024u * sizeof(float));
+            memcpy(d + 1024, g_sm_l_out + (size_t)(16 + r) * 1024u,
+                   (size_t)(cols - 1024) * sizeof(float));
+        }
+    }
+    return 0;
+}
+
 int s600_vpu_row_softmax_f32(s600_ctx *ctx, int rows, int cols,
                              const float *x, float *y, int safe)
 {
@@ -417,8 +639,25 @@ int s600_vpu_row_softmax_f32(s600_ctx *ctx, int rows, int cols,
     const char *div_unys[4] = { "rec", "rec", "rec", "rec" };
     int off;
 
-    if (!ctx || !x || !y || rows <= 0 || cols <= 0 || cols > 64)
+    if (!ctx || !x || !y || rows <= 0 || cols <= 0 || cols > 2048)
         return -1;
+
+    if (cols > 64) {
+        for (off = 0; off < rows; off += 16) {
+            int blk = rows - off > 16 ? 16 : rows - off;
+            size_t blk_bytes = (size_t)blk * (size_t)cols * sizeof(float);
+            int rc;
+            if (grow_buf(&g_sm_x, &g_sm_x_cap, blk_bytes) != 0 ||
+                grow_buf(&g_sm_y, &g_sm_y_cap, blk_bytes) != 0)
+                return -2;
+            memcpy(g_sm_x, x + (size_t)off * (size_t)cols, blk_bytes);
+            rc = row_softmax_long_f32(ctx, blk, cols, g_sm_x, g_sm_y);
+            if (rc != 0)
+                return rc;
+            memcpy(y + (size_t)off * (size_t)cols, g_sm_y, blk_bytes);
+        }
+        return 0;
+    }
 
     for (off = 0; off < rows; off += 256) {
         int blk = rows - off > 256 ? 256 : rows - off;

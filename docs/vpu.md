@@ -232,9 +232,12 @@ task。生成器为每个 family 生成了独立的 patches 表，因此切换 f
 ### 2.4 行归约 / 行 softmax / bmm（f32 组合 API）
 
 这三个 API 封装在 `src/vpu/vpu_reduce.c`，对外只做**组合/调度**：归约用
-打包的 `red.{sum,mean,max}.<rows>x<cols>` VPU 程序，softmax 优先用单个
-融合程序 `sm.<R>x64`（无融合程序时回退到行 max/sum 归约 + 现有 f32
-sub/exp/div 的 5-dispatch 链），bmm 用展开后的 f32 `mul`（大桶
+打包的 `red.{sum,mean,max}.<rows>x<cols>` VPU 程序；softmax 对
+`cols<=64` 优先用单个融合程序 `sm.<R>x64`（无融合程序时回退到行
+max/sum 归约 + 现有 f32 sub/exp/div 的 5-dispatch 链），对
+`65<=cols<=2048` 则用现有 `red.{max,sum}.16x{128,1024}` 与
+`binary.sub/mul`、`unary560.exp` 大桶组合（65..1024 为 5 dispatch，
+1025..2048 拆两个 1024 半行为 7 dispatch，按 16 行分块）；bmm 用展开后的 f32 `mul`（大桶
 65536/131072）+ 行 sum 归约；浮点计算全部在 VPU 上完成，host 只做输入/
 中间缓冲的搬运、padding、行广播和转置。host 缓冲按需增长并复用；x/y 先用
 整块 `memcpy` 拷入/拷出 host 暂存，因此输入/输出放在 flag-0 设备内存时
@@ -245,9 +248,11 @@ sub/exp/div 的 5-dispatch 链），bmm 用展开后的 f32 `mul`（大桶
 int s600_vpu_reduce_f32(s600_ctx *ctx, const char *kind, int rows, int cols,
                         const float *x, float *y);
 
-/* 行 softmax：1 <= cols <= 64，rows 任意；x/y (rows,cols) row-major。
- * safe!=0 时为 aten._safe_softmax 语义：整行 -inf -> 该行 NaN；
- * safe==0 为普通 softmax（整行 -inf 在 torch/numpy 中同样得到 NaN）。 */
+/* 行 softmax：1 <= cols <= 2048，rows 任意；x/y (rows,cols) row-major。
+ * cols<=64：sm.<R>x64 融合 1 dispatch（按最多 256 行分块）；
+ * 65..2048：按 16 行分块，red/binary/unary560 组合（65..1024 5 dispatch，
+ * 1025..2048 7 dispatch）。整行 -inf 在 safe=0/1 下都得到 NaN（与
+ * torch.softmax 一致）。 */
 int s600_vpu_row_softmax_f32(s600_ctx *ctx, int rows, int cols,
                              const float *x, float *y, int safe);
 
@@ -276,13 +281,29 @@ int s600_vpu_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
     不大于 `rows*4` 时直接写调用方 `y`。
 - `s600_vpu_row_softmax_f32`：
   - `cols` 1..64 全部支持（内部按 64 列 pad，-inf 用 -1e30f 替代，整行
-    -inf 的行在 host 侧标记并在结果行写 NaN）；
-  - `rows` 任意正整数：按每块最多 256 行分块，块内上取到
+    -inf 的行在 host 侧标记并在结果行写 NaN）；`cols` 65..2048 也已支持，
+    见下方“长列 softmax”；
+  - `rows` 任意正整数：`cols<=64` 按每块最多 256 行分块，块内上取到
     `{1,8,16,128,256}` 行容量；
   - 每个容量 R 都有捕获的融合程序 `sm.<R>x64`（hbdk 整图：
     `reduce_max → sub → exp → reduce_sum → div`，单 VPU 程序），因此
     典型路径是 **1 dispatch/块**；若某 R 的融合程序缺失则自动回退到
     5-dispatch 链（red.max → sub → exp → red.sum → 736 div）。
+  - **长列 softmax（cols 65..2048，全部复用现有桶、无新 kernel）**：
+    按 16 行分块，host 只做 pad/搬运/行标量广播/Half max/sum 合并，
+    所有算术在 VPU 上：
+    - 65..128：`red.max.16x128` → `binary.sub`(n=2048) →
+      `unary560.exp`(n=2048) → `red.sum.16x128` → `binary.mul`(n=2048)，
+      **5 dispatch/块**；
+    - 129..1024：同上换成 `red.{max,sum}.16x1024` 与 n=16384，
+      **5 dispatch/块**；
+    - 1025..2048：两个 16×1024 半行，`red.max.16x1024`×2 → host 取最大 →
+      `binary.sub`(n=32768) → `unary560.exp`(n=32768) →
+      `red.sum.16x1024`×2 → host 求和 → `binary.mul`(n=32768)，
+      **7 dispatch/块**。
+    - 内部 host scratch（`g_sm_l_*`）为进程级按需增长并复用，无逐调用
+      malloc/泄漏（与 `g_red_in`/`g_sm_in` 同一约定）；`-inf→-1e30f`、
+      padding `-1e30f`，整行 -inf 输出 NaN（safe=0/1 均如此）。
 - `s600_vpu_bmm_f32`：**优先走跨 batch 合并路径**——把所有 batch 的
   `B*M*N` 行展开成 `(rows, Kp)`（`Kp` 为归约程序的物理列宽），用分块 f32
   `mul`（每块最大 131072 元素，对应新增的 `binary.mul` 65536/131072 桶）
@@ -576,9 +597,10 @@ python3 kernels/vpu/build_progs.py --caps <capture dir>
   7. reduce/softmax/bmm 是**组合/调度层 API**：
      - reduce 只覆盖已捕获的 (kind,rows,cols) 网格（见 §2.4），
        其余返回 -1；`min` 未收录进最终表（当前构建只有 sum/mean/max）；
-     - softmax 仅 f32、cols≤64；融合程序 `sm.<R>x64` 覆盖
-       R∈{1,8,16,128,256}，缺失时回退 5-dispatch 链；cols>64 需另行
-       分块/捕获（当前返回 -1）；
+     - softmax 仅 f32、cols≤2048：cols≤64 用融合 `sm.<R>x64`
+       （R∈{1,8,16,128,256}，缺失时回退 5-dispatch 链）；65..2048 用现有
+       `red`/`binary`/`unary560` 大桶组合（5/7 dispatch/16 行块）；
+       cols>2048 返回 -1；
      - bmm 覆盖 Qwen3 四个形状和 `M*N` 可放进已捕获行桶的形状。Qwen3：
        prefill 5 dispatch、decode QKᵀ 2、decode PV 3；只有
        `R == B*M*N` 且运行时提供 `hb_bpu_mem.h` 时走零拷贝 ext 路径，
