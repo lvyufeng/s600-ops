@@ -1,10 +1,11 @@
 /* test_own_rmsnorm.c -- board test for the self-reversed fused rmsnorm_f16
- * VPU kernel (s600_own_rmsnorm_*).
+ * VPU kernels (s600_own_rmsnorm_* = f32 accumulation / eps=1e-6, and the
+ * legacy f16-accumulation s600_own_rmsnorm_f16_* / eps=2^-14).
  *
- * y = x * w / sqrt(mean(x^2) + eps), eps = 2^-14 (kernel's f16 epsilon).
+ * y = x * w / sqrt(mean(x^2) + eps)
  * Checks every emitted bucket (single-row d=128/256/512/1024 and batched
- * D=128 rows=4/8/16) against a double-precision reference and reports the
- * on-device task time.
+ * D=128 rows=4/8/16) against a double-precision reference, reporting the
+ * max error in f16 ulps of the reference and the on-device task time.
  */
 #include "s600own.h"
 #include "s600ops.h"
@@ -15,8 +16,8 @@
 #include <string.h>
 
 #define IMG_LEN S600_VPU_IMAGE_LEN
-#define EPS 6.103515625e-05
-#define MAX_ERR 0.02
+#define EPS_F32 1e-6
+#define EPS_F16 6.103515625e-05
 
 static int g_fail;
 static uint32_t g_state = 0x1234567u;
@@ -65,17 +66,35 @@ static double f16_to_f64(uint16_t h)
     return s ? -v : v;
 }
 
-static int run_case(s600_ctx *ctx, int d, int rows, uint8_t *img)
+static double f16_ulp(double v)
+{
+    double a = v < 0.0 ? -v : v;
+    int e;
+    if (a < 6.103515625e-05) return 5.960464477539063e-08;
+    e = 0;
+    while (a >= 2.0) { a *= 0.5; ++e; }
+    while (a < 1.0) { a *= 2.0; --e; }
+    if (e >= 10) return (double)(1u << (unsigned)(e - 10));
+    return 1.0 / (double)(1u << (unsigned)(10 - e));
+}
+
+/* calls the chosen API variant; returns task_us, or -1 on failure */
+typedef int (*make_rows_fn)(int, int, s600_kernel_t *, uint8_t *);
+typedef size_t (*bs_rows_fn)(int, int);
+
+static int run_case(s600_ctx *ctx, int d, int rows, uint8_t *img,
+                    make_rows_fn mk, bs_rows_fn bsf, double eps,
+                    double max_ulp, const char *tag)
 {
     s600_kernel_t k;
-    size_t bs = s600_own_rmsnorm_rows_bufsize(d, rows);
+    size_t bs = bsf(d, rows);
     uint8_t *xb, *wb, *out;
     const void *ins[2];
     int rc, i, r, nin = 0;
-    double maxerr = 0.0, us = 0.0;
+    double maxulp = 0.0, maxerr = 0.0, us = 0.0;
 
-    if (bs == 0 || s600_own_rmsnorm_make_rows(d, rows, &k, img) != 0) {
-        printf("FAIL d=%d rows=%d: make failed\n", d, rows);
+    if (bs == 0 || mk(d, rows, &k, img) != 0) {
+        printf("FAIL %s d=%d rows=%d: make failed\n", tag, d, rows);
         return 1;
     }
     xb = xalign(bs);
@@ -97,7 +116,7 @@ static int run_case(s600_ctx *ctx, int d, int rows, uint8_t *img)
     rc = s600_run(ctx, &k, ins, (size_t)nin, out, bs, &us);
     s600_reset(ctx);
     if (rc != 0) {
-        printf("FAIL d=%d rows=%d: s600_run rc=%d\n", d, rows, rc);
+        printf("FAIL %s d=%d rows=%d: s600_run rc=%d\n", tag, d, rows, rc);
         free(xb); free(wb); free(out);
         return 1;
     }
@@ -108,7 +127,7 @@ static int run_case(s600_ctx *ctx, int d, int rows, uint8_t *img)
             double v = f16_to_f64(hx);
             ss += v * v;
         }
-        rstd = 1.0 / __builtin_sqrt(ss / (double)d + EPS);
+        rstd = 1.0 / __builtin_sqrt(ss / (double)d + eps);
         for (i = 0; i < d; ++i) {
             int j = r * d + i;
             uint16_t hx = (uint16_t)(xb[j * 2] | (xb[j * 2 + 1] << 8));
@@ -117,15 +136,18 @@ static int run_case(s600_ctx *ctx, int d, int rows, uint8_t *img)
             double ref = f16_to_f64(hx) * rstd * f16_to_f64(hw);
             double got = f16_to_f64(ho);
             double e = got - ref;
+            double u;
             if (e < 0.0) e = -e;
             if (e > maxerr) maxerr = e;
+            u = e / f16_ulp(ref);
+            if (u > maxulp) maxulp = u;
         }
     }
-    printf("%s d=%4d rows=%2d buf=%5zu task_us=%7.2f maxerr=%.5f\n",
-           maxerr <= MAX_ERR ? "OK  " : "FAIL", d, rows, bs, us, maxerr);
-    if (maxerr > MAX_ERR) ++g_fail;
+    printf("%s %-16s d=%4d rows=%2d buf=%5zu task_us=%7.2f maxerr=%.6f maxulp=%.2f\n",
+           maxulp <= max_ulp ? "OK  " : "FAIL", tag, d, rows, bs, us, maxerr, maxulp);
+    if (maxulp > max_ulp) ++g_fail;
     free(xb); free(wb); free(out);
-    return maxerr > MAX_ERR;
+    return maxulp > max_ulp;
 }
 
 int main(int argc, char **argv)
@@ -141,11 +163,13 @@ int main(int argc, char **argv)
     img = xalign(IMG_LEN);
     if (!ctx || !img) { fprintf(stderr, "init failed\n"); return 1; }
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc > 2) {
-        run_case(ctx, atoi(argv[1]), atoi(argv[2]), img);
-    } else {
-        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
-            run_case(ctx, cases[i][0], cases[i][1], img);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        run_case(ctx, cases[i][0], cases[i][1], img,
+                 s600_own_rmsnorm_make_rows, s600_own_rmsnorm_rows_bufsize,
+                 EPS_F32, 1.0, "f32 eps=1e-6");
+        run_case(ctx, cases[i][0], cases[i][1], img,
+                 s600_own_rmsnorm_f16_make_rows, s600_own_rmsnorm_f16_rows_bufsize,
+                 EPS_F16, 3.0, "f16 eps=2^-14");
     }
     s600_close(ctx);
     free(img);

@@ -374,3 +374,202 @@ def build_rmsnorm_rows_kernel(rows, shape):
     k['cap'] = 128 * rows
     k['name'] = 'own.rmsnorm.d128.r%d' % rows
     return k
+
+
+# ---------------------------------------------------------------------------
+# f32-accumulating rmsnorm: sum(x^2), mean, +eps=1e-6, sqrt, rec and the
+# weight multiply all in f32; only one f16 rounding on output (matches
+# torch's f32 RMSNorm closely).  CVT_FP16_FP32 converts the *even* f16 lanes
+# of a register to 64 f32 words; odd lanes are reached by shifting the f16
+# word right 16 bits first.  CVT_FP32_FP16 puts the f16 result in the low
+# half of each word; the odd result is shifted left 16 and ORed in.
+# ---------------------------------------------------------------------------
+CVT16 = 0x32800000      # imm base: f16 (even lanes) -> f32
+CVT32 = 0x2B000000      # imm base: f32 -> f16 (low half of each word)
+
+
+def f32op(e, op, dst, ra, rb, gap=6):
+    e.em(A.binop(op, dst, ra, rb, slot=0, f16=False), gap)
+
+
+def f32un(e, op, dst, src, gap=16):
+    e.em(A.unary(op, dst, src, slot=0, f16=False), gap)
+
+
+def cvt(e, base, dst, src, gap=8):
+    e.em(((base | src) & 0xFFFFFFFF, (0x200 | dst) & 0xFFFFFFFF), gap)
+
+
+def em_shr16(e, reg):
+    """reg >>= 16 (per 32-bit word, logical)."""
+    e.em(IC(ISHR, reg, reg, U_S7), 2)
+    e.em(IC(ISHR, reg, reg, U_S7), 2)
+    e.em(IC(ISHR, reg, reg, U_S2), 2)
+
+
+def em_shl16(e, reg):
+    e.em(IC(ISHL, reg, reg, U_S7), 2)
+    e.em(IC(ISHL, reg, reg, U_S7), 2)
+    e.em(IC(ISHL, reg, reg, U_S2), 2)
+
+
+def f32_consts(e, D):
+    """Build f32 1/D (v26) and eps=1e-6 (v27).  Clobbers v12..v19, v20..v25,
+    v28..v31 (and needs v2/v20 for the f16 constant helper)."""
+    e.em(I(ISUB, 20, 2, 2), 4)                       # v20 = 0
+    build_const_pair(e, 24, 0x3800, [16, 17, 18, 19, 21, 22, 23, 26, 27])  # 0.5 f16x2
+    cvt(e, CVT16, 12, 24)                            # v12 = f32 0.5
+    f32op(e, 'mul', 13, 12, 12)                      # h2  = 2^-2
+    f32op(e, 'mul', 14, 13, 13)                      # h4
+    f32op(e, 'mul', 15, 14, 14)                      # h8
+    f32op(e, 'mul', 16, 15, 15)                      # h16
+    f32op(e, 'mul', 17, 16, 14)                      # h20 = 2^-20
+    f32op(e, 'add', 18, 12, 12)                      # one = 1.0
+    # 1/D
+    if D == 128:
+        f32op(e, 'mul', 19, 14, 13)                  # 2^-6
+        f32op(e, 'mul', 26, 19, 12)                  # 2^-7
+    elif D == 256:
+        e.em(A.mov3(26, 15, 0), 4)
+    elif D == 512:
+        f32op(e, 'mul', 26, 15, 12)                  # 2^-9
+    else:
+        f32op(e, 'mul', 26, 15, 13)                  # 2^-10
+    # eps = 2^-20 * (1 + 2^-5 + 2^-6 + 2^-10 + 2^-11) = 1.0002e-6
+    f32op(e, 'mul', 19, 14, 12)                      # h5
+    f32op(e, 'mul', 22, 14, 13)                      # h6
+    f32op(e, 'mul', 23, 15, 13)                      # h10
+    f32op(e, 'add', 28, 18, 19)                      # 1 + h5
+    f32op(e, 'add', 28, 28, 22)
+    f32op(e, 'add', 28, 28, 23)
+    f32op(e, 'mul', 19, 23, 12)                      # h11
+    f32op(e, 'add', 28, 28, 19)
+    f32op(e, 'mul', 27, 17, 28)                      # eps
+
+
+def f32_mask(e):
+    """cross-call mask into v24 (mask, -1 in call2) / v25 (~mask)."""
+    e.em(IC(ISHL, 29, 1, U_S7), 4)
+    e.em(IC(ISHL, 29, 29, U_S7), 4)
+    e.em(IC(ISHL, 29, 29, U_S7), 4)
+    e.em(IC(IASHR, 30, 29, U_S3F), 4)
+    e.em(IC(IXOR, 29, 30, U_M1), 4)
+    e.em(A.mov3(24, 30, 0), 4)
+    e.em(A.mov3(25, 29, 0), 4)
+
+
+def f32_row_sum(e, off):
+    """v28 = sum_{i<128} x[i]^2 (f32) for the row at stream-A word off."""
+    e.em(LD(0, 8, 1, off), 8)
+    cvt(e, CVT16, 16, 8)                     # E = even lanes
+    em_shr16(e, 8)                           # x >>= 16
+    cvt(e, CVT16, 17, 8)                     # O = odd lanes
+    f32op(e, 'mul', 16, 16, 16)
+    f32op(e, 'mul', 17, 17, 17)
+    f32op(e, 'add', 16, 16, 17)
+
+
+def f32_accum(e, first):
+    if first:
+        e.em(A.mov3(28, 16, 0), 4)
+    else:
+        f32op(e, 'add', 28, 28, 16)
+
+
+def f32_reduce_rstd(e, D, scrw=0x3E00):
+    """v28 word0 sum -> v30 = broadcast f32 rstd (all 64 words)."""
+    for code in (0x80, 0x40, 0x20, 0x10, 0x08):
+        e.em(SH(29, 28, code, 0), 6)
+        f32op(e, 'add', 28, 28, 29)
+    e.em(SH(29, 28, 0x00, 1), 6)
+    f32op(e, 'add', 28, 28, 29)
+    f32op(e, 'mul', 28, 28, 26)              # mean
+    f32op(e, 'add', 28, 28, 27)              # mean + eps
+    f32un(e, 'sqrt', 28, 28, 16)
+    f32un(e, 'rec', 28, 28, 16)
+    e.em(ST(0, 1, 28, scrw + 63), 16)
+    e.em(LD(0, 29, 1, scrw), 8)
+    e.em(SH(30, 29, 0x80, 1), 6)
+    e.em(SH(30, 30, 0x80, 1), 8)
+
+
+def f32_scale_row(e, off_x, off_w, cross, keep_x_reg=None):
+    """v20 = packed f16 y for one row; v30 holds f32 rstd broadcast."""
+    e.em(LD(0, 8, 1, off_x), 8)
+    if cross:
+        e.em(A.mov3(10, 8, 0), 4)            # keep x f16 for select
+    cvt(e, CVT16, 16, 8)                     # E_x
+    em_shr16(e, 8)
+    cvt(e, CVT16, 17, 8)                     # O_x
+    e.em(LD(0, 9, 5, off_w), 8)
+    cvt(e, CVT16, 18, 9)                     # E_w
+    em_shr16(e, 9)
+    cvt(e, CVT16, 19, 9)                     # O_w
+    f32op(e, 'mul', 16, 16, 30)
+    f32op(e, 'mul', 16, 16, 18)
+    f32op(e, 'mul', 17, 17, 30)
+    f32op(e, 'mul', 17, 17, 19)
+    cvt(e, CVT32, 20, 16)                    # even -> low half
+    cvt(e, CVT32, 21, 17)                    # odd  -> low half
+    em_shl16(e, 21)
+    e.em(I(IOR, 20, 20, 21), 4)
+    if cross:
+        e.em(I(IAND, 20, 20, 24), 4)
+        e.em(I(IAND, 10, 10, 25), 4)
+        e.em(I(IOR, 20, 20, 10), 6)
+    e.em(ST(0, 1, 20, off_x), 8)
+
+
+def gen_body_f32(D, cross_call):
+    nch = D // 128
+    e = B()
+    f32_consts(e, D)
+    if cross_call:
+        f32_mask(e)
+    off = (lambda k: (0xFF00 + 0x40 * k) & 0xFFFF) if cross_call \
+        else (lambda k: 0x40 * k)
+    # sum of squares (serial over chunks)
+    for k in range(nch):
+        f32_row_sum(e, off(k))
+        f32_accum(e, k == 0)
+    f32_reduce_rstd(e, D)
+    # scale
+    for k in range(nch):
+        f32_scale_row(e, off(k), off(k), cross_call)
+    return e.b
+
+
+def gen_body_rows128_f32():
+    """D=128, 4 rows per ACU call (row r at word off 0x40*r)."""
+    e = B()
+    f32_consts(e, 128)
+    for r in range(4):
+        f32_row_sum(e, 0x40 * r)
+        f32_accum(e, True)
+        f32_reduce_rstd(e, 128)
+        f32_scale_row(e, 0x40 * r, 0x40 * r, False)
+    return e.b
+
+
+def build_rmsnorm_f32_kernel(D, shape):
+    sk = A.Skeleton('bin')
+    body = gen_body_f32(D, D == 1024)
+    tpl = sk.words(sk.assemble(body))
+    k = build_kernel_big(shape, tpl)
+    k['d'] = D
+    k['rows'] = 1
+    k['cap'] = D
+    k['name'] = 'own.rmsnorm.f32.d%d' % D
+    return k
+
+
+def build_rmsnorm_rows128_f32_kernel(rows, shape):
+    sk = A.Skeleton('bin')
+    body = gen_body_rows128_f32()
+    tpl = sk.words(sk.assemble(body))
+    k = build_kernel_big(shape, tpl)
+    k['d'] = 128
+    k['rows'] = rows
+    k['cap'] = 128 * rows
+    k['name'] = 'own.rmsnorm.f32.d128.r%d' % rows
+    return k

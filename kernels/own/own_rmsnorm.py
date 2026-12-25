@@ -25,15 +25,25 @@ BATCH = [(4, "bin256"), (8, "bin512"), (16, "bin1024")]
 
 def build_progs():
     progs = []
-    for d, sh in SINGLE:
-        k = R.build_rmsnorm_kernel(d, sh)
-        k["d"] = d
-        k["rows"] = 1
-        progs.append(k)
-    for rows, sh in BATCH:
-        progs.append(R.build_rmsnorm_rows_kernel(rows, sh))
+    for variant in ("f32", "f16"):
+        for d, sh in SINGLE:
+            if variant == "f32":
+                k = R.build_rmsnorm_f32_kernel(d, sh)
+            else:
+                k = R.build_rmsnorm_kernel(d, sh)
+            k["d"] = d
+            k["rows"] = 1
+            k["var"] = variant
+            progs.append(k)
+        for rows, sh in BATCH:
+            if variant == "f32":
+                k = R.build_rmsnorm_rows128_f32_kernel(rows, sh)
+            else:
+                k = R.build_rmsnorm_rows_kernel(rows, sh)
+            k["var"] = variant
+            progs.append(k)
     for k in progs:
-        k["tag"] = "d%d_r%d" % (k["d"], k["rows"])
+        k["tag"] = "%s_d%d_r%d" % (k["var"], k["d"], k["rows"])
     return progs
 
 
@@ -102,39 +112,27 @@ def emit_c(path):
     L.append("    size_t nreloc;")
     L.append("} own_rms_prog_t;")
     L.append("")
-    L.append("static const own_rms_prog_t own_rms_progs[] = {")
-    for k in progs:
-        tag = k["tag"]
-        L.append('    { %d, %d, "%s", own_rms_img_%s, %du, own_rms_blob_%s, %du,'
-                 % (k["d"], k["rows"], k["name"], tag, len(k["image"]), tag, len(k["blob"])))
-        L.append("      own_rms_bufs_%s, %du, own_rms_patches_%s, %du, own_rms_reloc_%s, %du },"
-                 % (tag, len(k["bufs"]), tag, len(k["patches"]), tag, len(k["reloc"])))
-    L.append("};")
-    L.append("")
-    L.append("static const own_rms_prog_t *own_rms_pick(int d, int rows)")
+    for variant in ("f32", "f16"):
+        vp = [k for k in progs if k["var"] == variant]
+        L.append("static const own_rms_prog_t own_rms_%s_progs[] = {" % variant)
+        for k in vp:
+            tag = k["tag"]
+            L.append('    { %d, %d, "%s", own_rms_img_%s, %du, own_rms_blob_%s, %du,'
+                     % (k["d"], k["rows"], k["name"], tag, len(k["image"]), tag, len(k["blob"])))
+            L.append("      own_rms_bufs_%s, %du, own_rms_patches_%s, %du, own_rms_reloc_%s, %du },"
+                     % (tag, len(k["bufs"]), tag, len(k["patches"]), tag, len(k["reloc"])))
+        L.append("};")
+        L.append("")
+    L.append("static const own_rms_prog_t *own_rms_pick(const own_rms_prog_t *tab, size_t n, int d, int rows)")
     L.append("{")
     L.append("    size_t i;")
-    L.append("    for (i = 0; i < sizeof(own_rms_progs) / sizeof(own_rms_progs[0]); ++i)")
-    L.append("        if (own_rms_progs[i].d == d && own_rms_progs[i].rows == rows)")
-    L.append("            return &own_rms_progs[i];")
+    L.append("    for (i = 0; i < n; ++i)")
+    L.append("        if (tab[i].d == d && tab[i].rows == rows) return &tab[i];")
     L.append("    return NULL;")
     L.append("}")
     L.append("")
-    L.append("size_t s600_own_rmsnorm_bufsize(int d)")
+    L.append("static int own_rms_make(const own_rms_prog_t *p, s600_kernel_t *out, uint8_t *img)")
     L.append("{")
-    L.append("    return s600_own_rmsnorm_rows_bufsize(d, 1);")
-    L.append("}")
-    L.append("")
-    L.append("size_t s600_own_rmsnorm_rows_bufsize(int d, int rows)")
-    L.append("{")
-    L.append("    const own_rms_prog_t *p = own_rms_pick(d, rows);")
-    L.append("    if (!p) return 0;")
-    L.append("    return (size_t)p->bufs[0].size;")
-    L.append("}")
-    L.append("")
-    L.append("int s600_own_rmsnorm_make_rows(int d, int rows, s600_kernel_t *out, uint8_t *img)")
-    L.append("{")
-    L.append("    const own_rms_prog_t *p = own_rms_pick(d, rows);")
     L.append("    if (!p || !out || !img) return -1;")
     L.append("    memset(img, 0, S600_VPU_IMAGE_LEN);")
     L.append("    memcpy(img, p->image, p->image_len);")
@@ -153,16 +151,35 @@ def emit_c(path):
     L.append("    return 0;")
     L.append("}")
     L.append("")
-    L.append("int s600_own_rmsnorm_make_n(int d, s600_kernel_t *out, uint8_t *img)")
-    L.append("{")
-    L.append("    return s600_own_rmsnorm_make_rows(d, 1, out, img);")
-    L.append("}")
-    L.append("")
-    L.append("int s600_own_rmsnorm_make(s600_kernel_t *out, uint8_t *img)")
-    L.append("{")
-    L.append("    return s600_own_rmsnorm_make_rows(1024, 1, out, img);")
-    L.append("}")
-    L.append("")
+    for variant, pfx in (("f32", "s600_own_rmsnorm_"), ("f16", "s600_own_rmsnorm_f16_")):
+        tab = "own_rms_%s_progs" % variant
+        n = "sizeof(own_rms_%s_progs) / sizeof(own_rms_%s_progs[0])" % (variant, variant)
+        L.append("size_t %srows_bufsize(int d, int rows)" % pfx)
+        L.append("{")
+        L.append("    const own_rms_prog_t *p = own_rms_pick(%s, %s, d, rows);" % (tab, n))
+        L.append("    return p ? (size_t)p->bufs[0].size : 0;")
+        L.append("}")
+        L.append("")
+        L.append("size_t %sbufsize(int d)" % pfx)
+        L.append("{")
+        L.append("    return %srows_bufsize(d, 1);" % pfx)
+        L.append("}")
+        L.append("")
+        L.append("int %smake_rows(int d, int rows, s600_kernel_t *out, uint8_t *img)" % pfx)
+        L.append("{")
+        L.append("    return own_rms_make(own_rms_pick(%s, %s, d, rows), out, img);" % (tab, n))
+        L.append("}")
+        L.append("")
+        L.append("int %smake_n(int d, s600_kernel_t *out, uint8_t *img)" % pfx)
+        L.append("{")
+        L.append("    return %smake_rows(d, 1, out, img);" % pfx)
+        L.append("}")
+        L.append("")
+        L.append("int %smake(s600_kernel_t *out, uint8_t *img)" % pfx)
+        L.append("{")
+        L.append("    return %smake_rows(1024, 1, out, img);" % pfx)
+        L.append("}")
+        L.append("")
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w") as f:
         f.write("\n".join(L))
