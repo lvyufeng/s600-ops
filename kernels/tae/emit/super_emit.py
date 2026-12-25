@@ -530,214 +530,380 @@ DEFAULT_CLUSTER_REGS = [
 ARG_ROLE = {2: "A", 4: "B", 5: "ro", 6: "C"}
 
 
+def _own_build_image_large(OA, shape_key, template_bytes, cmd_patch=None):
+    """Build an own VPU packet image allowing templates over the 0x8000 limit."""
+    import struct as _st
+    sh = OA.T.SHAPES[shape_key]
+    text = OA.G.build_acu_text(sh["text"], OA.CMD_OFF)
+    shape_cmd = sh["cmd"]
+    if cmd_patch:
+        c = bytearray(shape_cmd)
+        for i in range(len(c) // 8):
+            reg = _st.unpack_from("<I", c, i * 8)[0]
+            if reg in cmd_patch:
+                _st.pack_into("<I", c, i * 8 + 4, cmd_patch[reg] & 0xFFFFFFFF)
+        shape_cmd = bytes(c)
+    cmd = OA.G.build_cmd(shape_cmd, OA.TPL_OFF)
+    ro = OA.G.build_rodata(sh)
+    tpl_off = 0x4000
+    ro_off = (tpl_off + len(template_bytes) + 0xFF) & ~0xFF
+    # the builder returns these via the image; recompute image layout the same
+    # way own_asm does but with tpl_off=0x4000 and a later rodata (cmd/tpl
+    # relocs are patched by the caller from the cmd block itself).
+    img_len = max(OA.IMG_LEN, ro_off + len(ro) + 0x1000)
+    img = bytearray((img_len + 0xFF) & ~0xFF)
+    img[OA.TEXT_OFF:OA.TEXT_OFF + len(text)] = text
+    img[OA.CMD_OFF:OA.CMD_OFF + len(cmd)] = cmd
+    img[tpl_off:tpl_off + len(template_bytes)] = template_bytes
+    img[ro_off:ro_off + len(ro)] = ro
+    reloc = []
+    for i in range(len(text) // 8):
+        imm, opw = _st.unpack_from("<II", text, i * 8)
+        if opw == 0xF8C10001 and (imm >> 28) == 1:
+            reloc.append((OA.TEXT_OFF + i * 8, 0))
+    for i in range(len(cmd) // 8):
+        reg, _v = _st.unpack_from("<II", cmd, i * 8)
+        if reg == 0xF0003048:
+            reloc.append((OA.CMD_OFF + i * 8 + 4, 0))
+        elif reg == 0xF000401C:
+            reloc.append((OA.CMD_OFF + i * 8 + 4, 1))
+    reloc.sort()
+    return bytes(img), reloc
+
+
 class SuperEmitter:
+    """Compose TAE (qwen_i8) and VPU (own kernel) segments into one task."""
+
     def __init__(self, model_path=None):
         self.emu = AcuEmitter(model_path) if model_path else AcuEmitter()
         self.model = self.emu.model
         self.ro_q = self.model["rodata_q"]
+        self._segs = {}
 
-    # -- low level helpers -------------------------------------------------
-    def _load_segment(self, shape, scales=None):
-        """Emit one compact qwen_i8 packet and return its text + metadata."""
+    # -- segment loaders ---------------------------------------------------
+    def load_tae(self, shape, scales=None):
         M, K, N = shape
         ker = self.emu.emit(M, K, N, scales=scales, compact=True)
         acu = ker.layout["acu_off"]
         tb = ker.layout["text_bytes"]
-        ops = list(struct.unpack_from("<%dI" % (tb // 8), ker.image, acu)[0::2])
-        imms = list(struct.unpack_from("<%dI" % (tb // 8), ker.image, acu + 4)[0::2])
-        # NOTE: struct.unpack_from with offset+stride above is wrong for interleaved
         raw = struct.unpack_from("<%dI" % (tb // 4), ker.image, acu)
         imms = list(raw[0::2])
         ops = list(raw[1::2])
-        # rodata record (per channel) comes from the packet's ro_off
         ro_off = ker.layout["ro_off"]
-        ro_rec = struct.unpack_from("<4f", ker.image, ro_off)
+        ro_rec = list(struct.unpack_from("<4f", ker.image, ro_off))
+        bufs = [tuple(x) for x in ker.bufs]     # idx 0=B, 1=A, 2=C
         return {
-            "shape": (M, K, N),
-            "M": M, "K": K, "N": N,
-            "ops": ops, "imms": imms,
-            "text_bytes": tb,
-            "ro_off": ro_off,
-            "ro_rec": list(ro_rec),
-            "bufs": [tuple(x) for x in ker.bufs],
-            "name": ker.name,
+            "kind": "tae", "shape": (M, K, N), "M": M, "K": K, "N": N,
+            "ops": ops, "imms": imms, "text_bytes": tb,
+            "ro": {"N": N, "rec": ro_rec, "bytes": None},
+            "ro_size": N * 16,
+            "buf_sizes": {"B": bufs[0][1], "A": bufs[1][1], "C": bufs[2][1]},
+            "args": {2: "A", 4: "B", 5: "ro", 6: "C"},
         }
 
-    def _rewrite_args(self, ops, imms, arg_map):
-        """Rewrite setup-group GPR args (reg 0x18, sub 0) for one segment."""
-        ops = list(ops)
-        for i, op in enumerate(ops):
-            if ((op >> 20) & 0xFF) == 0x18 and ((op >> 16) & 0xF) == 0:
-                arg = op & 0xFFFF
-                if arg in arg_map:
-                    ops[i] = (op & 0xFFFF0000) | (arg_map[arg] & 0xFFFF)
-        return ops
+    def load_vpu(self, shape_key, template_bytes, ro_off=None,
+                 cmd_patch=None):
+        """Build an own VPU kernel packet and extract its composable parts."""
+        own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+        if own_dir not in sys.path:
+            sys.path.insert(0, own_dir)
+        import own_asm as OA  # noqa: E402
+        import struct as _st
+        sh = OA.T.SHAPES[shape_key]
+        img, reloc = _own_build_image_large(OA, shape_key, template_bytes,
+                                            cmd_patch=cmd_patch)
+        text_len = len(sh["text"])
+        text = bytes(img[0x1000:0x1000 + text_len])
+        cmd = bytes(img[0x3000:0x3100])
+        tpl = bytes(template_bytes)
+        if ro_off is None:
+            ro_off = (0x4000 + len(tpl) + 0xFF) & ~0xFF
+        ro = bytes(img[ro_off:ro_off + sh["ro_words"] * 4])
+        # own kernel memspace order: [text, buf2, buf1, ro, buf0] with
+        # GPRs [6,5,4,2,3]: arg 2 -> buf0, 4 -> ro, 5 -> buf1, 6 -> buf2.
+        # square buffers (bin/f16un) have buf_size for all three buffers.
+        bufs = [(0, sh["buf_size"], 1), (1, sh["buf_size"], 1),
+                (2, sh["buf_size"], 2)]
+        return {
+            "kind": "vpu", "shape_key": shape_key,
+            "text": text, "text_bytes": text_len,
+            "cmd": cmd, "tpl": tpl, "ro": {"bytes": ro, "size": len(ro),
+                                            "rec": None, "N": 0},
+            "ro_size": len(ro),
+            "buf_sizes": {"b0": bufs[0][1], "b1": bufs[1][1],
+                          "b2": bufs[2][1]},
+            "args": {2: "b0", 4: "ro", 5: "b1", 6: "b2"},
+            "bufs": bufs,
+            "packet_reloc": reloc,
+        }
 
-    def emit(self, segments, name="tae_super", cluster_regs=None, mode="concat",
-             image_align=0x100):
-        """Compose multiple TAE segments into one task.
+    def load_vpu_single(self, shape_key, template_bytes, ro_off=None,
+                        cmd_patch=None, text_bytes=None):
+        """Load ONLY the first ACU call of an own VPU kernel (one bin chunk).
 
-        segments: list of dicts:
-          {"shape": (M,K,N), "scales": optional list, "a": buf_idx, "b": buf_idx,
-           "c": buf_idx, "cluster": 0, "ro_share": None or key}
-        cluster_regs: list of dicts {"A","B","ro","C"} -> GPR reg per cluster.
-          The first cluster defaults to the original qwen i8 binding
-          A=2,B=4,ro=5,C=6.
-        mode:
-          "concat": keep every segment's program verbatim (each starts with
-                    START and ends with FIN+S4).
+        own text prologue:  f8300001 (start)
+                            ... first ACU call ...
+                            fc000000 imm=0x100 (barrier)
+                            ... per-chunk loop (calls >= 2 for bin512/1024) ...
+        For a float shape a single call is enough when the template operates
+        on one 64-word chunk (e.g. rmsnorm row pass of 128 words uses 2 calls
+        -> use the bin128 shape whose whole n = 64?  No: binN is word count;
+        bin64 = 64 words = 256 B = one call for D=128 f32).
         """
-        if cluster_regs is None:
-            cluster_regs = [dict(DEFAULT_CLUSTER_REGS[0])]
-        loaded = [self._load_segment(s["shape"], s.get("scales")) for s in segments]
+        own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+        if own_dir not in sys.path:
+            sys.path.insert(0, own_dir)
+        import own_asm as OA  # noqa: E402
+        sh = OA.T.SHAPES[shape_key]
+        img, reloc = _own_build_image_large(OA, shape_key, template_bytes,
+                                            cmd_patch=cmd_patch)
+        full = bytes(img[0x1000:0x1000 + len(sh["text"])])
+        # cut at the first barrier (fc000000 reg=c0)
+        cut = None
+        for i in range(len(full) // 8):
+            imm, op = struct.unpack_from("<II", full, i * 8)
+            if op == 0xFC000000:
+                cut = (i + 1) * 8
+                break
+        if cut is None or cut % 16:
+            raise SystemExit("cannot find 16B-aligned barrier in own text")
+        if text_bytes is not None and cut != text_bytes:
+            raise SystemExit("barrier cut %d != requested %d" %
+                             (cut, text_bytes))
+        text = full[:cut] + bytes(16)  # 16B pad for safety
+        text = text[:cut]  # keep exactly cut bytes; cut is 16B multiple
+        cmd = bytes(img[0x3000:0x3100])
+        tpl = bytes(template_bytes)
+        if ro_off is None:
+            ro_off = (0x4000 + len(tpl) + 0xFF) & ~0xFF
+        ro = bytes(img[ro_off:ro_off + sh["ro_words"] * 4])
+        return {
+            "kind": "vpu", "shape_key": shape_key,
+            "text": text, "text_bytes": len(text),
+            "cmd": cmd, "tpl": tpl,
+            "ro": {"bytes": ro, "size": len(ro), "rec": None, "N": 0},
+            "ro_size": len(ro),
+            "buf_sizes": {"b0": sh["buf_size"], "b1": sh["buf_size"],
+                          "b2": sh["buf_size"]},
+            "args": {2: "b0", 4: "ro", 5: "b1", 6: "b2"},
+            "packet_reloc": reloc,
+        }
 
-        # ---- shared rodata regions --------------------------------------
-        ro_regions = []      # list of dict(rep)
-        ro_map = {}          # key -> index
-        for seg, ld in zip(segments, loaded):
-            key = seg.get("ro_share")
-            if key is None:
-                key = ("shape", ld["shape"])
+    # -- composition -------------------------------------------------------
+    def emit(self, segspecs, name="tae_super"):
+        """Compose a super-task.
+
+        segspecs: list of segment dicts.  Common keys:
+          "gpr": {role: gpr_reg}   (TAE roles: A,B,C,ro; VPU roles: b0,b1,b2,ro)
+          "buf": {role: buf_index} (TAE: A,B,C; VPU: b0,b1,b2)
+          "ro_key": hashable key for sharing an identical rodata block
+          "dtype": "tae" (default) | "vpu"
+          tae: "shape": (M,K,N), optional "scales"
+          vpu: "shape_key", "template_bytes" or "template" (bytes),
+               optional "cmd_patch"
+        """
+        loaded = []
+        for sp in segspecs:
+            if sp.get("dtype") in ("vpu", "vpu_single") or sp.get("kind") == "vpu":
+                tpl = sp.get("template_bytes", sp.get("template"))
+                if tpl is None:
+                    raise SystemExit("vpu segment needs template_bytes")
+                if sp.get("dtype") == "vpu_single":
+                    ld = self.load_vpu_single(sp["shape_key"], tpl,
+                                              ro_off=sp.get("ro_off"),
+                                              cmd_patch=sp.get("cmd_patch"))
+                else:
+                    ld = self.load_vpu(sp["shape_key"], tpl,
+                                       ro_off=sp.get("ro_off"),
+                                       cmd_patch=sp.get("cmd_patch"))
+                ld["spec"] = sp
+            else:
+                ld = self.load_tae(sp["shape"], sp.get("scales"))
+                ld["spec"] = sp
+            loaded.append(ld)
+
+        # ---- rodata regions (per distinct ro_key) ------------------------
+        ro_regions = []
+        ro_map = {}
+        for ld in loaded:
+            sp = ld["spec"]
+            if "ro_key" in sp and sp["ro_key"] is not None:
+                key = sp["ro_key"]
+            elif ld["kind"] == "tae":
+                key = ("tae", ld["shape"], tuple(ld["ro"]["rec"]))
+            else:
+                key = ("vpu", sum(1 for x in loaded[:loaded.index(ld)]
+                                  if x["kind"] == "vpu"))
+            ld["ro_key"] = key
             if key not in ro_map:
                 ro_map[key] = len(ro_regions)
-                ro_regions.append({"N": ld["N"], "rec": ld["ro_rec"]})
-        # If two segments with the same N share one rodata region but have
-        # different ro_rec (different per-channel scales) this would be a bug.
-        for seg, ld in zip(segments, loaded):
-            key = seg.get("ro_share")
-            if key is None:
-                key = ("shape", ld["shape"])
-            reg = ro_regions[ro_map[key]]
-            if reg["N"] != ld["N"]:
-                raise SystemExit("ro_share %r: N mismatch" % (key,))
-            if seg.get("scales") is not None and reg["rec"] != ld["ro_rec"]:
-                # only one variant per key is allowed
-                raise SystemExit("ro_share %r: scales mismatch" % (key,))
+                if ld["kind"] == "tae":
+                    ro_regions.append({"N": ld["ro"]["N"], "rec": ld["ro"]["rec"],
+                                       "bytes": None,
+                                       "size": ld["ro"]["N"] * 16})
+                else:
+                    ro_regions.append({"N": 0, "rec": None,
+                                       "bytes": ld["ro"]["bytes"],
+                                       "size": ld["ro"]["size"]})
 
-        # ---- buffer sets --------------------------------------------------
-        # each cluster has A/B/C buffer indices; ro is shared per ro region.
-        clusters = {}
-        for seg, ld in zip(segments, loaded):
-            cl = seg.get("cluster", 0)
-            if cl not in clusters:
-                clusters[cl] = {"A": seg["a"], "B": seg["b"], "C": seg["c"]}
-            else:
-                for role in ("A", "B", "C"):
-                    if clusters[cl][role] != seg[role]:
-                        raise SystemExit("cluster %r: %s buffer mismatch" % (cl, role))
-                # note: buffers are per-cluster; allow shared weight buffer by
-                # giving both clusters the same b index (separate memspace).
-
-        # ---- image layout -------------------------------------------------
-        # text first (>= 0x1000), then rodata blocks, all 0x100 aligned
+        # ---- text layout + VPU sub-blocks --------------------------------
         text_off = 0x1000
-        seg_text = []
         cur = text_off
+        seg_text = []
         for ld in loaded:
-            # 16B alignment per segment
-            assert ld["text_bytes"] % 16 == 0
+            assert ld["text_bytes"] % 16 == 0, "segment text not 16B aligned"
             seg_text.append(cur)
             cur += ld["text_bytes"]
         text_total = cur - text_off
-        ro_blocks = []
         cur = (cur + 0xFF) & ~0xFF
-        for reg in ro_regions:
-            ro_blocks.append({"delta": cur, "size": reg["N"] * 16,
-                              "N": reg["N"], "rec": reg["rec"]})
-            cur += reg["N"] * 16
+        # per-VPU segment cmd / template blocks
+        for ld in loaded:
+            if ld["kind"] != "vpu":
+                continue
+            tpl_len = len(ld["tpl"])
+            cmd_len = len(ld["cmd"])
+            ld["cmd_off"] = cur
+            cur += (cmd_len + 0x1F) & ~0x1F
+            cur = (cur + 0xFF) & ~0xFF
+            ld["tpl_off"] = cur
+            cur += (tpl_len + 0xFF) & ~0xFF
+            cur = 0xFF & (cur + 0x7F) if False else ((cur + 0xFF) & ~0xFF)
+        # rodata blocks
+        for rb in ro_regions:
+            rb["delta"] = cur
+            cur += (rb["size"] + 0xFF) & ~0xFF
         image_len = (cur + 0xFFF) & ~0xFFF
         if image_len < 0x2000:
             image_len = 0x2000
 
         img = bytearray(image_len)
-        for reg in ro_blocks:
-            for c in range(reg["N"]):
-                struct.pack_into("<4f", img, reg["delta"] + c * 16, *reg["rec"])
+        for rb in ro_regions:
+            if rb["bytes"] is not None:
+                img[rb["delta"]:rb["delta"] + rb["size"]] = rb["bytes"]
+            else:
+                for c in range(rb["N"]):
+                    struct.pack_into("<4f", img, rb["delta"] + c * 16, *rb["rec"])
 
         # ---- ACU text -----------------------------------------------------
-        seg_ops = []
-        for si, (seg, ld) in enumerate(zip(segments, loaded)):
-            cl = seg.get("cluster", 0)
-            regs = cluster_regs[cl]
-            ro_idx = ro_map[seg.get("ro_share") or ("shape", ld["shape"])]
-            # maps original qwen i8 arg -> new GPR reg
-            arg_map = {
-                2: regs["A"],
-                4: regs["B"],
-                5: regs["ro"] if "ro" in regs else regs["A"],
-                6: regs["C"],
-            }
-            ops = self._rewrite_args(ld["ops"], ld["imms"], arg_map)
-            imms = list(ld["imms"])
-            if mode == "concat":
-                seg_ops.append((ops, imms))
-            else:
-                raise SystemExit("unsupported mode %r" % (mode,))
-
-        # concatenate + compensate nothing (addresses are blob-relative)
         all_ops, all_imms = [], []
-        for ops, imms in seg_ops:
+        relocs = []
+        for ld, toff in zip(loaded, seg_text):
+            sp = ld["spec"]
+            if ld["kind"] == "tae":
+                ops = list(ld["ops"])
+                imms = list(ld["imms"])
+                # rewrite F5 GPR args per segment
+                arg_map = {}
+                for oarg, role in ld["args"].items():
+                    if role in sp["gpr"]:
+                        arg_map[oarg] = sp["gpr"][role]
+                for i, op in enumerate(ops):
+                    if ((op >> 20) & 0xFF) in (0x18, 0x98) and ((op >> 16) & 0xF) == 0:
+                        a = op & 0xFFFF
+                        if a in arg_map:
+                            ops[i] = (op & 0xFFFF0000) | (arg_map[a] & 0xFFFF)
+            else:
+                text = bytearray(ld["text"])
+                # rewrite F5 GPR args
+                arg_map = {}
+                for oarg, role in ld["args"].items():
+                    if role in sp["gpr"]:
+                        arg_map[oarg] = sp["gpr"][role]
+                ops, imms = [], []
+                for i in range(len(text) // 8):
+                    imm, op = struct.unpack_from("<II", text, i * 8)
+                    if ((op >> 20) & 0xFF) in (0x18, 0x98) and ((op >> 16) & 0xF) == 0:
+                        a = op & 0xFFFF
+                        if a in arg_map:
+                            op = (op & 0xFFFF0000) | (arg_map[a] & 0xFFFF)
+                    ops.append(op)
+                    imms.append(imm)
+                # patch VPU call imm -> this segment's cmd block, add reloc
+                for i in range(len(ops)):
+                    if ops[i] == 0xF8C10001 and (imms[i] >> 28) == 1:
+                        imms[i] = 0x10000000 | (ld["cmd_off"] >> 4)
+                        relocs.append((toff + i * 8, 0))
+                # place cmd block, patch template pointers, add relocs
+                cmd = bytearray(ld["cmd"])
+                for i in range(len(cmd) // 8):
+                    reg = struct.unpack_from("<I", cmd, i * 8)[0]
+                    if reg == 0xF0003048:
+                        struct.pack_into("<I", cmd, i * 8 + 4,
+                                         0x10000000 | (ld["tpl_off"] >> 4))
+                        relocs.append((ld["cmd_off"] + i * 8 + 4, 0))
+                    elif reg == 0xF000401C:
+                        struct.pack_into("<I", cmd, i * 8 + 4,
+                                         0x01000000 | (ld["tpl_off"] >> 8))
+                        relocs.append((ld["cmd_off"] + i * 8 + 4, 1))
+                img[ld["cmd_off"]:ld["cmd_off"] + len(cmd)] = cmd
+                img[ld["tpl_off"]:ld["tpl_off"] + len(ld["tpl"])] = ld["tpl"]
             all_ops += ops
             all_imms += imms
         if len(all_ops) & 1:
-            # keep ACU text 16B aligned: pad with FLAG(0) before trailing S4
-            raise SystemExit("odd total instruction count; add padding")
-        a = text_off
+            raise SystemExit("odd total instruction count")
         raw = []
         for imm, op in zip(all_imms, all_ops):
             raw.append(imm)
             raw.append(op)
-        img[a:a + len(raw) * 4] = struct.pack("<%dI" % len(raw), *raw)
+        img[text_off:text_off + len(raw) * 4] = struct.pack(
+            "<%dI" % len(raw), *raw)
         text_bytes = len(all_ops) * 8
+        relocs.sort()
 
-        # ---- memspaces -----------------------------------------------------
-        # ms0 = text (delta = text_off)
-        # then for each cluster: C, B, A ; then each rodata region
+        # ---- memspaces / GPR bindings -------------------------------------
+        # A GPR register is the identity of a (kind, buf/ro) binding.
+        reg_bind = {}        # reg -> ("buf", buf_idx, size) | ("ro", ro_key)
         memspaces = [{"kind": "text", "size": text_bytes, "delta": text_off}]
         gprs = []
-        # special "end" GPR is appended at the end
-        def add_ms(ms, reg):
+        order = []
+
+        def add_binding(reg, kind, obj, size):
+            key = (kind, obj)
+            if reg in reg_bind:
+                if reg_bind[reg][:2] != key:
+                    raise SystemExit(
+                        "GPR %d bound to %r and %r" % (reg, reg_bind[reg], key))
+                return
+            reg_bind[reg] = (key[0], key[1], size)
+            if kind == "buf":
+                ms = {"kind": "buf", "size": size, "buf": obj}
+            else:
+                rb = ro_regions[obj]
+                ms = {"kind": "rodata", "size": rb["size"],
+                      "delta": rb["delta"]}
             memspaces.append(ms)
             gprs.append((reg, 1, len(memspaces) - 1))
+            order.append(reg)
 
-        # cluster order derived from segments order
-        cl_order = []
-        for seg in segments:
-            cl = seg.get("cluster", 0)
-            if cl not in cl_order:
-                cl_order.append(cl)
-        for cl in cl_order:
-            regs = cluster_regs[cl]
-            bufs = clusters[cl]
-            csz = [b[1] for b in loaded[0]["bufs"]] if False else None
-            # buffer descriptors come from the emitted packet of the first
-            # segment of this cluster (sizes are shape-dependent)
-            first_ld = None
-            for seg, ld in zip(segments, loaded):
-                if seg.get("cluster", 0) == cl:
-                    first_ld = ld
-                    break
-            bd = {b[0]: b[1] for b in first_ld["bufs"]}
-            # packet buffer roles: idx 0=B, 1=A, 2=C
-            add_ms({"kind": "buf", "size": bd[2], "buf": bufs["C"]}, regs["C"])
-            add_ms({"kind": "buf", "size": bd[0], "buf": bufs["B"]}, regs["B"])
-            add_ms({"kind": "buf", "size": bd[1], "buf": bufs["A"]}, regs["A"])
-        # rodata regions (one memspace each, bound to each cluster's ro reg)
-        for ri, rb in enumerate(ro_blocks):
-            # bind to the ro reg of the first cluster that uses it, else first
-            used_cl = None
-            for seg, ld in zip(segments, loaded):
-                idx = ro_map[seg.get("ro_share") or ("shape", ld["shape"])]
-                if idx == ri:
-                    used_cl = seg.get("cluster", 0)
-                    break
-            regs = cluster_regs[used_cl if used_cl is not None else cl_order[0]]
-            add_ms({"kind": "rodata", "size": rb["size"], "delta": rb["delta"]},
-                   regs["ro"])
-        # special entry last
+        for ld in loaded:
+            sp = ld["spec"]
+            gpr = sp["gpr"]
+            buf = sp.get("buf", {})
+            for role, reg in gpr.items():
+                if role == "ro":
+                    rkey = ld.get("ro_key")
+                    ridx = ro_map.get(rkey)
+                    if ridx is None:
+                        raise SystemExit("ro_key %r not found" % (rkey,))
+                    rb = ro_regions[ridx]
+                    # resolve region index: ro_map maps key->idx
+                    add_binding(reg, "ro", ridx, rb["size"])
+                else:
+                    bi = buf[role]
+                    size = ld["buf_sizes"][role]
+                    add_binding(reg, "buf", bi, size)
         gprs.append((3, 2, 0xFFFF))
 
-        # ---- blob + patches ------------------------------------------------
+        # ---- buffer table ----------------------------------------------------
+        bufs = {}
+        for ld in loaded:
+            sp = ld["spec"]
+            for role, bi in sp.get("buf", {}).items():
+                bufs[bi] = (bi, ld["buf_sizes"][role],
+                            2 if role in ("C", "b2") else 1)
+        buflist = [bufs[k] for k in sorted(bufs)]
+
+        # ---- blob ------------------------------------------------------------
         tmpls = load_detail_templates()
         if len(gprs) == 5:
             det = patch_detail_gprs(tmpls["5"], gprs)
@@ -746,38 +912,17 @@ class SuperEmitter:
         else:
             det = extend_detail_gprs(tmpls["6"], gprs)
         blob, patches = build_blob(memspaces, gprs, detail=det)
-
-        # ---- buffers table --------------------------------------------------
-        # indices may be sparse across clusters; collect from emitted packets
-        bufs = {}
-        for seg, ld in zip(segments, loaded):
-            for idx, size, usage in ld["bufs"]:
-                # map role buffers: use cluster-specific indices
-                pass
-        # caller-provided buffer indices may exceed the packet's (0,1,2);
-        # sizes are derived per role from the first segment's packet
-        for cl in cl_order:
-            regs = cluster_regs[cl]
-            bufs_ = clusters[cl]
-            first_ld = None
-            for seg, ld in zip(segments, loaded):
-                if seg.get("cluster", 0) == cl:
-                    first_ld = ld
-                    break
-            bd = {b[0]: b[1] for b in first_ld["bufs"]}
-            # packet bufs: idx 0=B, 1=A, 2=C
-            bufs[bufs_["B"]] = (bufs_["B"], bd[0], 1)
-            bufs[bufs_["A"]] = (bufs_["A"], bd[1], 1)
-            bufs[bufs_["C"]] = (bufs_["C"], bd[2], 2)
-        buflist = [bufs[k] for k in sorted(bufs)]
-
-        layout = {"text_off": text_off, "ro_off": ro_blocks[0]["delta"],
-                  "ro_blocks": ro_blocks, "seg_text": seg_text,
-                  "text_bytes": text_bytes,
-                  "acu_off": text_off}
-        M0, K0, N0 = segments[0]["shape"]
-        ker = EmittedKernel(name, M0, K0, N0, bytes(img), blob,
-                            buflist, patches, [], layout, "super_tae",
+        # relocate blob patches: build_blob addresses are final
+        M0, K0, N0 = (loaded[0]["shape"] if loaded[0]["kind"] == "tae"
+                      else (0, 0, 0))
+        layout = {"text_off": text_off, "ro_off": ro_regions[0]["delta"],
+                  "ro_blocks": [{"delta": r["delta"], "size": r["size"]}
+                                for r in ro_regions],
+                  "seg_text": seg_text, "text_bytes": text_bytes,
+                  "acu_off": text_off,
+                  "vpu_text_len": 0}
+        ker = EmittedKernel(name, M0, K0, N0, bytes(img), blob, buflist,
+                            patches, relocs, layout, "super",
                             dtype="int8")
         return ker
 
@@ -785,7 +930,9 @@ class SuperEmitter:
 def self_test():
     """Sanity: generic blob builder reproduces a working 5-memspace blob."""
     se = SuperEmitter()
-    seg = {"shape": (1, 1024, 1024), "a": 1, "b": 0, "c": 2, "cluster": 0}
+    seg = {"dtype": "tae", "shape": (1, 1024, 1024),
+           "gpr": {"A": 2, "B": 4, "ro": 5, "C": 6},
+           "buf": {"A": 1, "B": 0, "C": 2}}
     ker = se.emit([seg], name="super_selftest")
     print("emitted %s image=%d blob=%d patches=%d bufs=%s" %
           (ker.name, len(ker.image), len(ker.blob), len(ker.patches), ker.bufs))

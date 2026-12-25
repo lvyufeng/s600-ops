@@ -1,11 +1,15 @@
-#!!/usr/bin/env python3
+#!/usr/bin/env python3
 """Build super-task probe directories (kernels/tae/emit/super_emit.py).
 
+Cases:
+  base       : single TAE segment (sanity)
+  relabel    : single TAE segment with custom GPR numbers
+  two        : two TAE segments with independent A/B/C (one task)
+  vpuadd     : single own VPU f32 add segment (sanity for the VPU path)
+  sandwich   : TAE mm -> own VPU f32 add -> TAE mm in one task
+
 Usage:
-  python3 kernels/tae/emit/build_super_model.py --case base --out /tmp/super/base
-  python3 kernels/tae/emit/build_super_model.py --case relabel --a-reg 7 --out DIR
-  python3 kernels/tae/emit/build_super_model.py --case two --out DIR
-  python3 kernels/tae/emit/build_super_model.py --case two_diff --out DIR
+  python3 kernels/tae/emit/build_super_model.py --case two --out /tmp/super/two
 """
 import argparse
 import os
@@ -15,15 +19,56 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from super_emit import SuperEmitter  # noqa: E402
 
-STOCK = {"A": 2, "B": 4, "ro": 5, "C": 6}
+
+def build_f32_add_template():
+    """own VPU f32 binary add body (bin skeleton, out = a + b, 1024 f32)."""
+    own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+    if own_dir not in sys.path:
+        sys.path.insert(0, own_dir)
+    import own_asm as A  # noqa: E402
+    import rmsnorm_gen as R  # noqa: E402
+    sk = A.Skeleton("bin")
+    e = R.B()
+    for s in range(4):
+        off = 0x40 * s
+        e.em(R.LD(0, 8, 1, off), 8)
+        e.em(R.LD(0, 9, 5, off), 8)
+        e.em(A.binop("add", 10, 8, 9, slot=0, f16=False), 8)
+        e.em(R.ST(0, 1, 10, off), 8)
+    return sk.words(sk.assemble(e.b))
 
 
-def write_case(out, ker, segs):
+def build_silu_template():
+    own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+    if own_dir not in sys.path:
+        sys.path.insert(0, own_dir)
+    import own_kernels as OK  # noqa: E402
+    return OK.SILU_TPL
+
+
+def build_rmsnorm_template(d=1024, cross=True):
+    own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+    if own_dir not in sys.path:
+        sys.path.insert(0, own_dir)
+    import own_asm as A  # noqa: E402
+    import rmsnorm_gen as R  # noqa: E402
+    sk = A.Skeleton("bin")
+    return sk.words(sk.assemble(R.gen_body_f32(d, cross)))
+
+
+def write_case(out, ker, plan):
     ker.write(out)
     with open(os.path.join(out, "segs.txt"), "w") as f:
-        f.write("nseg %d\n" % len(segs))
-        for M, K, N, a, b, c in segs:
-            f.write("seg %d %d %d %d %d %d\n" % (M, K, N, a, b, c))
+        for line in plan:
+            f.write(line + "\n")
+
+
+def tae_seg(shape, a, b, c, gpr, ro_key=None):
+    s = {"dtype": "tae", "shape": shape,
+         "gpr": gpr, "buf": {"A": a, "B": b, "C": c}}
+    if ro_key is not None:
+        s["ro_key"] = ro_key
+    return s
 
 
 def main():
@@ -32,42 +77,119 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--shape", default="1,1024,1024")
     ap.add_argument("--a-reg", type=int, default=7)
-    ap.add_argument("--b-reg", type=int, default=8)
-    ap.add_argument("--c-reg", type=int, default=9)
+    ap.add_argument("--b-reg", type=int, default=4)
+    ap.add_argument("--c-reg", type=int, default=6)
     ap.add_argument("--ro-reg", type=int, default=5)
     args = ap.parse_args()
     shape = tuple(int(x) for x in args.shape.split(","))
     se = SuperEmitter()
     out = args.out
     os.makedirs(out, exist_ok=True)
+    M, K, N = shape
 
     if args.case == "base":
-        segs = [{"shape": shape, "a": 1, "b": 0, "c": 2, "cluster": 0}]
+        segs = [tae_seg(shape, 1, 0, 2, {"A": 2, "B": 4, "ro": 5, "C": 6})]
         ker = se.emit(segs, name="super_base")
-        write_case(out, ker, [(shape[0], shape[1], shape[2], 1, 0, 2)])
+        plan = ["nseg 1", "tae %d %d %d 1 0 2" % (M, K, N)]
     elif args.case == "relabel":
-        cr = [{"A": args.a_reg, "B": args.b_reg, "ro": args.ro_reg,
-               "C": args.c_reg}]
-        segs = [{"shape": shape, "a": 1, "b": 0, "c": 2, "cluster": 0}]
-        ker = se.emit(segs, name="super_relabel", cluster_regs=cr)
-        write_case(out, ker, [(shape[0], shape[1], shape[2], 1, 0, 2)])
+        segs = [tae_seg(shape, 1, 0, 2,
+                        {"A": args.a_reg, "B": args.b_reg,
+                         "ro": args.ro_reg, "C": args.c_reg})]
+        ker = se.emit(segs, name="super_relabel")
+        plan = ["nseg 1", "tae %d %d %d 1 0 2" % (M, K, N)]
     elif args.case == "two":
-        # two independent matmuls: cluster0 uses bufs (A=1,B=0,C=2),
-        # cluster1 uses (A=4,B=3,C=5)
-        cr = [dict(STOCK),
-              {"A": args.a_reg, "B": args.b_reg, "ro": 5, "C": args.c_reg}]
         segs = [
-            {"shape": shape, "a": 1, "b": 0, "c": 2, "cluster": 0},
-            {"shape": shape, "a": 4, "b": 3, "c": 5, "cluster": 1},
+            tae_seg(shape, 1, 0, 2, {"A": 2, "B": 4, "ro": 5, "C": 6}),
+            tae_seg(shape, 4, 3, 5, {"A": 7, "B": 8, "ro": 5, "C": 9}),
         ]
-        ker = se.emit(segs, name="super_two", cluster_regs=cr)
-        write_case(out, ker, [(shape[0], shape[1], shape[2], 1, 0, 2),
-                              (shape[0], shape[1], shape[2], 4, 3, 5)])
+        ker = se.emit(segs, name="super_two")
+        plan = ["nseg 2",
+                "tae %d %d %d 1 0 2" % (M, K, N),
+                "tae %d %d %d 4 3 5" % (M, K, N)]
+    elif args.case == "vpuadd":
+        tpl = build_f32_add_template()
+        segs = [{"dtype": "vpu", "shape_key": "bin1024",
+                 "template_bytes": tpl,
+                 "gpr": {"b0": 2, "b1": 4, "b2": 6, "ro": 5},
+                 "buf": {"b0": 0, "b1": 1, "b2": 2}}]
+        ker = se.emit(segs, name="super_vpuadd")
+        plan = ["nseg 1", "vadd 1024 0 1 2"]
+    elif args.case == "sandwich":
+        # tae: A0=1 B0=0 C0=2 ; vadd: a=2 (C0) b=3 (bias) c=4 (C1)
+        # tae: A1=5 B1=6 C1out=7
+        tpl = build_f32_add_template()
+        segs = [
+            tae_seg(shape, 1, 0, 2, {"A": 2, "B": 4, "ro": 5, "C": 6}),
+            {"dtype": "vpu", "shape_key": "bin1024", "template_bytes": tpl,
+             "gpr": {"b0": 10, "b1": 11, "b2": 12, "ro": 13},
+             "buf": {"b0": 2, "b1": 3, "b2": 4}},
+            tae_seg(shape, 5, 6, 7,
+                    {"A": 14, "B": 15, "ro": 5, "C": 16}),
+        ]
+        ker = se.emit(segs, name="super_sandwich")
+        plan = ["nseg 3",
+                "tae %d %d %d 1 0 2" % (M, K, N),
+                "vadd %d 2 3 4" % N,
+                "tae %d %d %d 5 6 7" % (M, K, N)]
+    elif args.case in ("layer", "layer_no_vpu"):
+        # Qwen3-0.6B decode layer skeleton in ONE task:
+        #   QKV tae mm -> [attn placeholder] -> O tae mm
+        #   -> gate/up tae mm -> silu_mul(VPU) -> rmsnorm(VPU)
+        #   -> down tae mm
+        # Buffers 0..22 as documented in REPORT_SUPER.md; GPR regs:
+        #   buffer i -> reg 7+i ; ro(N=1024)=2, ro(N=2048)=4, ro(N=3072)=5,
+        #   VPU bin512 ro=6.
+        def breg(i):
+            return 7 + i
+
+        def tae(sh, a, b, c, ro):
+            return {"dtype": "tae", "shape": sh,
+                    "gpr": {"A": breg(a), "B": breg(b), "C": breg(c),
+                            "ro": ro},
+                    "buf": {"A": a, "B": b, "C": c},
+                    "ro_key": ("tae_ro", sh[2], 0.0, 1.0, 1.0, 0.0)}
+
+        segs = [
+            tae((1, 1024, 2048), 0, 1, 11, 4),   # Q
+            tae((1, 1024, 1024), 0, 2, 12, 2),   # K
+            tae((1, 1024, 1024), 0, 3, 13, 2),   # V
+            tae((1, 2048, 1024), 4, 5, 14, 2),   # O (attn out placeholder)
+            tae((1, 1024, 3072), 6, 7, 15, 5),   # gate
+            tae((1, 1024, 3072), 6, 8, 16, 5),   # up
+            tae((1, 3072, 1024), 9, 10, 17, 2),  # down
+        ]
+        if args.case == "layer":
+            segs += [
+                {"dtype": "vpu", "shape_key": "bin512",
+                 "template_bytes": build_silu_template(),
+                 "gpr": {"b0": breg(18), "b1": breg(19), "b2": breg(20),
+                         "ro": 6},
+                 "buf": {"b0": 18, "b1": 19, "b2": 20},
+                 "ro_key": ("vpu", "bin512")},
+                {"dtype": "vpu", "shape_key": "bin512",
+                 "template_bytes": build_rmsnorm_template(),
+                 "gpr": {"b0": breg(20), "b1": breg(21), "b2": breg(22),
+                         "ro": 6},
+                 "buf": {"b0": 20, "b1": 21, "b2": 22},
+                 "ro_key": ("vpu", "bin512")},
+            ]
+        ker = se.emit(segs, name="super_" + args.case)
+        plan = ["nseg %d" % len(segs),
+                "tae 1 1024 2048 0 1 11",
+                "tae 1 1024 1024 0 2 12",
+                "tae 1 1024 1024 0 3 13",
+                "tae 1 2048 1024 4 5 14",
+                "tae 1 1024 3072 6 7 15",
+                "tae 1 1024 3072 6 8 16",
+                "tae 1 3072 1024 9 10 17"]
+        if args.case == "layer":
+            plan += ["silu 1024 18 19 20", "rms 1024 20 21 22"]
     else:
         raise SystemExit("unknown case %r" % args.case)
-    print("case %s -> %s: image=%d blob=%d patches=%d bufs=%s" %
+    write_case(out, ker, plan)
+    print("case %s -> %s: image=%d blob=%d patches=%d relocs=%d bufs=%s" %
           (args.case, out, len(ker.image), len(ker.blob), len(ker.patches),
-           ker.bufs))
+           len(ker.relocs), ker.bufs))
     return 0
 
 

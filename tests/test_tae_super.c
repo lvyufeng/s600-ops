@@ -2,26 +2,27 @@
  *
  * Board-side numerical probe for self-emitted super-task kernels
  * (kernels/tae/emit/super_emit.py).  A super-task is ONE task (one image +
- * one blob) that runs several TAE segments back to back, each with its own
- * A/B/C buffers.
+ * one blob) running several TAE/VPU segments back to back.
  *
  * The directory must contain:
  *   meta.txt   emitted packet metadata (name/M/K/N/bufs/patches/relocs)
  *   image.bin, blob.bin
- *   segs.txt   optional segment plan:
- *                nseg S
- *                seg <M> <K> <N> <a_buf> <b_buf> <c_buf>
- *              (without segs.txt: single segment M,K,N, bufs a=1,b=0,c=2)
+ *   segs.txt   segment plan, one op per line (after `nseg S`):
+ *                tae  <M> <K> <N> <a> <b> <c>   int8 mm C = A @ B (f32 out)
+ *                vadd <N> <a> <b> <c>           own VPU f32 add C = A + B
+ *                silu <N> <a> <b> <c>           own VPU f16 C = silu(A) * B
+ *                rms  <N> <x> <w> <y>           own VPU f16 rmsnorm y = x*w/rms(x)
+ *              (legacy `seg M K N a b c` is treated as `tae`)
+ *              Without segs.txt: single tae segment with M,K,N, a=1,b=0,c=2.
  *
- * Every segment computes C[m,n] = sum_k A[m,k]*B[k,n] with int8 A/B and f32
- * C (the raw qwen_i8 kernel convention: inputs[0] is B, inputs[1] is A,
- * output buffer is C).  All segments are checked against an exact CPU
- * reference; prints per-segment relL2/maxabs/bad and the average task time.
+ * Input filling: TAE A/B buffers get int8 patterns; VPU f32/f16 inputs get
+ * deterministic patterns unless produced by an earlier segment.  Every
+ * segment is checked against an exact/float reference.
  *
- * Build: gcc -O2 -Iinclude -o bin/tests/test_tae_super \
- *          tests/test_tae_super.c libs600ops.a -L/usr/hobot/lib -lbpu \
- *          -Wl,-rpath,/usr/hobot/lib -lm -pthread
- * Run:   ./bin/tests/test_tae_super <dir> [iters]
+ * Build: gcc -O2 -Iinclude -o ~/test_tae_super tests/test_tae_super.c \
+ *          libs600ops.a -L/usr/hobot/lib -lbpu -Wl,-rpath,/usr/hobot/lib \
+ *          -lm -pthread
+ * Run:   ~/bpu_lock.sh timeout -k 2 20 stdbuf -oL ~/test_tae_super <dir> [iters]
  */
 #include "s600ops.h"
 #include "s600tae.h"
@@ -33,10 +34,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_BUFS 16
-#define MAX_PATCH 128
-#define MAX_RELOC 128
-#define MAX_SEGS 16
+#define MAX_BUFS 32
+#define MAX_PATCH 256
+#define MAX_RELOC 64
+#define MAX_SEGS 24
 
 typedef struct {
     char name[128];
@@ -52,7 +53,10 @@ typedef struct {
     size_t nrelocs;
 } meta_t;
 
+enum { SEG_TAE = 0, SEG_VADD = 1, SEG_SILU = 2, SEG_RMS = 3 };
+
 typedef struct {
+    int kind;
     int M, K, N;
     int a, b, c;
 } seg_t;
@@ -128,6 +132,7 @@ static int parse_segs(const char *path, const meta_t *m, seg_t *segs, int *nseg)
 {
     FILE *f = fopen(path, "r");
     if (!f) {
+        segs[0].kind = SEG_TAE;
         segs[0].M = m->M;
         segs[0].K = m->K;
         segs[0].N = m->N;
@@ -138,20 +143,38 @@ static int parse_segs(const char *path, const meta_t *m, seg_t *segs, int *nseg)
         return 0;
     }
     char line[256];
-    int n = 0;
+    *nseg = 0;
     while (fgets(line, sizeof(line), f)) {
         char tag[16];
         if (sscanf(line, "%15s", tag) != 1)
             continue;
         if (!strcmp(tag, "nseg")) {
-            sscanf(line, "%*s %d", &n);
-        } else if (!strcmp(tag, "seg")) {
-            int M, K, N, a, b, c;
+            continue;
+        }
+        int a, b, c;
+        if (!strcmp(tag, "tae") || !strcmp(tag, "seg")) {
+            int M, K, N;
             if (sscanf(line, "%*s %d %d %d %d %d %d", &M, &K, &N, &a, &b,
                        &c) == 6 && *nseg < MAX_SEGS) {
                 seg_t *s = &segs[(*nseg)++];
+                s->kind = SEG_TAE;
                 s->M = M;
                 s->K = K;
+                s->N = N;
+                s->a = a;
+                s->b = b;
+                s->c = c;
+            }
+        } else if (!strcmp(tag, "vadd") || !strcmp(tag, "silu") ||
+                   !strcmp(tag, "rms")) {
+            int N;
+            if (sscanf(line, "%*s %d %d %d %d", &N, &a, &b, &c) == 4 &&
+                *nseg < MAX_SEGS) {
+                seg_t *s = &segs[(*nseg)++];
+                s->kind = !strcmp(tag, "vadd") ? SEG_VADD
+                          : !strcmp(tag, "silu") ? SEG_SILU : SEG_RMS;
+                s->M = 1;
+                s->K = N;
                 s->N = N;
                 s->a = a;
                 s->b = b;
@@ -184,14 +207,34 @@ static uint8_t *read_file(const char *path, size_t *len)
     return p;
 }
 
-static int8_t val_a(int i)
-{
-    return (int8_t)(((i * 37 + 11) % 17) - 8);
-}
+static int8_t val_a(int i) { return (int8_t)(((i * 37 + 11) % 17) - 8); }
+static int8_t val_b(int i) { return (int8_t)(((i * 53 + 7) % 19) - 9); }
 
-static int8_t val_b(int i)
+/* small f16 value table (all exact in f16) */
+static const uint16_t F16V[16] = {
+    0x3c00, 0xbc00, 0x3800, 0xb800, 0x3400, 0xb400, 0x3a00, 0xba00,
+    0x3600, 0xb600, 0x3e00, 0xbe00, 0x3300, 0xb300, 0x3d00, 0xbd00,
+};
+static uint16_t f16val(int i, int off)
 {
-    return (int8_t)(((i * 53 + 7) % 19) - 9);
+    return F16V[(unsigned)(i * 7 + off * 5 + 3) & 15u];
+}
+static double f16_to_f64(uint16_t h)
+{
+    int s = (h >> 15) & 1, e = (h >> 10) & 0x1F, m = h & 0x3FF;
+    double v;
+    if (e == 0)
+        v = ((double)m / 1024.0) / 16384.0;
+    else if (e == 31)
+        v = 0.0;
+    else {
+        v = 1.0 + (double)m / 1024.0;
+        if (e >= 15)
+            v *= (double)(1u << (unsigned)(e - 15));
+        else
+            v /= (double)(1u << (unsigned)(15 - e));
+    }
+    return s ? -v : v;
 }
 
 int main(int argc, char **argv)
@@ -230,8 +273,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "image/blob read failed or length mismatch\n");
         return 2;
     }
-    printf("kernel %s img=%zu blob=%zu nbufs=%zu nseg=%d\n", m.name,
-           m.image_len, m.blob_len, m.nbufs, nseg);
+    printf("kernel %s img=%zu blob=%zu nbufs=%zu nseg=%d nreloc=%zu\n",
+           m.name, m.image_len, m.blob_len, m.nbufs, nseg, m.nrelocs);
 
     void *devs[MAX_BUFS];
     memset(devs, 0, sizeof(devs));
@@ -245,8 +288,15 @@ int main(int argc, char **argv)
         }
         memset(devs[m.bufs[i].idx], 0, m.bufs[i].size);
     }
-    /* fill inputs: each buffer used as A gets val_a, as B gets val_b */
+    /* produced set: outputs of every segment */
+    unsigned long long produced = 0;
+    for (int s = 0; s < nseg; ++s)
+        produced |= 1ull << segs[s].c;
+    /* fill TAE int8 inputs */
+    unsigned long long filled = 0;
     for (int s = 0; s < nseg; ++s) {
+        if (segs[s].kind != SEG_TAE)
+            continue;
         uint8_t *a = (uint8_t *)devs[segs[s].a];
         uint8_t *b = (uint8_t *)devs[segs[s].b];
         size_t na = (size_t)segs[s].M * segs[s].K;
@@ -255,6 +305,33 @@ int main(int argc, char **argv)
             a[i] = (uint8_t)val_a((int)i);
         for (size_t i = 0; i < nb; ++i)
             b[i] = (uint8_t)val_b((int)i);
+        filled |= 1ull << segs[s].a;
+        filled |= 1ull << segs[s].b;
+    }
+    /* fill VPU inputs not produced by an earlier segment */
+    for (int s = 0; s < nseg; ++s) {
+        if (segs[s].kind == SEG_TAE)
+            continue;
+        int ins[2];
+        ins[0] = segs[s].a;
+        ins[1] = segs[s].b;
+        for (int k = 0; k < 2; ++k) {
+            int bi = ins[k];
+            if ((filled >> bi) & 1u)
+                continue;
+            if ((produced >> bi) & 1u)
+                continue;
+            if (segs[s].kind == SEG_VADD) {
+                float *p = (float *)devs[bi];
+                for (int i = 0; i < segs[s].N; ++i)
+                    p[i] = (float)(((i * 29 + 5 + bi * 7) % 101) - 50) * 0.01f;
+            } else {
+                uint16_t *p = (uint16_t *)devs[bi];
+                for (int i = 0; i < segs[s].N; ++i)
+                    p[i] = f16val(i, bi);
+            }
+            filled |= 1ull << bi;
+        }
     }
 
     s600_kernel_t kern;
@@ -301,32 +378,83 @@ int main(int argc, char **argv)
     for (int s = 0; s < nseg && rc == 0; ++s) {
         size_t M = (size_t)segs[s].M, K = (size_t)segs[s].K,
                N = (size_t)segs[s].N;
-        int8_t *a = (int8_t *)devs[segs[s].a];
-        int8_t *b = (int8_t *)devs[segs[s].b];
         float *out = (float *)devs[segs[s].c];
-        float *got = (float *)malloc(M * N * sizeof(float));
-        memcpy(got, out, M * N * sizeof(float));
         size_t nbad = 0;
         double e = 0.0, ssum = 0.0, maxd = 0.0;
-        for (size_t i = 0; i < M; ++i) {
-            for (size_t j = 0; j < N; ++j) {
-                double ref = 0.0;
-                for (size_t k = 0; k < K; ++k)
-                    ref += (double)a[i * K + k] * (double)b[k * N + j];
-                double d = (double)got[i * N + j] - ref;
+        const char *tag = "tae ";
+        float *got = NULL;
+        if (segs[s].kind == SEG_VADD) {
+            tag = "vadd";
+            const float *a = (const float *)devs[segs[s].a];
+            const float *b = (const float *)devs[segs[s].b];
+            got = (float *)malloc(N * sizeof(float));
+            memcpy(got, out, N * sizeof(float));
+            for (size_t i = 0; i < N; ++i) {
+                double ref = (double)a[i] + (double)b[i];
+                double d = (double)got[i] - ref;
                 if (fabs(d) > maxd)
                     maxd = fabs(d);
-                if (fabs(d) > 1e-3)
+                if (fabs(d) > 1e-5 + 1e-6 * fabs(ref))
                     ++nbad;
                 e += d * d;
                 ssum += ref * ref;
             }
+        } else if (segs[s].kind == SEG_SILU || segs[s].kind == SEG_RMS) {
+            tag = segs[s].kind == SEG_SILU ? "silu" : "rms ";
+            const uint16_t *a = (const uint16_t *)devs[segs[s].a];
+            const uint16_t *b = (const uint16_t *)devs[segs[s].b];
+            const uint16_t *g = (const uint16_t *)out;
+            got = (float *)malloc(N * sizeof(float));
+            double sxs = 0.0;
+            if (segs[s].kind == SEG_RMS) {
+                for (size_t i = 0; i < N; ++i) {
+                    double x = f16_to_f64(a[i]);
+                    sxs += x * x;
+                }
+                sxs = sxs / (double)N + 1e-6;
+            }
+            for (size_t i = 0; i < N; ++i) {
+                double ref;
+                if (segs[s].kind == SEG_SILU) {
+                    double x = f16_to_f64(a[i]);
+                    ref = (x / (1.0 + exp(-x))) * f16_to_f64(b[i]);
+                } else {
+                    ref = f16_to_f64(a[i]) * f16_to_f64(b[i]) / sqrt(sxs);
+                }
+                got[i] = (float)f16_to_f64(g[i]);
+                double d = (double)got[i] - ref;
+                if (fabs(d) > maxd)
+                    maxd = fabs(d);
+                if (fabs(d) > 0.02 * (1.0 + fabs(ref)))
+                    ++nbad;
+                e += d * d;
+                ssum += ref * ref;
+            }
+        } else {
+            const int8_t *a = (const int8_t *)devs[segs[s].a];
+            const int8_t *b = (const int8_t *)devs[segs[s].b];
+            got = (float *)malloc(M * N * sizeof(float));
+            memcpy(got, out, M * N * sizeof(float));
+            for (size_t i = 0; i < M; ++i) {
+                for (size_t j = 0; j < N; ++j) {
+                    double ref = 0.0;
+                    for (size_t k = 0; k < K; ++k)
+                        ref += (double)a[i * K + k] * (double)b[k * N + j];
+                    double d = (double)got[i * N + j] - ref;
+                    if (fabs(d) > maxd)
+                        maxd = fabs(d);
+                    if (fabs(d) > 1e-3)
+                        ++nbad;
+                    e += d * d;
+                    ssum += ref * ref;
+                }
+            }
         }
         double rel = sqrt(e / (ssum + 1e-300));
-        printf("  seg%d %zux%zux%zu a=buf%d b=buf%d c=buf%d: relL2=%.3e "
+        printf("  seg%d %s %zux%zux%zu a=buf%d b=buf%d c=buf%d: relL2=%.3e "
                "maxabs=%.3e bad=%zu/%zu %s\n",
-               s, M, K, N, segs[s].a, segs[s].b, segs[s].c, rel, maxd, nbad,
-               M * N, (rc == 0 && nbad == 0) ? "PASS" : "FAIL");
+               s, tag, M, K, N, segs[s].a, segs[s].b, segs[s].c, rel, maxd,
+               nbad, M * N, (rc == 0 && nbad == 0) ? "PASS" : "FAIL");
         if (rc != 0 || nbad != 0)
             bad_total++;
         free(got);
