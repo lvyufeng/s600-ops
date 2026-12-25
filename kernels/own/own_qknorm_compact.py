@@ -30,13 +30,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import own_asm as A  # noqa: E402
 import rmsnorm_gen as R  # noqa: E402
+import own_multiadd as M  # noqa: E402
 from rmsnorm_gen import (B, I, IC, SH, LD, ST, CVT16, CVT32, cvt, em_shr16,
                          em_shl16, f32op, f32un, f32_consts, U_S7, U_S3F, U_S2,
                          U_M1, U_S80, ISUB, ISHR, ISHL, IXOR, IAND, IOR, IADD)  # noqa: E402
 
-SCR = 0x3C00      # rope scratch (words; absolute 0xF000)
-SCRW = 0x3C00
-SCRV = 0x3000     # broadcast scratch (words; absolute 0xC000)
+# Scratch words: must stay disjoint across 16 calls of a packed 16 KB pass.
+# SCR/SCRW at word 0x3000 -> byte 0xC000..0xC1FC + call_base (max 0x3C00)
+# = 0xFDFC < 0x10000; SCRV at word 0x2000 -> byte 0x8000..0x80FC + 0x3C00
+# = 0xBCFC, disjoint from SCR.
+SCR = 0x3000
+SCRW = 0x3000
+SCRV = 0x2000
 
 
 def gen_body_compact(group_log2, shared_cs=False, heads=16):
@@ -59,31 +64,33 @@ def gen_body_compact(group_log2, shared_cs=False, heads=16):
     e.em(I(IAND, 12, 12, 14), 6)              # signmask_lo (v12)
 
     # ---- compact B address vector v24 = B_base + token*1024 + 4*lane ----
-    # Broadcast v1[0] (call_base) to v30 via scratch.
-    e.em(ST(0, 1, 1, SCRV + 63), 16)
-    e.em(LD(0, 29, 1, SCRV), 8)
-    e.em(SH(30, 29, 0x80, 1), 6)
-    e.em(SH(30, 30, 0x80, 1), 8)
-    # v5 = B_base + call_base + 4*lane; v30 = call_base, so
-    # v24 = v5 - v30 = B_base + 4*lane (absolute B block base).
-    e.em(I(ISUB, 24, 5, 30), 4)               # v24 = B_base + 4*lane
-    # token = call_base >> (10 + group_log2); token_offset = token << 10.
-    # call_base = v30.
+    # No broadcast scratch needed: v1 = call_base + 4*lane with 4*lane < 0x400,
+    # so v1 & ~0x3FF = call_base, and v1 >> (10 + group_log2) = call/group
+    # (the low 4*lane bits vanish for shift >= 11).  This is cheaper than the
+    # ST/LD/SH broadcast trick used by the qknorm body for rstd.
+    # v16 = token_offset = (v1 >> (10+group_log2)) << 10.
     if group_log2 == 2:                       # >> 12 = >>7, >>7, <<2
-        e.em(IC(ISHR, 25, 30, U_S7), 4)
-        e.em(IC(ISHR, 25, 25, U_S7), 4)
-        e.em(IC(ISHL, 25, 25, U_S2), 4)
+        e.em(IC(ISHR, 16, 1, U_S7), 4)
+        e.em(IC(ISHR, 16, 16, U_S7), 4)
+        e.em(IC(ISHL, 16, 16, U_S2), 4)
     elif group_log2 == 1:                     # >> 11 = >>7, >>2, >>2
-        e.em(IC(ISHR, 25, 30, U_S7), 4)
-        e.em(IC(ISHR, 25, 25, U_S2), 4)
-        e.em(IC(ISHR, 25, 25, U_S2), 4)
+        e.em(IC(ISHR, 16, 1, U_S7), 4)
+        e.em(IC(ISHR, 16, 16, U_S2), 4)
+        e.em(IC(ISHR, 16, 16, U_S2), 4)
     else:
         raise ValueError("unsupported group_log2")
     # token_offset <<= 10 = <<7, <<2, <<1 (add to self)
-    e.em(IC(ISHL, 25, 25, U_S7), 4)
-    e.em(IC(ISHL, 25, 25, U_S2), 4)
-    e.em(I(IADD, 25, 25, 25), 4)
-    e.em(I(IADD, 24, 24, 25), 6)              # v24 = B_base+token*1024+4*lane
+    e.em(IC(ISHL, 16, 16, U_S7), 4)
+    e.em(IC(ISHL, 16, 16, U_S2), 4)
+    e.em(I(IADD, 16, 16, 16), 4)
+    # v15 = 0xFFFFFC00 = -1 << 10; v25 = v1 & v15 = call_base
+    e.em(IC(IADD, 15, 10, U_M1), 4)
+    e.em(IC(ISHL, 15, 15, U_S7), 4)
+    e.em(IC(ISHL, 15, 15, U_S2), 4)
+    e.em(I(IADD, 15, 15, 15), 4)
+    e.em(I(IAND, 25, 1, 15), 4)
+    e.em(I(ISUB, 24, 5, 25), 4)               # v24 = B_base + 4*lane
+    e.em(I(IADD, 24, 24, 16), 6)              # + token*1024
 
     if shared_cs:
         # Shared-cs block: [cos(256B) | sin(256B) | wq(256B) | wk(256B)]
@@ -145,13 +152,19 @@ def gen_body_compact(group_log2, shared_cs=False, heads=16):
 
 
 CONFIGS = [(8, 8, "bin512"), (16, 16, "bin1024")]
+# Big-rows prefill variants: packed binary.mul buckets (same as
+# s600_own_qknorm_big): bytes per buffer = rows*256.
+BIG_CONFIGS = [(128, 8, 8192), (256, 16, 16384)]
 
 
-def build(rows, heads, shape, shared_cs=False):
+def build(rows, heads, shape, shared_cs=False, bucket=None):
     group_log2 = (heads // 4).bit_length() - 1
     sk = A.Skeleton('bin')
     tpl = sk.words(sk.assemble(gen_body_compact(group_log2, shared_cs, heads)))
-    k = R.build_kernel_big(shape, tpl)
+    if bucket is None:
+        k = R.build_kernel_big(shape, tpl)
+    else:
+        k = M.build_packed_kernel_ext(bucket, tpl)
     k['d'] = 128
     k['rows'] = rows
     k['heads'] = heads
@@ -169,6 +182,10 @@ def emit_c(path):
         k['tag'] = 'r%d_h%d' % (rows, heads)
         progs.append(k)
         kc = build(rows, heads, shape, shared_cs=True)
+        kc['tag'] = 'r%d_h%d' % (rows, heads)
+        cs_progs.append(kc)
+    for rows, heads, bucket in BIG_CONFIGS:
+        kc = build(rows, heads, None, shared_cs=True, bucket=bucket)
         kc['tag'] = 'r%d_h%d' % (rows, heads)
         cs_progs.append(kc)
     L = []
@@ -286,7 +303,8 @@ def emit_c(path):
     L.append("")
     L.append("size_t s600_own_qknorm_compact_bufsize(int rows)")
     L.append("{")
-    L.append("    if (rows == 8 || rows == 16) return (size_t)rows * 128u * 2u;")
+    L.append("    if (rows == 8 || rows == 16 || rows == 128 || rows == 256)")
+    L.append("        return (size_t)rows * 128u * 2u;")
     L.append("    return 0;")
     L.append("}")
     L.append("")
