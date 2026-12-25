@@ -1820,6 +1820,15 @@ decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
     K=512 162µs、K=256 164µs、K=128 165µs；probs M=256 仍 K=256
     2636µs（R=64/128 未调通；K=512 654µs、K=1024 1357µs）→ 优先靠
     isa2 直出 int8 probs + pack，不再单独量化 probs。
+- **2-term device attention 链板测**：`tests/test_tae_attn_i8_2term.c`
+  用 `s600_own_quant_f16_mr2_hm`（device 2-term Q/K/V）→ bmm24 48/24 槽
+  device A/B/C → host 2-term per-row probs/combine → 对 CPU attention：
+  **relL2=3.902e-4 maxabs=1.207e-3 PASS**（quant 后 QK score relL2=7.8e-4）；
+  quant 耗时 Q=1.65ms（冷，K=2048）、K=348µs、V=336µs。布局约定见
+  `kernels/tae/emit/ATTENTION_I8_2TERM.md`；acu-shape 的新 2-term kernel
+  （单 A/B buffer 两段 hi/lo、QK A 头序 p、K^T B、PV B `[2][8][64][128]`）
+  落盘后替换兜底 bmm24 API；host 0 还需 quant 头序 p/转置、isa2 probs pack
+  与 VPU combine。
 - **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
   冲突拒绝）；`src/tae/tae_i8_newdata.c`（acu-shape 生成，4 个 N=4096/6144
   compact shape，共 569KB）通过 `s600__tae_i8_newdata_register()` 注册；

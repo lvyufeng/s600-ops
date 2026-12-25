@@ -4,6 +4,7 @@
  */
 #include "s600ops.h"
 #include "s600tae.h"
+#include "s600own_quant_mr2.h"
 #include "../src/tae/tae_bmm24_internal.h"
 #include <hb_bpu_mem.h>
 #include <math.h>
@@ -38,6 +39,17 @@ static void q2(float x, float s, int8_t *hi, int8_t *lo)
     if (ll < -127) ll = -127;
     *hi = (int8_t)hh;
     *lo = (int8_t)ll;
+}
+
+static uint16_t f2h(float f)
+{
+    uint32_t x; memcpy(&x, &f, 4);
+    uint32_t sign = (x >> 16) & 0x8000u;
+    int e = (int)((x >> 23) & 0xff) - 127 + 15;
+    uint32_t m = (x >> 13) & 0x3ffu;
+    if (e <= 0) return (uint16_t)sign;
+    if (e >= 31) return (uint16_t)(sign | 0x7c00u);
+    return (uint16_t)(sign | ((uint32_t)e << 10) | m);
 }
 
 static const uint8_t QK_SLOT[16][3] = {
@@ -83,11 +95,50 @@ int main(void)
     int8_t *qh = malloc(H * M * D), *ql = malloc(H * M * D);
     int8_t *kh = malloc(G * L * D), *kl = malloc(G * L * D);
     int8_t *vh = malloc(G * L * D), *vl = malloc(G * L * D);
-    for (int i = 0; i < H * M * D; ++i) q2(q[i], sQ, &qh[i], &ql[i]);
-    for (int i = 0; i < G * L * D; ++i) {
-        q2(k[i], sK, &kh[i], &kl[i]);
-        q2(v[i], sV, &vh[i], &vl[i]);
-    }
+    (void)q2;
+    /* device 2-term quant (mr2_hm) replaces host q2; inputs token-major f16 */
+    uint16_t *xq = malloc(2 * (size_t)M * 2048), *xk = malloc(2 * (size_t)L * 1024);
+    uint16_t *xv = malloc(2 * (size_t)L * 1024);
+    for (int m = 0; m < M; ++m)
+        for (int h = 0; h < H; ++h)
+            for (int d = 0; d < D; ++d)
+                xq[(size_t)m * 2048 + h * 128 + d] = f2h(q[((size_t)h * M + m) * 128 + d]);
+    for (int n = 0; n < L; ++n)
+        for (int g = 0; g < G; ++g)
+            for (int d = 0; d < D; ++d) {
+                xk[(size_t)n * 1024 + g * 128 + d] = f2h(k[((size_t)g * L + n) * 128 + d]);
+                xv[(size_t)n * 1024 + g * 128 + d] = f2h(v[((size_t)g * L + n) * 128 + d]);
+            }
+    void *xqd = (void *)(uintptr_t)hb_bpu_mem_alloc(2 * (size_t)M * 2048, BPU_CACHEABLE);
+    void *xkd = (void *)(uintptr_t)hb_bpu_mem_alloc(2 * (size_t)L * 1024, BPU_CACHEABLE);
+    void *xvd = (void *)(uintptr_t)hb_bpu_mem_alloc(2 * (size_t)L * 1024, BPU_CACHEABLE);
+    memcpy(xqd, xq, 2 * (size_t)M * 2048); memcpy(xkd, xk, 2 * (size_t)L * 1024);
+    memcpy(xvd, xv, 2 * (size_t)L * 1024);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)xqd, 2 * (size_t)M * 2048, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)xkd, 2 * (size_t)L * 1024, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)xvd, 2 * (size_t)L * 1024, BPU_MEM_CLEAN);
+    s600_ctx *qctx = s600_open();
+    void *qhd = (void *)(uintptr_t)hb_bpu_mem_alloc((uint64_t)H * M * D, BPU_CACHEABLE);
+    void *qld = (void *)(uintptr_t)hb_bpu_mem_alloc((uint64_t)H * M * D, BPU_CACHEABLE);
+    void *khd = (void *)(uintptr_t)hb_bpu_mem_alloc((uint64_t)G * L * D, BPU_CACHEABLE);
+    void *kld = (void *)(uintptr_t)hb_bpu_mem_alloc((uint64_t)G * L * D, BPU_CACHEABLE);
+    void *vhd = (void *)(uintptr_t)hb_bpu_mem_alloc((uint64_t)G * L * D, BPU_CACHEABLE);
+    void *vld = (void *)(uintptr_t)hb_bpu_mem_alloc((uint64_t)G * L * D, BPU_CACHEABLE);
+    double usq = 0, usk = 0, usv = 0;
+    int qrc = s600_own_quant_f16_mr2_hm(qctx, M, 2048, sQ, xqd, qhd, qld, &usq);
+    if (qrc == 0) qrc = s600_own_quant_f16_mr2_hm(qctx, L, 1024, sK, xkd, khd, kld, &usk);
+    if (qrc == 0) qrc = s600_own_quant_f16_mr2_hm(qctx, L, 1024, sV, xvd, vhd, vld, &usv);
+    if (qrc != 0) { printf("quant mr2_hm FAIL rc=%d\n", qrc); return 1; }
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)qhd, (uint64_t)H * M * D, BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)qld, (uint64_t)H * M * D, BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)khd, (uint64_t)G * L * D, BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)kld, (uint64_t)G * L * D, BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)vhd, (uint64_t)G * L * D, BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)vld, (uint64_t)G * L * D, BPU_MEM_INVALIDATE);
+    memcpy(qh, qhd, (size_t)H * M * D); memcpy(ql, qld, (size_t)H * M * D);
+    memcpy(kh, khd, (size_t)G * L * D); memcpy(kl, kld, (size_t)G * L * D);
+    memcpy(vh, vhd, (size_t)G * L * D); memcpy(vl, vld, (size_t)G * L * D);
+    printf("  quant mr2_hm: Q=%.1fus K=%.1fus V=%.1fus\n", usq, usk, usv);
     /* ---- build QK A [48][16][128] in qk_map slot order ---- */
     int8_t *a_qk = calloc((size_t)48 * 16 * 128, 1);
     for (int h = 0; h < H; ++h) {
