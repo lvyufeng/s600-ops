@@ -287,6 +287,48 @@ int s600_tae_bmm_f16_pv_f32(s600_ctx *ctx, int L, const float *probs_f32,
                             const uint16_t *v_f16, int n_kv_heads,
                             size_t v_head_stride, float *out_f32);
 
+/* Optional async submit/finish for the f16/head-major path.
+ *
+ * A plan is bound to one ctx and an optional stream (NULL = synchronous
+ * submit, finish only combines).  For single-launch shapes (generic
+ * L <= 64, GQA L <= 128) submit does host quantization/upload and enqueues
+ * the kernel on `stream` (or runs it synchronously when stream == NULL),
+ * returning without waiting for the device; finish waits for the stream
+ * and performs the host combine into the output pointer.  Longer
+ * multi-chunk shapes record the arguments in submit and execute
+ * synchronously in finish (same result as the synchronous API).
+ *
+ * The caller owns the QK -> softmax -> PV dependency order; for example:
+ *   qk_submit(plan, ...); qk_finish(plan, scores);
+ *   softmax(scores, probs);
+ *   pv_submit(plan, ...); pv_finish(plan, attn_f16);
+ * During the window between submit and finish the caller may run host
+ * work (or enqueue work on other streams/contexts) that does not touch
+ * the TAE f16 scratch.  All f16 plans share process-global scratch and a
+ * single pending slot: only one f16 plan operation may be pending at a
+ * time (a second submit returns -1).  Buffers must stay valid until
+ * finish; results are bit-identical to s600_tae_bmm_f16_qk/pv.
+ *
+ * Returns 0 on success, -1 bad arguments/busy, -2 allocation/runtime
+ * failure.  plan_destroy safely drains a pending stream before freeing.
+ */
+typedef struct s600_tae_bmm_f16_plan s600_tae_bmm_f16_plan_t;
+int s600_tae_bmm_f16_plan_create(s600_ctx *ctx, s600_stream *stream,
+                                 s600_tae_bmm_f16_plan_t **plan);
+void s600_tae_bmm_f16_plan_destroy(s600_tae_bmm_f16_plan_t *plan);
+int s600_tae_bmm_f16_qk_submit(s600_tae_bmm_f16_plan_t *plan, int L,
+                               const uint16_t *q_f16,
+                               const uint16_t *k_f16, int n_kv_heads,
+                               size_t k_head_stride, float scale);
+int s600_tae_bmm_f16_qk_finish(s600_tae_bmm_f16_plan_t *plan,
+                               float *scores_f32);
+int s600_tae_bmm_f16_pv_submit(s600_tae_bmm_f16_plan_t *plan, int L,
+                               const float *probs_f32,
+                               const uint16_t *v_f16, int n_kv_heads,
+                               size_t v_head_stride);
+int s600_tae_bmm_f16_pv_finish(s600_tae_bmm_f16_plan_t *plan,
+                               uint16_t *out_f16);
+
 #ifdef __cplusplus
 }
 #endif

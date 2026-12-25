@@ -231,7 +231,7 @@ static int test_flag0_gqa(s600_ctx *ctx, s600_stream *stream)
  * [16][max_seq][128] f16; nkv=8 addresses the even heads with
  * head_stride = 2*max_seq*128, nkv=16 with max_seq*128.  QK/PV run on
  * flag-0 buffers and are checked against a CPU double reference. */
-static int test_f16_headmajor(s600_ctx *ctx)
+static int test_f16_headmajor(s600_ctx *ctx, s600_stream *stream)
 {
     int max_seq = 256;
     size_t stride16 = (size_t)max_seq * 128;
@@ -260,12 +260,15 @@ static int test_f16_headmajor(s600_ctx *ctx)
     memcpy(qd, qh, 16u * 128u * 2);
     memcpy(kd, kh, kvn * 2);
     memcpy(vd, vh, kvn * 2);
-    int Ls[] = { 19, 128, 256 };
+    int Ls[] = { 19, 128, 129, 256 };
     int rc = 0;
+    s600_tae_bmm_f16_plan_t *plan = NULL, *plan_sync = NULL;
+    rc |= s600_tae_bmm_f16_plan_create(ctx, stream, &plan);
+    rc |= s600_tae_bmm_f16_plan_create(ctx, NULL, &plan_sync);
     for (int nkvi = 0; nkvi < 2; ++nkvi) {
         int nkv = nkvi ? 16 : 8;
         size_t stride = nkv == 8 ? 2 * stride16 : stride16;
-        for (int li = 0; li < 3; ++li) {
+        for (int li = 0; li < 4; ++li) {
             int L = Ls[li];
             size_t sn = 16u * (size_t)L;
             float *scores = (float *)malloc(sn * 4);
@@ -275,6 +278,8 @@ static int test_f16_headmajor(s600_ctx *ctx)
             float *acc = (float *)malloc(16u * 128u * 4);
             float *gout = (float *)malloc(16u * 128u * 4);
             uint16_t *out16 = (uint16_t *)malloc(16u * 128u * 2);
+            float *scores_a = (float *)malloc(sn * 4);
+            uint16_t *out16_a = (uint16_t *)malloc(16u * 128u * 2);
             void *sd = alloc_f0(sn * 4), *pd = alloc_f0(sn * 4);
             void *od = alloc_f0(16u * 128u * 2);
             float scale = 0.08838834764831845f;
@@ -324,6 +329,29 @@ static int test_f16_headmajor(s600_ctx *ctx)
                 }
             }
             double rpv = rel_l2(gout, acc, 16u * 128u);
+            /* Async plan must be bit-identical to the synchronous calls. */
+            rc |= s600_tae_bmm_f16_qk_submit(plan, L, qd, kd, nkv, stride,
+                                             scale);
+            rc |= s600_tae_bmm_f16_qk_finish(plan, scores_a);
+            int qk_same = memcmp(scores_a, scores, sn * 4) == 0;
+            rc |= s600_tae_bmm_f16_pv_submit(plan, L, pd, vd, nkv, stride);
+            rc |= s600_tae_bmm_f16_pv_finish(plan, out16_a);
+            int pv_same = memcmp(out16_a, out16, 16u * 128u * 2) == 0;
+            int sync_same = 1;
+            if (L == 19) {
+                rc |= s600_tae_bmm_f16_qk_submit(plan_sync, L, qd, kd, nkv,
+                                                 stride, scale);
+                rc |= s600_tae_bmm_f16_qk_finish(plan_sync, scores_a);
+                sync_same &= memcmp(scores_a, scores, sn * 4) == 0;
+                rc |= s600_tae_bmm_f16_pv_submit(plan_sync, L, pd, vd, nkv,
+                                                 stride);
+                rc |= s600_tae_bmm_f16_pv_finish(plan_sync, out16_a);
+                sync_same &= memcmp(out16_a, out16, 16u * 128u * 2) == 0;
+            }
+            printf("  f16 async nkv=%2d L=%3d bit_same=%d/%d sync_plan=%d\n",
+                   nkv, L, qk_same, pv_same, sync_same);
+            if (!qk_same || !pv_same || !sync_same)
+                rc = 1;
             /* Regression: at L=19 the f16 path must be bit-identical to the
              * old f32 path (after folding scale into A quantization) for QK
              * and for both PV outputs. */
@@ -402,8 +430,11 @@ static int test_f16_headmajor(s600_ctx *ctx)
             hb_bpu_mem_free((bpu_addr_t)(uintptr_t)od);
             free(scores); free(sref); free(probs); free(pref);
             free(acc); free(gout); free(out16);
+            free(scores_a); free(out16_a);
         }
     }
+    s600_tae_bmm_f16_plan_destroy(plan);
+    s600_tae_bmm_f16_plan_destroy(plan_sync);
     hb_bpu_mem_free((bpu_addr_t)(uintptr_t)qd);
     hb_bpu_mem_free((bpu_addr_t)(uintptr_t)kd);
     hb_bpu_mem_free((bpu_addr_t)(uintptr_t)vd);
@@ -504,7 +535,7 @@ int main(void)
     printf("== flag-0 (torchfl-style) operands ==\n");
     rc |= test_flag0_gqa(ctx, stream);
     printf("== f16 head-major KV (torchfl layout) ==\n");
-    rc |= test_f16_headmajor(ctx);
+    rc |= test_f16_headmajor(ctx, stream);
     s600_stream_destroy(stream);
     s600_close(ctx);
     printf("%s\n", rc ? "FAIL" : "PASS");

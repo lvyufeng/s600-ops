@@ -1010,6 +1010,52 @@ max=0.0）。torchfl 完整 executor 实测（2 核）：单步 logit 与旧 f32
 量化分块差异（新更接近 CPU double），合成重复 KV 的 L=128 病态用例可能
 翻转；L=19/65/129/256 以及真实生成与旧 f32 path 逐位一致。
 
+**f16 async submit/finish（`s600_tae_bmm_f16_plan_*`）**
+
+同步 `s600_tae_bmm_f16_qk/pv` 每次调用内部等待设备并合并输出；为了与
+torchfl 的异步调度/Stream 衔接（并去掉每层多余的同步点），提供 f16 版
+plan 接口（`include/s600tae.h`、`src/tae/tae_bmm.c`）：
+
+```c
+typedef struct s600_tae_bmm_f16_plan s600_tae_bmm_f16_plan_t;
+int s600_tae_bmm_f16_plan_create(s600_ctx *ctx, s600_stream *stream,
+                                 s600_tae_bmm_f16_plan_t **plan);
+void s600_tae_bmm_f16_plan_destroy(s600_tae_bmm_f16_plan_t *plan);
+int s600_tae_bmm_f16_qk_submit(s600_tae_bmm_f16_plan_t *plan, int L,
+                               const uint16_t *q_f16,
+                               const uint16_t *k_f16, int n_kv_heads,
+                               size_t k_head_stride, float scale);
+int s600_tae_bmm_f16_qk_finish(s600_tae_bmm_f16_plan_t *plan,
+                               float *scores_f32);
+int s600_tae_bmm_f16_pv_submit(s600_tae_bmm_f16_plan_t *plan, int L,
+                               const float *probs_f32,
+                               const uint16_t *v_f16, int n_kv_heads,
+                               size_t v_head_stride);
+int s600_tae_bmm_f16_pv_finish(s600_tae_bmm_f16_plan_t *plan,
+                               uint16_t *out_f16);
+```
+
+语义：
+- `stream != NULL`（由 `s600_stream_create(ctx)` 创建）时，单 launch 形状
+  （通用 `L<=64`、GQA `L<=128`）在 `submit` 里完成 host 量化/上传并
+  `s600_run_ext_async(stream, ...)` 入队后立即返回；`finish` 才
+  `s600_stream_sync` + host combine 到输出指针。`stream == NULL` 时
+  `submit` 走 `s600_run_ext_ex` 同步执行，`finish` 只 combine。
+- 多块长形状（如 GQA L>128）`submit` 只记录参数并返回，`finish` 按同步
+  实现执行（结果与同步 API 逐位一致，不提供跨块 async）。
+- 调用方保证 `QK → softmax → PV` 依赖顺序；`submit` 与 `finish` 之间
+  可插入不触碰 TAE f16 scratch 的 host/其他 stream 工作。所有 f16 plan
+  共享进程级 scratch 和单个 pending 槽，**同一时刻只允许一个 f16 plan
+  操作未完成**（第二个 submit 返回 -1）。输出/输入 buffer 在 `finish`
+  完成前必须保持有效；`plan_destroy` 会安全 drain 未 finish 的 stream。
+- flag-0 安全性与同步版相同；`test_tae_bmm_long` 增加 async 断言：
+  nkv=8/16、L=19/128/129/256 的 QK/PV 与同步版 `memcmp` 逐位相同，
+  且 `stream==NULL` 的 plan 也逐位相同（全部 bit_same=1）。
+- 无其他工作可重叠时，`submit+finish` 的串行 wall 与同步调用基本相同
+  （L=19 C 探针约 QK 0.47ms / PV 0.40ms，含调用测量波动）；收益来自
+  消除调用方在同步 API 前后额外的 ctx sync，以及未来软件流水时把
+  submit 与独立 host/其他 stream 工作交叠。`pv_f32` 仅提供同步版。
+
 **长 kv_len softmax（复用现有 VPU 桶，已落到 `src/vpu/vpu_reduce.c`）**
 
 本轮已把长列 softmax 组合落到 `s600_vpu_row_softmax_f32`：`cols<=64` 仍走
