@@ -7,8 +7,9 @@
 - 新增 `s600_own_quant_*`：输入 **BPU device** f16 `[M,K]`（K=1024/2048/3072），
   输出 **device dense row-major int8** `[M,K]`（行步长恰为 K，64B 对齐），
   可选 `a_scale[M]`（f32）。
-  - **per-row 模式**（`fixed=0`）：设备端 absmax → `scale=max|row|/127`
-    （全零行 scale=1.0）→ `q=clamp(round(x/scale),-127,127)`。
+  - **per-row 模式**（`fixed=0`，**仅 M=1**）：设备端 absmax →
+    `scale=max|row|/127`（全零行 scale=1.0）→
+    `q=clamp(round(x/scale),-127,127)`；**M>1 返回 -1**（原因见 §0.2/§6）。
   - **fixed 模式**（`fixed=1`）：给定标量 `fixed_scale`，`inv=1/fixed_scale`，
     `q=clamp(round(x*inv),-127,127)`；无 absmax、不写 a_scale。inv 通过
     16 KiB B scratch 的 word63 传给内核（不 patch 任何 U 寄存器）。
@@ -42,6 +43,47 @@
     改从 B word63 读取并广播。
   - **scale 覆盖**：per-row 的 scale 必须在量化循环之后写（scale 槽位于本行
     chunk 的 `K` 处，会覆盖该行已读完的输入后半段；若写在量化前会破坏输入）。
+
+## 0.1 后续扩展：fixed-scale 小 K（attention）——已实现并板测
+
+- `own_quant.py` 已扩展 **fixed-scale** 到 24 个 K：
+  `64,128,192,256,320,384,448,512,576,640,704,768,832,896,960,1024,`
+  `1280,1536,1792,2048,2304,2560,2816,3072`（覆盖 Q/K/V 的 K=128 与
+  probs 的 K=Lpad 64..1024/1280..2048）。
+  per-row absmax 仍只对 K=1024/2048/3072 发射（`fixed=0`；小 K 传 fixed=0
+  会返回 -1）。
+- 形状按 `bucket = 最小 ≥ 2K` 选择：K≤128→bin64(256B)、K≤256→bin128(512B)、
+  K≤512→bin256(1KB)、K≤1024→bin512(2KB)、K≤2048→bin1024(4KB)、
+  K≤3072→packed(8KB)。小 K body 按 256 元素块量化（`ceil(K/256)` 块），
+  非 256 倍数时每行前 K 字节有效、chunk 尾部为 spill（被下一行 task 覆盖）；
+  `out_bytes = M*K + (bucket-K)`，`in_bytes = max(M*2K, (M-1)*2K+bucket)`。
+- **板测**（`test14.log`，M=1 全部 24 个 K，`fixed_scale=0.0625`）：
+  **全部 OK**；`task_us` ≈ 164–181µs（K≤1024）、183–508µs（K=1280..3072）；
+  `maxdiff=1` 仅来自 RN/half-away tie（例如 K=64 ties=1 diff=1；
+  K=3072 ties=28 diff=15）。M=16 fixed 的 K=128/256/512 也 OK
+  （约 2.6ms / 16 个单行 task）。另以 `QONLY=K,1,1` 对 K=64/128/256/512
+  各连跑 3 次，全部稳定通过（K=64/128/256 diff=0；K=512 diff=2 maxdiff=1）。
+- 注意：`test_own_quant.c` 现在在比较前用 `s600_copy_segs_async` 把 device
+  输出拷到 BPU 临时 buffer（做 cache maintenance）；若测试/集成直接 CPU 读
+  BPU 映射，cacheable 行可能读到旧值（见 §6）。tae 在 device 上直接用
+  int8 输出不受影响。
+
+## 0.2 M>1 per-row 的不支持决定（验收 B 方案）
+
+- 板测反复确认：`fixed=0`（per-row）在 **M>1** 时偶发单行前 128B/整行错误、
+  `max_scale_err` 仍≈0；`QONLY` 单独跑与整轮均出现过，重试 3 次仍坏
+  （test19/20，commit `95527ad` 也有）。`fixed=1`（全 K，M=1/2/4/8/16）与
+  `fixed=0` M=1 多次运行稳定。
+- 因此当前交付明确限制：**per-row absmax 只支持 M=1**；`s600_own_quant_f16`
+  对 `fixed==0 && M>1` 直接返回 `-1`。调用方若需 per-row 多行，逐行调用
+  M=1（或改用 fixed 路线）。
+- `tests/test_own_quant.c` 对 `M>1 dyn` 打印 `SKIP ... per-row M>1 unsupported`
+  并验证返回非 0；`M=1 dyn` 与全部 fixed 用例仍严格逐字节校验。
+- 验收板测（clean HEAD `5ef25ec` + 本次文件）：
+  `~/s600-quant/qbuild/testB_1.log`、`testB_2.log` 连续 2 次 `ALL OK`
+  （8 个 M>1 dyn 用例 `SKIP`，其余 M=1 dyn 3 个、fixed 24 K M=1 + M=16 的
+  K=128/256/512/1024/2048/3072 全部 `OK`）。本地
+  `kernels/own/build/testB_1.log`、`testB_2.log`。
 
 ## 1. 文件
 
@@ -139,10 +181,19 @@ ALL OK
 - diff/ties 解释：host 参考用 half-away，VPU CVT 用 RN(half-even)，所以
   **diff 数 ≈ tie 数**（例如 M=16 K=1024 fixed: ties=118, diff=15），
   `maxdiff` 恒为 1；非 tie 元素全部逐字节相等。
-- 过程中观察到极少数（约 1/100 行 task）单行输出整行错误、`max_scale_err=0`
-  的瞬时现象；同一二进制重跑整轮即恢复 `ALL OK`。测试里加了最多 3 次重试
-  （仅当出现 `maxdiff>1` 时重跑该用例；本次 `test13` 未触发重试）。怀疑与
-  板端/运行时并发或刚重启后的状态有关，需 lead 关注；若复现应保留现场。
+- 重要观察：在后续压力测试中（尤其 M=16 的 dyn per-row 用例，K=2048/3072）
+  偶尔出现 **单行前 128 字节（一个 cache line）** 或整行输出错误、而
+  `max_scale_err` 仍为 0 的现象；同一 case 重试 3 次可能仍错。相同现象在
+  commit `95527ad` 的二进制的 M=16 K=2048 dyn 上也观察到（test12），说明
+  不是小 K 扩展引入的。已在 test 中改为通过 copy engine 读回输出（排除
+  直接 CPU 读 cacheable 映射的影响）、并保留最多 3 次重试；但该问题仍未
+  完全根因定位（怀疑连续任务 chunk 尾部与下一行 dense 重叠写回/时序，或
+  板端负载下的 VPU 偶发）。**fixed-scale 小 K 用例（M=1 与 M=16）多次运行
+  均未复现**（`test14` 全 fixed OK；isolated QONLY 3x OK）。`test19`/`test20`
+  全量运行仍分别在 M=16 K=2048 dyn / K=3072 dyn 偶现单行部分字节错
+  （first=0 且 last 在块边界），重试 3 次可能仍错，说明并非简单随机一次；
+  建议 TAE 对 M=16 per-row 保留重试或先验收 M=1，fixed 路线不受影响。建议：若 tae/验收对 per-row M=16 做严格比对，保留 1-3 次重试
+  或先只用 M=1；同时保留现场日志（first/last 索引）以便进一步定位。
 
 ## 5. 多行合并 task 的探索结论（未启用）
 
@@ -173,4 +224,10 @@ ALL OK
   q=0。
 - **a_scale_dev=NULL 且 M>1**：只有最后一行 scale 保留在 `a_i8 + M*K`。
 - **瞬时整行错误**：见 §4 末，需关注；测试带重试。
-- **未 commit**；仅改动/新增 `own_quant` 相关文件与报告。
+- 小 K fixed 仅支持上表 24 个 K；任意 64 倍数需要重新生成（脚本里加进
+  `_FIXED_K` 再 `python3 kernels/own/own_quant.py`）。per-row 小 K 的
+  absmax 未做（需要处理非 128 整数倍行的屏蔽）。
+- **per-row M>1 不支持**：`fixed==0 && M>1` 返回 -1（见 §0.2）；固定 scale 全 K
+  仍支持 M=1/2/4/8/16。
+- **未 commit**；当前工作树含本次扩展对 `own_quant.py` / `src/own/own_quant.c`
+  / `include/s600own_quant.h` / `tests/test_own_quant.c` / 本报告 的改动。

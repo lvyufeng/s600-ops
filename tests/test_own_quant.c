@@ -92,54 +92,91 @@ static int check_case(s600_ctx *ctx, int M, int K, int fixed, float fscale)
         }
     }
     memcpy(xdev, xh, xb);
-    ref_quant(xh, M, K, fixed, fixed ? (1.0f / fscale) : 0.0f, ref, sc, &ties);
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    if (!fixed && M > 1) {
+        /* per-row absmax with M>1 is explicitly unsupported (-1). */
+        us = 0.0;
         rc = s600_own_quant_f16(ctx, M, K, fixed, fscale, xdev, odev, sdev, &us);
-        if (rc != 0) {
-            printf("FAIL quant M=%d K=%d %s rc=%d\n", M, K, fixed ? "fixed" : "dyn", rc);
-            goto out;
+        if (rc == 0) {
+            printf("FAIL quant M=%2d K=%d dyn expected -1 for M>1, got 0\n", M, K);
+            rc = -3;
+        } else {
+            printf("SKIP quant M=%2d K=%d dyn   (per-row M>1 unsupported)\n", M, K);
+            rc = 0;
         }
-        int abad = 0;
-        for (int r = 0; r < M; ++r)
-            for (int i = 0; i < K; ++i) {
-                int d = (int)(signed char)odev[r * K + i] - (int)ref[r * K + i];
-                if (d < 0) d = -d;
-                if (d > 1) abad++;
-            }
-        if (abad == 0) break;
-        if (attempt == 2) printf("WARN  quant M=%d K=%d %s retried 3x still bad\n",
-                                 M, K, fixed ? "fixed" : "dyn");
+        goto out;
     }
-    for (int r = 0; r < M; ++r) {
-        for (int i = 0; i < K; ++i) {
-            int d = (int)(signed char)odev[r * K + i] - (int)ref[r * K + i];
-            if (d != 0) {
-                bad++;
-                if (d < 0) d = -d;
-                if (d > maxd) maxd = d;
+    ref_quant(xh, M, K, fixed, fixed ? (1.0f / fscale) : 0.0f, ref, sc, &ties);
+    {
+        uint8_t *obuf = s600_mem_alloc((size_t)M * (size_t)K, 0,
+                                       S600_MEM_CAT_ACTIVATION);
+        float *sbuf = s600_mem_alloc(sizeof(float) * (size_t)M, 0,
+                                     S600_MEM_CAT_ACTIVATION);
+        s600_stream *st = s600_stream_create(ctx);
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            rc = s600_own_quant_f16(ctx, M, K, fixed, fscale, xdev, odev, sdev, &us);
+            if (rc != 0) {
+                printf("FAIL quant M=%d K=%d %s rc=%d\n", M, K,
+                       fixed ? "fixed" : "dyn", rc);
+                break;
             }
+            /* Read outputs via copy engine (cache maintenance) instead of a
+             * raw CPU read of the BPU mapping. */
+            s600_copy_seg_t segs[2];
+            segs[0].dst = obuf; segs[0].src = odev; segs[0].bytes = (size_t)M * (size_t)K;
+            segs[1].dst = sbuf; segs[1].src = sdev; segs[1].bytes = sizeof(float) * (size_t)M;
+            s600_copy_segs_async(st, segs, fixed ? 1 : 2);
+            s600_stream_sync(st);
+            int abad = 0;
+            for (int r = 0; r < M; ++r)
+                for (int i = 0; i < K; ++i) {
+                    int d = (int)(signed char)obuf[r * K + i] - (int)ref[r * K + i];
+                    if (d < 0) d = -d;
+                    if (d > 1) abad++;
+                }
+            if (abad == 0) break;
+            if (attempt == 2)
+                printf("WARN  quant M=%d K=%d %s retried 3x still bad\n",
+                       M, K, fixed ? "fixed" : "dyn");
         }
-        if (!fixed) {
-            float gs;
-            memcpy(&gs, sdev + r, 4);
-            float e = fabsf(gs - sc[r]);
-            if (e > maxserr) maxserr = e;
-        }
-    }
-    printf("%s quant M=%2d K=%d %s task_us=%7.2f diff=%4d maxdiff=%d ties=%d "
-           "max_scale_err=%.3g\n",
-           (maxd <= 1 && maxserr < 1e-6f) ? "OK  " : "FAIL", M, K,
-           fixed ? "fixed" : "dyn  ", us, bad, maxd, ties, maxserr);
-    if (maxd > 1 || maxserr >= 1e-6f) {
         for (int r = 0; r < M; ++r) {
-            int rb = 0, rmd = 0;
             for (int i = 0; i < K; ++i) {
-                int d = (int)(signed char)odev[r * K + i] - (int)ref[r * K + i];
-                if (d) { rb++; if (d < 0) d = -d; if (d > rmd) rmd = d; }
+                int d = (int)(signed char)obuf[r * K + i] - (int)ref[r * K + i];
+                if (d != 0) {
+                    bad++;
+                    if (d < 0) d = -d;
+                    if (d > maxd) maxd = d;
+                }
             }
-            if (rb) printf("     row %2d diff=%d maxdiff=%d\n", r, rb, rmd);
+            if (!fixed) {
+                float e = fabsf(sbuf[r] - sc[r]);
+                if (e > maxserr) maxserr = e;
+            }
         }
-        rc = -3;
+        int rb_l[32], rm_l[32], rf_l[32], rl_l[32];
+        if (maxd > 1 || maxserr >= 1e-6f) {
+            for (int r = 0; r < M; ++r) {
+                int rb = 0, rmd = 0, first = -1, last = -1;
+                for (int i = 0; i < K; ++i) {
+                    int d = (int)(signed char)obuf[r * K + i] - (int)ref[r * K + i];
+                    if (d) { rb++; if (first < 0) first = i; last = i;
+                             if (d < 0) d = -d; if (d > rmd) rmd = d; }
+                }
+                if (r < 32) { rb_l[r] = rb; rm_l[r] = rmd; rf_l[r] = first; rl_l[r] = last; }
+            }
+        }
+        printf("%s quant M=%2d K=%d %s task_us=%7.2f diff=%4d maxdiff=%d ties=%d "
+               "max_scale_err=%.3g\n",
+               (maxd <= 1 && maxserr < 1e-6f) ? "OK  " : "FAIL", M, K,
+               fixed ? "fixed" : "dyn  ", us, bad, maxd, ties, maxserr);
+        if (maxd > 1 || maxserr >= 1e-6f) {
+            for (int r = 0; r < M && r < 32; ++r)
+                if (rb_l[r]) printf("     row %2d diff=%d maxdiff=%d first=%d last=%d\n",
+                                    r, rb_l[r], rm_l[r], rf_l[r], rl_l[r]);
+            rc = -3;
+        }
+        s600_stream_destroy(st);
+        s600_mem_free(obuf);
+        s600_mem_free(sbuf);
     }
 out:
     if (xdev) s600_mem_free(xdev);
@@ -154,6 +191,17 @@ int main(void)
     s600_ctx *ctx = s600_open();
     int ok = 1;
     if (!ctx) { fprintf(stderr, "no ctx\n"); return 1; }
+    if (getenv("QONLY")) {
+        int mk = 0, mf = 0;
+        if (sscanf(getenv("QONLY"), "%d,%d,%d", &mk, &mf, &ok) >= 2) {
+            int mfix = 0;
+            if (sscanf(getenv("QONLY"), "%d,%d,%d,%d", &mk, &mf, &mfix, &ok) >= 2)
+                ok = check_case(ctx, mf, mk, mfix, mfix ? 0.0625f : 0.0f);
+            s600_reset(ctx); s600_close(ctx);
+            printf("%s\n", ok ? "ALL OK" : "SOME FAILED");
+            return ok ? 0 : 1;
+        }
+    }
     ok &= (check_case(ctx, 1, 1024, 0, 0.0f) == 0);
     ok &= (check_case(ctx, 1, 1024, 1, 0.0625f) == 0);
     ok &= (check_case(ctx, 1, 2048, 0, 0.0f) == 0);
@@ -172,6 +220,18 @@ int main(void)
     ok &= (check_case(ctx, 16, 2048, 0, 0.0f) == 0);
     ok &= (check_case(ctx, 16, 2048, 1, 0.0625f) == 0);
     ok &= (check_case(ctx, 16, 3072, 1, 0.0625f) == 0);
+    /* attention-shape fixed-scale K list: 64-multiples up to 1024 plus
+     * 1280..3072; M=1 and M=16 (16 x single-row tasks). */
+    if (!getenv("QSMALL")) {
+        static const int ks[] = { 64, 128, 192, 256, 320, 384, 448, 512, 576,
+            640, 704, 768, 832, 896, 960, 1024, 1280, 1536, 1792, 2048,
+            2304, 2560, 2816, 3072 };
+        for (size_t i = 0; i < sizeof(ks) / sizeof(ks[0]); ++i)
+            ok &= (check_case(ctx, 1, ks[i], 1, 0.0625f) == 0);
+        ok &= (check_case(ctx, 16, 128, 1, 0.0625f) == 0);
+        ok &= (check_case(ctx, 16, 256, 1, 0.0625f) == 0);
+        ok &= (check_case(ctx, 16, 512, 1, 0.0625f) == 0);
+    }
     s600_reset(ctx); s600_close(ctx);
     printf("%s\n", ok ? "ALL OK" : "SOME FAILED");
     return ok ? 0 : 1;
