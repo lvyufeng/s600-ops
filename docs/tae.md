@@ -1805,7 +1805,22 @@ decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
   **注意**：scores/probs/out 已全 device（无 host 中间拷贝），但 QK/PV 仍是
   host 量化器直接读 device 输入 + 3-slot 上传（host 字节**不是 0**，且 L≥256
   时主导耗时）；host 0 需 quant/own 出 device int8 A/B + 1-term bmm kernel。
-- **新 shape 动态注册**- **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
+- **attention device-int8 设计评估（CPU 模拟）**：
+  - 1-term 全 int8（Q/K/V 1-term + probs fixed 1/127）：relL2 L16=1.1e-2、
+    L32=2.5e-2、L64=4.1e-2、L128=6.5e-2、L256=1.0e-1；
+  - 2-term hi/lo（Q/K/V+probs）：relL2 L16=6.7e-5、L64=2.6e-4、
+    L128=4.7e-4、L256=7.4e-4。→ 1-term fixed int8 对 prefill 质量不够，
+    建议 QK/V 2-term（A/C 32槽、B 16槽）或至少 QK 2-term；probs 用 2-term
+    或 per-row scale int8。
+  - 布局（quant MR head-major）：Q `[16][M][128]`、K/V `[8][L][128]`；
+    probs 由 isa2 块稀疏 `[row][256B@1024B]` + pack 成 head-major dense
+    `[16*M][Lpad]` 或按 256 块 `[block][16*M][256]`；PV 的 B=V head-major
+    即 packed；QK 的 B 需 K^T（或 kernel 支持列主序），待 acu-shape 确认。
+  - quant MR head-major 实测：M=16 K=2048 185µs、K=1024 168µs、
+    K=512 162µs、K=256 164µs、K=128 165µs；probs M=256 仍 K=256
+    2636µs（R=64/128 未调通；K=512 654µs、K=1024 1357µs）→ 优先靠
+    isa2 直出 int8 probs + pack，不再单独量化 probs。
+- **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
   冲突拒绝）；`src/tae/tae_i8_newdata.c`（acu-shape 生成，4 个 N=4096/6144
   compact shape，共 569KB）通过 `s600__tae_i8_newdata_register()` 注册；
   `find_kernel`/`shape_exists`/`s600_tae_mm_f16_supported` 和 w8 scaled
