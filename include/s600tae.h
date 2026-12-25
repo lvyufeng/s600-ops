@@ -492,15 +492,19 @@ int s600_tae_bmm_pv_gqa_tm(s600_ctx *ctx, int M, int L,
                            const float *probs, int probs_token_major,
                            const void *v_tm, int v_f16, float *out_f32,
                            uint16_t *out_f16, int out_token_major);
-/* Lpad row-stride variants for isa2's padded softmax outputs:
- *   QK writes scores as [16,M,Lpad] (head-major) or [M,16,Lpad] (token-major)
- *   PV reads probs as [16,M,Lpad] or [M,16,Lpad] (probs_token_major selects).
- * Lpad must be >= L; columns/rows beyond L are zero-padded (QK scores beyond
- * the real keys are written as +0? no: QK writes only n<L; tail is left
- * untouched in the caller buffer, so the caller clears it).  PV ignores
- * entries beyond L?  The caller must ensure padded probs are 0; PV only
- * reads k0..k0+63 for k0 < L (padded tail is zero-padded by the quantizer).
- */
+/* Lpad row-stride variants for isa2's padded masked-softmax pipeline.
+ * DEVICE contract (these *_pad functions are the QK->softmax->PV glue):
+ *   scores: BPU device f32 [16,M,Lpad] (scores_token_major=0) or
+ *           [M,16,Lpad] (scores_token_major=1); QK writes valid columns
+ *           n<L and CLEANs the buffer; pad columns are left untouched (own
+ *           softmax masks them; caller may pre-zero once).
+ *   probs : BPU device f32, same layouts/strides as scores (probs_token_major);
+ *           PV INVALIDATEs and reads it directly (e.g. own_softmax output).
+ *   out   : BPU device f32/f16 [16,M,128] or [M,16,128] (out_token_major);
+ *           PV CLEANs it.
+ * Lpad must be >= L (e.g. s600_own_softmax_lpad(T,kv)).  The non-pad
+ * _gqa_tm functions keep host scores/probs/out and are retained for tests/
+ * simple callers.  Multi versions follow the same device contract. */
 int s600_tae_bmm_qk_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
                                const void *q_tm, const void *k_tm, int q_f16,
                                int kv_f16, float q_scale, float *scores,

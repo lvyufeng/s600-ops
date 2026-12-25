@@ -2339,9 +2339,6 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const void *a,
         memcpy(g_lbq_dev, g_lbq, bq_bytes);
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_lbq_dev, bq_bytes,
                                BPU_MEM_CLEAN);
-        memcpy(g_lbq_dev, g_lbq, bq_bytes);
-        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_lbq_dev, bq_bytes,
-                               BPU_MEM_CLEAN);
         for (int m0 = 0; m0 < M; m0 += 16) {
             int rmax = M - m0 > 16 ? 16 : M - m0;
             struct prefill_qk_a_ctx ac;
@@ -2372,6 +2369,7 @@ struct prefill_pv_a_ctx {
     const float *a; /* (16,M,K) head-major or (M,16,K) token-major */
     int M, K, m0, rmax, k0, cnt;
     int a_tm;       /* probs token-major [M,16,K] */
+    int a_dev;      /* probs is a BPU device buffer */
     int p_stride;   /* row stride of probs (>= K, e.g. Lpad) */
     float *sa;      /* 16 * 16 row scales for this block */
     int8_t *aq;     /* 48 x 16 x 64 */
@@ -2403,7 +2401,12 @@ static void prefill_pv_a_task(void *vctx, int h)
                       (size_t)c->k0;
         float pbuf[64];
         int8_t qh[64], ql[64];
-        memcpy(pbuf, prow, (size_t)c->cnt * sizeof(float));
+        if (c->a_dev) {
+            for (int k = 0; k < c->cnt; ++k)
+                pbuf[k] = prow[k];
+        } else {
+            memcpy(pbuf, prow, (size_t)c->cnt * sizeof(float));
+        }
         float am = 0.0f;
         for (int k = 0; k < c->cnt; ++k) {
             float x = pbuf[k], ax = x < 0.0f ? -x : x;
@@ -2535,13 +2538,20 @@ static void prefill_pv_combine(const float *cq, const float *sb, int M,
 }
 
 static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
-                          int a_tm, const void *b, int b_tm, int b_f16,
-                          int nkv, int kv_rep, float *c, uint16_t *c_f16,
-                          int out_tm, int p_stride)
+                          int a_tm, int probs_dev, const void *b, int b_tm,
+                          int b_f16, int nkv, int kv_rep, float *c,
+                          uint16_t *c_f16, int out_tm, int p_stride)
 {
+    if (probs_dev && a_tm) {
+        /* device probs: invalidate once before reading */
+        size_t pb = (size_t)16 * (size_t)M * (size_t)(p_stride ? p_stride : K) *
+                    sizeof(float);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)a, (uint64_t)pb,
+                               BPU_MEM_INVALIDATE);
+    }
     if (!ctx || M < 2 || K < 1 || !a || !b || (!c && !c_f16))
         return -1;
-    int a_dev = 0, b_dev = 0, a_tm2 = a_tm;
+    int b_dev = 0, a_tm2 = a_tm;
     int b_tm2 = b_tm, b_f162 = b_f16;
     /* PV: V is rows=K cols=128 heads=nkv token-major if b_tm.  probs A is
      * head-major f32 in this stage (no a_f16). */
@@ -2560,7 +2570,6 @@ static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
                                    BPU_MEM_INVALIDATE);
         }
     }
-    (void)a_dev;
     (void)a_tm2;
     const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 64, 128);
     if (!ks)
@@ -2598,6 +2607,7 @@ static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
             struct prefill_pv_a_ctx ac;
             ac.a = a;
             ac.a_tm = a_tm;
+            ac.a_dev = probs_dev;
             ac.p_stride = p_stride;
             ac.M = M;
             ac.K = K;
@@ -3004,7 +3014,7 @@ static void mc_reduce_task(void *vctx, int tid)
 }
 
 static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
-                                int K, const float *a, int a_tm,
+                                int K, const float *a, int a_tm, int a_dev,
                                 const void *b, int b_tm, int b_f16, int nkv,
                                 float *c, uint16_t *c_f16, int out_tm,
                                 int kv_rep, int p_stride)
@@ -3060,6 +3070,7 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                     int m0 = (w + s) * 16;
                     a_arr[s].a = a;
                     a_arr[s].a_tm = a_tm;
+                    a_arr[s].a_dev = a_dev;
                     a_arr[s].p_stride = p_stride;
                     a_arr[s].M = M;
                     a_arr[s].K = K;
@@ -3121,6 +3132,7 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                     int cnt = K - k0 > 64 ? 64 : K - k0;
                     a_arr[s].a = a;
                     a_arr[s].a_tm = a_tm;
+                    a_arr[s].a_dev = a_dev;
                     a_arr[s].p_stride = p_stride;
                     a_arr[s].M = M;
                     a_arr[s].K = K;
@@ -3254,8 +3266,8 @@ int s600_tae_bmm_f32_multi(s600_ctx *const *ctxs, int ncores, int B, int M,
                 return s600_tae_bmm_f32(ctxs[0], B, M, K, N, a, b, c);
             if (bmm_ensure_long() != 0)
                 return -2;
-            return bmm_prefill_pv_multi(ctxs, ncores, M, K, a, 0, b, 0, 0,
-                                        16, c, NULL, 0, 1, 0);
+            return bmm_prefill_pv_multi(ctxs, ncores, M, K, a, 0, 0, b, 0,
+                                        0, 16, c, NULL, 0, 1, 0);
         }
     }
     return s600_tae_bmm_f32(ctxs[0], B, M, K, N, a, b, c);
@@ -3291,7 +3303,7 @@ int s600_tae_bmm_f32_gqa(s600_ctx *ctx, int n_kv_heads, int M, int K, int N,
     if (N == 128 && K > 0) {
         if (bmm_ensure_long() != 0)
             return -2;
-        return bmm_prefill_pv(ctx, M, K, a, 0, b, 0, 0,
+        return bmm_prefill_pv(ctx, M, K, a, 0, 0, b, 0, 0,
                               kv_rep == 2 ? 8 : 16, kv_rep, c, NULL, 0, 0);
     }
     return -1;
@@ -3327,8 +3339,9 @@ int s600_tae_bmm_f32_multi_gqa(s600_ctx *const *ctxs, int ncores,
                                             a, b, c);
             if (bmm_ensure_long() != 0)
                 return -2;
-            return bmm_prefill_pv_multi(ctxs, ncores, M, K, a, 0, b, 0, 0,
-                                        n_kv_heads, c, NULL, 0, kv_rep, 0);
+            return bmm_prefill_pv_multi(ctxs, ncores, M, K, a, 0, 0, b, 0,
+                                        0, n_kv_heads, c, NULL, 0, kv_rep,
+                                        0);
         }
     }
     return s600_tae_bmm_f32_gqa(ctxs[0], n_kv_heads, M, K, N, a, b, c);
@@ -3370,8 +3383,8 @@ int s600_tae_bmm_pv_gqa_tm(s600_ctx *ctx, int M, int L,
     s600__tae_bmm_init_static();
     if (bmm_ensure_long() != 0)
         return -2;
-    return bmm_prefill_pv(ctx, M, L, probs, probs_token_major ? 1 : 0, v_tm,
-                          1, v_f16 ? 1 : 0, 8, 2, out_f32, out_f16,
+    return bmm_prefill_pv(ctx, M, L, probs, probs_token_major ? 1 : 0, 0,
+                          v_tm, 1, v_f16 ? 1 : 0, 8, 2, out_f32, out_f16,
                           out_token_major ? 1 : 0, 0);
 }
 
@@ -3385,9 +3398,15 @@ int s600_tae_bmm_qk_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
     s600__tae_bmm_init_static();
     if (bmm_ensure_long() != 0)
         return -2;
-    return bmm_prefill_qk(ctx, M, L, q_tm, 1, q_f16 ? 1 : 0, q_scale,
-                          k_tm, 1, kv_f16 ? 1 : 0, 8, 2, scores,
-                          scores_token_major ? 1 : 0, Lpad);
+    int rc = bmm_prefill_qk(ctx, M, L, q_tm, 1, q_f16 ? 1 : 0, q_scale,
+                            k_tm, 1, kv_f16 ? 1 : 0, 8, 2, scores,
+                            scores_token_major ? 1 : 0, Lpad);
+    if (rc == 0) {
+        size_t sb = (size_t)16 * (size_t)M * (size_t)Lpad * sizeof(float);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)scores, (uint64_t)sb,
+                               BPU_MEM_CLEAN);
+    }
+    return rc;
 }
 
 int s600_tae_bmm_pv_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
@@ -3401,9 +3420,17 @@ int s600_tae_bmm_pv_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
     s600__tae_bmm_init_static();
     if (bmm_ensure_long() != 0)
         return -2;
-    return bmm_prefill_pv(ctx, M, L, probs, probs_token_major ? 1 : 0, v_tm,
-                          1, v_f16 ? 1 : 0, 8, 2, out_f32, out_f16,
-                          out_token_major ? 1 : 0, Lpad);
+    int rc = bmm_prefill_pv(ctx, M, L, probs, probs_token_major ? 1 : 0, 1,
+                            v_tm, 1, v_f16 ? 1 : 0, 8, 2, out_f32, out_f16,
+                            out_token_major ? 1 : 0, Lpad);
+    if (rc == 0) {
+        size_t ob = (size_t)16 * (size_t)M * 128 *
+                    (out_f16 ? sizeof(uint16_t) : sizeof(float));
+        void *op = out_f16 ? (void *)out_f16 : (void *)out_f32;
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)op, (uint64_t)ob,
+                               BPU_MEM_CLEAN);
+    }
+    return rc;
 }
 
 int s600_tae_bmm_qk_gqa_tm_multi(s600_ctx *const *ctxs, int ncores, int M,
@@ -3448,7 +3475,7 @@ int s600_tae_bmm_pv_gqa_tm_multi(s600_ctx *const *ctxs, int ncores, int M,
     if (bmm_ensure_long() != 0)
         return -2;
     return bmm_prefill_pv_multi(ctxs, ncores, M, L, probs,
-                                probs_token_major ? 1 : 0, v_tm, 1,
+                                probs_token_major ? 1 : 0, 0, v_tm, 1,
                                 v_f16 ? 1 : 0, 8, out_f32, out_f16,
                                 out_token_major ? 1 : 0, 2, 0);
 }
@@ -3470,10 +3497,18 @@ int s600_tae_bmm_pv_gqa_tm_multi_pad(
             return -2;
     if (bmm_ensure_long() != 0)
         return -2;
-    return bmm_prefill_pv_multi(ctxs, ncores, M, L, probs,
-                                probs_token_major ? 1 : 0, v_tm, 1,
-                                v_f16 ? 1 : 0, 8, out_f32, out_f16,
-                                out_token_major ? 1 : 0, 2, Lpad);
+    int rc = bmm_prefill_pv_multi(ctxs, ncores, M, L, probs,
+                                  probs_token_major ? 1 : 0, 1, v_tm, 1,
+                                  v_f16 ? 1 : 0, 8, out_f32, out_f16,
+                                  out_token_major ? 1 : 0, 2, Lpad);
+    if (rc == 0) {
+        size_t ob = (size_t)16 * (size_t)M * 128 *
+                    (out_f16 ? sizeof(uint16_t) : sizeof(float));
+        void *op = out_f16 ? (void *)out_f16 : (void *)out_f32;
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)op, (uint64_t)ob,
+                               BPU_MEM_CLEAN);
+    }
+    return rc;
 }
 
 /* Exact-shape (four Qwen3 shapes) synchronous helpers, shared by the
@@ -3621,7 +3656,7 @@ int s600_tae_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
         }
         if (M >= 2 && N == 128 && K > 0) {
             s600__tae_bmm_init_static();
-            return bmm_prefill_pv(ctx, M, K, a, 0, b, 0, 0, 16, 1, c,
+            return bmm_prefill_pv(ctx, M, K, a, 0, 0, b, 0, 0, 16, 1, c,
                                   NULL, 0, 0);
         }
         return -1;

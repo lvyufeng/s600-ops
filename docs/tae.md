@@ -1699,6 +1699,12 @@ ACU text 不含 image 绝对地址，rodata/text 地址通过 blob 的 `IMG*` pa
 - 注意：per-weight compact kernel 的 image 地址在生命周期内必须唯一/常驻；若 free 后
   重新 malloc 复用同一地址但 rodata 不同，当前 runtime session cache 可能按指针
   命中旧 image（测试中表现为新 kernel 乘了旧 a_scale）；weight handle 常驻即可避免。
+- 单投影原型/大 N 实测：
+  * `tests/test_tae_w8_proj.c`（M=1,K=N=1024，固定 a_scale 烘进 q[1] +
+    device A_i8/C）：relL2 **5.431e-3**，maxabs2.31e-2；image 36,864B；
+    `w8_run_dev` 冷一次 0.499ms（稳态 kernel ~0.2ms）；graph 节点同结果。
+  * `tests/test_tae_w8_lmhead.c`（K=1024,N=151936 真实运行，per-channel
+    scale）：img1/img16 均 **2,641,920B**，**1.838ms**，对 CPU maxdiff=0。
 - 仍缺：f16→int8 **激活量化**（device VPU），见 §11.2。
 
 ### 11.2 多段/ACU 对齐注意事项（板测）
@@ -1752,7 +1758,19 @@ decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
     “host 0 数据搬运”的最终形态；全 device 量化需要 quant/own 产出
     3-slot hi/lo int8 A/B + device scale（或改用 w8 1-term），combine 需
     移到 VPU/isa2 softmax；这是下一步。
-- **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
+- **pad 版本 device 契约（QK→softmax→PV 全链）**：
+  `_qk_gqa_tm_pad` 的 `scores`、`_pv_gqa_tm_pad` 的 `probs` 和 `out` 均为
+  **BPU device 指针**；QK 写 scores 后 CLEAN，PV 读 probs 前 INVALIDATE、
+  写 out 后 CLEAN；布局 `[16,M,Lpad]` 或 `[M,16,Lpad]`（`*_token_major`），
+  `Lpad` 用 `s600_own_softmax_lpad(T,kv)`（T=16 时 next_pow2(max(256,kv))）。
+  `tests/test_tae_bmm_tm.c` 已串起 `s600_tae_bmm_qk_gqa_tm_pad` →
+  16×`s600_own_softmax_run`（每 head `[M,Lpad]`）→
+  `s600_tae_bmm_pv_gqa_tm_pad`：M=16,L=16,Lpad=256 对 CPU attention
+  **relL2=3.17e-5 maxabs=1.66e-4 PASS**；其中 softmax 16 heads 共
+  **2563µs**（159µs/head）是当前 prefill attention 最大单项；QK/PV 仍是
+  host 量化（读 device 输入 + 上传 3-slot），host 0 仍需 quant/own 出
+  int8 A/B（或 head-batched softmax 降低 softmax 开销）。
+- **新 shape 动态注册**- **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
   冲突拒绝）；`src/tae/tae_i8_newdata.c`（acu-shape 生成，4 个 N=4096/6144
   compact shape，共 569KB）通过 `s600__tae_i8_newdata_register()` 注册；
   `find_kernel`/`shape_exists`/`s600_tae_mm_f16_supported` 和 w8 scaled
