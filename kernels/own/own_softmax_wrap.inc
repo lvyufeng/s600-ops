@@ -179,7 +179,7 @@ static const struct own_sm_cache *own_sm_get_kernel(int T, int kv_len)
 
 static const struct own_sm_cache *own_sm_get_batch_kernel(int Lpad, size_t bs)
 {
-    const own_sm_prog_t *p = own_sm_pick_bs(Lpad, bs);
+    const own_sm_prog_t *p = own_sm_pick_bs(Lpad, bs, 0);
     ptrdiff_t pi;
     if (!p) return NULL;
     pi = p - own_sm_progs;
@@ -196,6 +196,29 @@ static const struct own_sm_cache *own_sm_get_batch_kernel(int Lpad, size_t bs)
     }
     pthread_mutex_unlock(&g_sm_mu);
     return &g_sm_bcache[pi];
+}
+
+static struct own_sm_cache g_sm_bcache_i8[16];
+
+static const struct own_sm_cache *own_sm_get_batch_kernel_i8(int Lpad, size_t bs)
+{
+    const own_sm_prog_t *p = own_sm_pick_bs(Lpad, bs, 1);
+    ptrdiff_t pi;
+    if (!p) return NULL;
+    pi = p - own_sm_progs;
+    if (pi < 0 || pi >= (ptrdiff_t)(sizeof(g_sm_bcache_i8) /
+                                    sizeof(g_sm_bcache_i8[0])))
+        return NULL;
+    pthread_mutex_lock(&g_sm_mu);
+    if (!g_sm_bcache_i8[pi].ready) {
+        uint8_t *img = (uint8_t *)calloc(1, S600_VPU_IMAGE_LEN);
+        if (!img) { pthread_mutex_unlock(&g_sm_mu); return NULL; }
+        own_sm_make_from_prog(p, &g_sm_bcache_i8[pi].k, img);
+        g_sm_bcache_i8[pi].img = img;
+        g_sm_bcache_i8[pi].ready = 1;
+    }
+    pthread_mutex_unlock(&g_sm_mu);
+    return &g_sm_bcache_i8[pi];
 }
 
 int s600_own_softmax_run(s600_ctx *ctx, const void *scores_dev,
@@ -399,6 +422,52 @@ int s600_own_softmax_heads_run(s600_ctx *ctx, const void *scores_dev,
             if (rc != 0) return -1;
             total += us;
         }
+    }
+    if (task_us) *task_us = total;
+    return 0;
+}
+
+/* 2-term per-row int8 probs, block-sparse (Lpad=256 only).
+ * Output block per row (row stride Lpad*4 = 1024B):
+ *   +0    hi dense int8 [0..255]
+ *   +256  s_row f32 repeated (read word0)
+ *   +512  lo dense int8 [0..255]
+ *   +768  unused
+ * Reconstruction: prob ~= s_row * (256*hi + lo).
+ * Supports T=16 (kv<=256, plan 96+96+64 rows) and T=1 (kv<=256, 16 rows). */
+int s600_own_softmax_heads_i8_run(s600_ctx *ctx, const void *scores_dev,
+                                  void *probs_i8_dev, void *param_dev,
+                                  int T, int H, int kv_len, int past,
+                                  double *task_us)
+{
+    int Lpad = s600_own_softmax_heads_lpad(T, H, kv_len);
+    double total = 0.0;
+    struct own_sm_task tasks[32];
+    int n, i;
+    if (!ctx || !scores_dev || !probs_i8_dev || !param_dev) return -1;
+    if (H != 16 || (T != 16 && T != 1) || Lpad != 256) return -1;
+    if (past < 0 || kv_len < T || past > kv_len - T) return -1;
+    n = own_sm_batch_plan(T, H, kv_len, tasks, 32);
+    if (n <= 0) return -1;
+    for (i = 0; i < n; ++i) {
+        const struct own_sm_cache *c;
+        const void *ins[2];
+        double us = 0.0;
+        int rc;
+        if (own_sm_fill_rows(param_dev, T, kv_len, past, tasks[i].row_base,
+                             tasks[i].rows, Lpad) != 0)
+            return -1;
+        c = own_sm_get_batch_kernel_i8(Lpad, (size_t)tasks[i].bs);
+        if (!c) return -1;
+        ins[0] = param_dev;
+        ins[1] = (const uint8_t *)scores_dev +
+                 (size_t)tasks[i].row_base * (size_t)Lpad * 4u;
+        rc = s600_run(ctx, &c->k, ins, 2,
+                      (uint8_t *)probs_i8_dev +
+                          (size_t)tasks[i].row_base * (size_t)Lpad * 4u,
+                      (size_t)tasks[i].bs, &us);
+        if (rc != 0) return -1;
+        total += us;
     }
     if (task_us) *task_us = total;
     return 0;

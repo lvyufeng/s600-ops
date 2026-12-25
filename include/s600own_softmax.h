@@ -99,6 +99,26 @@ int    s600_own_softmax_heads_run(s600_ctx *ctx, const void *scores_dev,
 int    s600_own_softmax_heads_f32(const void *scores_dev, void *probs_dev,
                                   int T, int H, int kv_len, int past);
 
+/* ---- 2-term per-row int8 probs (Lpad=256 only so far) ----------------
+ * s_row = max_prob / 32512; hi = round(exp*127) = round(p/(256*s_row)),
+ * lo = round((exp*127 - hi)*256) = round(p/s_row - 256*hi), pad columns 0.
+ * Block-sparse output: for row = h*T + token (row stride Lpad*4 = 1024B):
+ *   +0    hi dense int8[0..255]
+ *   +256  s_row f32 repeated (word0 at +256)
+ *   +512  lo dense int8[0..255]
+ * Reconstruction: p ~= s_row * (256*hi + lo).
+ * Caller buffer size = heads_bufsize(T,16,kv) (same sparse footprint as
+ * f32 probs).  Supports T=16 H=16 kv<=256 (3 tasks, ~0.5ms) and T=1 H=16
+ * kv<=256 (1 task, ~0.16ms).  Dense pack/scale array is a follow-up.
+ */
+#define S600_OWN_SOFTMAX_I8_HI_OFF    0
+#define S600_OWN_SOFTMAX_I8_SCALE_OFF 256
+#define S600_OWN_SOFTMAX_I8_LO_OFF    512
+int    s600_own_softmax_heads_i8_run(s600_ctx *ctx, const void *scores_dev,
+                                     void *probs_i8_dev, void *param_dev,
+                                     int T, int H, int kv_len, int past,
+                                     double *task_us);
+
 
 #ifdef __cplusplus
 }
