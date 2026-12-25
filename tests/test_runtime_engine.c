@@ -351,6 +351,97 @@ static void test_copy_engine(void)
         }
     }
 
+    /* Contiguous segments are coalesced (4 x 2KiB adjacent src/dst). */
+    {
+        void *csrc = dev_alloc(8192, S600_MEM_FLAG_NON_CACHEABLE, S600_MEM_CAT_USER);
+        void *cdst = dev_alloc(8192, S600_MEM_FLAG_NON_CACHEABLE, S600_MEM_CAT_USER);
+        CHECK(csrc && cdst, "coalesce buffers");
+        if (csrc && cdst) {
+            uint8_t *sp = csrc, *dp = cdst;
+            for (int i = 0; i < 8192; ++i)
+                sp[i] = (uint8_t)(i * 7 + 3);
+            memset(dp, 0, 8192);
+            s600_copy_seg_t cs[4];
+            for (int i = 0; i < 4; ++i) {
+                cs[i].src = sp + i * 2048;
+                cs[i].dst = dp + i * 2048;
+                cs[i].bytes = 2048;
+            }
+            CHECK(s600_copy_segs_async(st, cs, 4) == 0, "coalesce enqueue");
+            CHECK(s600_stream_sync(st) == 0, "coalesce sync");
+            CHECK(memcmp(sp, dp, 8192) == 0, "coalesce data mismatch");
+        }
+        s600_mem_free(csrc);
+        s600_mem_free(cdst);
+    }
+
+    /* Cacheable segments through the CPU fast path (INVALIDATE src + CLEAN
+     * dst): CPU-written cacheable source, then BPU->cacheable copy and
+     * cacheable copy->BPU interleaving. */
+    {
+        void *csrc = dev_alloc(4096, S600_MEM_FLAG_CACHEABLE, S600_MEM_CAT_USER);
+        void *cdst = dev_alloc(4096, S600_MEM_FLAG_CACHEABLE, S600_MEM_CAT_USER);
+        void *ca = dev_alloc(sz, S600_MEM_FLAG_CACHEABLE, S600_MEM_CAT_USER);
+        void *cb = dev_alloc(sz, S600_MEM_FLAG_CACHEABLE, S600_MEM_CAT_USER);
+        void *co = dev_alloc(sz, S600_MEM_FLAG_CACHEABLE, S600_MEM_CAT_USER);
+        CHECK(csrc && cdst && ca && cb && co, "cacheable copy buffers");
+        if (csrc && cdst && ca && cb && co) {
+            uint8_t *sp = csrc, *dp = cdst;
+            for (int i = 0; i < 4096; ++i)
+                sp[i] = (uint8_t)(i * 11 + 5);
+            memset(dp, 0, 4096);
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)csrc, 4096,
+                                   BPU_MEM_CLEAN);
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)cdst, 4096,
+                                   BPU_MEM_CLEAN);
+            CHECK(s600_copy_async(st, cdst, csrc, 4096) == 0,
+                  "cacheable copy enqueue");
+            CHECK(s600_stream_sync(st) == 0, "cacheable copy sync");
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)cdst, 4096,
+                                   BPU_MEM_INVALIDATE);
+            CHECK(memcmp(sp, dp, 4096) == 0, "cacheable copy mismatch");
+
+            void *cbufs[3] = { ca, cb, co };
+            fill_f32(ca, 1024, 6.0f);
+            fill_f32(cb, 1024, 7.0f);
+            memset(co, 0, sz); /* stale CPU cache lines for co */
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ca, sz,
+                                   BPU_MEM_CLEAN);
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)cb, sz,
+                                   BPU_MEM_CLEAN);
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)co, sz,
+                                   BPU_MEM_CLEAN);
+            /* BPU writes cacheable co; copy cacheable->noncacheable must
+             * invalidate co before the CPU read. */
+            CHECK(s600_run_ext_async(st, &s600_kernel_vpu_mul, cbufs, 3, 0, 0) == 0,
+                  "cacheable BPU run enqueue");
+            CHECK(s600_copy_async(st, d, co, sz) == 0,
+                  "cacheable BPU->copy enqueue");
+            CHECK(s600_stream_sync(st) == 0, "cacheable BPU->copy sync");
+            CHECK(closef(((float *)d)[0], 42.0f),
+                  "cacheable BPU->copy output=%g (expected 42)",
+                  (double)((float *)d)[0]);
+            /* Noncacheable src -> cacheable ca (CPU path CLEANs dst); BPU
+             * must see the copied input. */
+            fill_f32(src, 1024, 4.0f);
+            CHECK(s600_copy_async(st, ca, src, sz) == 0,
+                  "copy->cacheable BPU enqueue");
+            CHECK(s600_run_ext_async(st, &s600_kernel_vpu_mul, cbufs, 3, 0, 0) == 0,
+                  "cacheable copy->BPU run enqueue");
+            CHECK(s600_copy_async(st, d, co, sz) == 0,
+                  "cacheable copy->BPU readback enqueue");
+            CHECK(s600_stream_sync(st) == 0, "cacheable copy->BPU sync");
+            CHECK(closef(((float *)d)[0], 28.0f),
+                  "cacheable copy->BPU output=%g (expected 28)",
+                  (double)((float *)d)[0]);
+        }
+        s600_mem_free(csrc);
+        s600_mem_free(cdst);
+        s600_mem_free(ca);
+        s600_mem_free(cb);
+        s600_mem_free(co);
+    }
+
     CHECK(s600_copy_async(NULL, dst, src, 16) == -1, "copy invalid stream");
     CHECK(s600_copy_async(st, NULL, src, 16) == -1, "copy NULL dst");
     CHECK(s600_copy_async(st, dst, src, 0) == -1, "copy zero bytes");

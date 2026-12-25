@@ -2857,6 +2857,122 @@ typedef struct s600_copy_job {
     s600_copy_seg segs[]; /* flexible array */
 } s600_copy_job;
 
+#ifndef S600_COPY_CPU_FAST_DEFAULT
+#define S600_COPY_CPU_FAST_DEFAULT 1
+#endif
+
+/* CPU fast path for host-mapped BPU memory (s600_mem_alloc /
+ * hb_bpu_mem_alloc).  Controlled by S600_COPY_CPU_FAST: unset/1/auto =
+ * enabled (default), 0 = always use the DMA engine.  For cacheable memory the
+ * source is invalidated before the CPU read and the destination cleaned after
+ * the CPU write, mirroring the caller-side cache rules of the DMA path:
+ * cacheable source written by the CPU must be CLEANed before the copy. */
+static int copy_cpu_fast_mode(void)
+{
+    static int cached = -1;
+    int m = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+    if (m >= 0)
+        return m;
+    const char *e = getenv("S600_COPY_CPU_FAST");
+    if (e && e[0] == '0' && e[1] == '\0')
+        m = 0;
+    else if (e && (e[0] == 'a' || e[0] == 'A'))
+        m = 1;
+    else
+        m = S600_COPY_CPU_FAST_DEFAULT;
+    __atomic_store_n(&cached, m, __ATOMIC_RELEASE);
+    return m;
+}
+
+/* True when `b` starts exactly where `a` ends in both dst and src order
+ * (overflow-safe; zero-byte segments never merge). */
+static int copy_segs_contiguous(const s600_copy_seg *a, const s600_copy_seg *b)
+{
+    if (!a->bytes || !b->bytes)
+        return 0;
+    uintptr_t ad = (uintptr_t)a->dst;
+    uintptr_t as = (uintptr_t)a->src;
+    if (a->bytes > (size_t)(UINTPTR_MAX - ad) ||
+        a->bytes > (size_t)(UINTPTR_MAX - as) ||
+        a->bytes > SIZE_MAX - b->bytes)
+        return 0;
+    return ad + a->bytes == (uintptr_t)b->dst &&
+           as + a->bytes == (uintptr_t)b->src;
+}
+
+/* Merge adjacent segments that are contiguous in both dst and src order so a
+ * run of small segments becomes one copy (one hb_bpu_memcpy call or one CPU
+ * memcpy).  Zero-byte segments are dropped.  Returns the compacted count. */
+static size_t copy_coalesce_segs(s600_copy_seg *segs, size_t nsegs)
+{
+    size_t out = 0;
+    for (size_t i = 0; i < nsegs; ++i) {
+        s600_copy_seg sg = segs[i];
+        if (!sg.bytes)
+            continue;
+        if (out && copy_segs_contiguous(&segs[out - 1], &sg)) {
+            segs[out - 1].bytes += sg.bytes;
+            continue;
+        }
+        if (out != i)
+            segs[out] = sg;
+        out++;
+    }
+    return out;
+}
+
+static int copy_seg_exec(const s600_copy_seg *sg, int cpu_fast);
+
+/* Coalesce + execute a segment list directly (used for the inline quiescent
+ * path); merges without modifying the caller's array. */
+static int copy_exec_segs_direct(const s600_copy_seg *segs, size_t nsegs,
+                                 int cpu_fast)
+{
+    s600_copy_seg cur = { NULL, NULL, 0 };
+    for (size_t i = 0; i < nsegs; ++i) {
+        s600_copy_seg sg = segs[i];
+        if (!sg.bytes)
+            continue;
+        if (cur.bytes && copy_segs_contiguous(&cur, &sg)) {
+            cur.bytes += sg.bytes;
+            continue;
+        }
+        if (cur.bytes && copy_seg_exec(&cur, cpu_fast) != 0)
+            return -1;
+        cur = sg;
+    }
+    if (cur.bytes && copy_seg_exec(&cur, cpu_fast) != 0)
+        return -1;
+    return 0;
+}
+
+/* Execute one copy segment: CPU fast path when enabled and both endpoints are
+ * recognized host-mapped BPU memory, otherwise the DMA engine.  Returns 0 on
+ * success, -1 on failure. */
+static int copy_seg_exec(const s600_copy_seg *sg, int cpu_fast)
+{
+    if (!sg || !sg->bytes)
+        return 0;
+    if (cpu_fast && sg->dst != sg->src) {
+        int sc = hb_bpu_mem_is_cacheable((bpu_addr_t)(uintptr_t)sg->src);
+        int dc = hb_bpu_mem_is_cacheable((bpu_addr_t)(uintptr_t)sg->dst);
+        if (sc >= 0 && dc >= 0) {
+            if (sc > 0)
+                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)sg->src,
+                                       (uint64_t)sg->bytes, BPU_MEM_INVALIDATE);
+            memcpy(sg->dst, sg->src, sg->bytes);
+            if (dc > 0)
+                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)sg->dst,
+                                       (uint64_t)sg->bytes, BPU_MEM_CLEAN);
+            return 0;
+        }
+    }
+    int32_t r = hb_bpu_memcpy((bpu_addr_t)(uintptr_t)sg->dst,
+                              (bpu_addr_t)(uintptr_t)sg->src,
+                              (uint64_t)sg->bytes, CPU_TO_BPU);
+    return r == 0 ? 0 : -1;
+}
+
 static void *copy_worker_main(void *arg)
 {
     s600_ctx *ctx = (s600_ctx *)arg;
@@ -2879,14 +2995,10 @@ static void *copy_worker_main(void *arg)
         pthread_mutex_unlock(&ctx->sync_mu);
 
         int rc = 0;
+        int cpu_fast = copy_cpu_fast_mode();
+        job->nsegs = copy_coalesce_segs(job->segs, job->nsegs);
         for (size_t i = 0; i < job->nsegs; ++i) {
-            const s600_copy_seg *sg = &job->segs[i];
-            if (!sg->bytes)
-                continue;
-            int32_t r = hb_bpu_memcpy((bpu_addr_t)(uintptr_t)sg->dst,
-                                      (bpu_addr_t)(uintptr_t)sg->src,
-                                      (uint64_t)sg->bytes, CPU_TO_BPU);
-            if (r != 0) {
+            if (copy_seg_exec(&job->segs[i], cpu_fast) != 0) {
                 rc = -1;
                 break;
             }
@@ -3858,6 +3970,38 @@ static int copy_job_enqueue(s600_ctx *ctx, s600_stream *st,
         fprintf(stderr, "%s: nsegs overflow\n", who);
         return -1;
     }
+    /* Inline CPU fast path: when the ctx is completely quiescent (no BPU job
+     * pending, no copy job pending, this stream caught up), execute the copy
+     * in the caller before returning and advance copy_issued/copy_done
+     * together.  Completion/ordering is identical to a completed async job,
+     * but avoids the ~13-15us worker wakeup/sync round trip for small KV
+     * writes.  If any BPU/copy work is pending we fall through to the ordered
+     * worker job (which waits for wait_seq and runs in FIFO order). */
+    int cpu_fast = copy_cpu_fast_mode();
+    if (cpu_fast) {
+        int can_inline;
+        pthread_mutex_lock(&ctx->sync_mu);
+        can_inline = ctx->jobs_head == NULL && ctx->copy_head == NULL &&
+                     ctx->copy_done == ctx->copy_issued &&
+                     ctx->ninflight == 0 &&
+                     (!st || st->last_seq <= ctx->drained_seq);
+        pthread_mutex_unlock(&ctx->sync_mu);
+        if (can_inline) {
+            int ir = copy_exec_segs_direct(segs, nsegs, cpu_fast);
+            pthread_mutex_lock(&ctx->sync_mu);
+            ctx->copy_issued++;
+            ctx->copy_done = ctx->copy_issued;
+            if (ir != 0) {
+                ctx->copy_errors++;
+                ctx->copy_last_fail_seq = ctx->copy_done;
+                fprintf(stderr, "%s: inline copy job %llu failed\n", who,
+                        (unsigned long long)ctx->copy_done);
+            }
+            pthread_cond_broadcast(&ctx->sync_cv);
+            pthread_mutex_unlock(&ctx->sync_mu);
+            return 0;
+        }
+    }
     size_t bytes = sizeof(s600_copy_job) + nsegs * sizeof(s600_copy_seg);
     s600_copy_job *job = malloc(bytes);
     if (!job) {
@@ -3980,11 +4124,10 @@ int s600_copy(s600_ctx *ctx, void *dst, const void *src, size_t nbytes)
     }
     if (ctx_prepare_sync(ctx, who) != 0)
         return -1;
-    int32_t r = hb_bpu_memcpy((bpu_addr_t)(uintptr_t)dst,
-                              (bpu_addr_t)(uintptr_t)src,
-                              (uint64_t)nbytes, CPU_TO_BPU);
-    if (r != 0) {
-        fprintf(stderr, "%s: hb_bpu_memcpy failed rc=%d\n", who, (int)r);
+    s600_copy_seg seg = { dst, src, nbytes };
+    if (copy_seg_exec(&seg, copy_cpu_fast_mode()) != 0) {
+        fprintf(stderr, "%s: copy failed (dst=%p src=%p bytes=%zu)\n",
+                who, dst, src, nbytes);
         return -1;
     }
     return 0;
@@ -4009,15 +4152,16 @@ int s600_gather_rows(s600_ctx *ctx, void *dst, const void *table,
     }
     if (ctx_prepare_sync(ctx, who) != 0)
         return -1;
+    int cpu_fast = copy_cpu_fast_mode();
     for (size_t i = 0; i < nrows; ++i) {
         uint64_t off = row_indices[i] * (uint64_t)row_bytes;
-        int32_t r = hb_bpu_memcpy(
-            (bpu_addr_t)(uintptr_t)((uint8_t *)dst + i * row_bytes),
-            (bpu_addr_t)(uintptr_t)((const uint8_t *)table + (size_t)off),
-            (uint64_t)row_bytes, CPU_TO_BPU);
-        if (r != 0) {
-            fprintf(stderr, "%s: hb_bpu_memcpy row %zu failed rc=%d\n",
-                    who, i, (int)r);
+        s600_copy_seg seg = {
+            (uint8_t *)dst + i * row_bytes,
+            (const uint8_t *)table + (size_t)off,
+            row_bytes,
+        };
+        if (copy_seg_exec(&seg, cpu_fast) != 0) {
+            fprintf(stderr, "%s: gather row %zu failed\n", who, i);
             return -1;
         }
     }

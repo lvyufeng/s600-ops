@@ -362,7 +362,7 @@ int s600_gather_rows_async(s600_stream *st, void *dst, const void *table,
                            size_t row_bytes);
 ```
 
-- **实现**：`dst`/`src`/`table` 必须是 BPU 可访问地址（`s600_mem_alloc` 或 `hb_bpu_mem_alloc` 返回的基址/内部 offset 均可）；底层调用 `hb_bpu_memcpy(dst, src, bytes, CPU_TO_BPU)`（libbpu 内部走 `hb_mem_dma_copy` 系统 DMA），**host 不读/不拷贝数据**。板端实测 BPU→BPU 64 KiB DMA 平均约 57 µs（~1.15 GB/s，见 §8.12）；缓存维护方向位对 BPU→BPU 实测 flag0/flag1 均正确，当前统一用 CPU_TO_BPU。
+- **实现**：`dst`/`src`/`table` 必须是 BPU 可访问地址（`s600_mem_alloc` 或 `hb_bpu_mem_alloc` 返回的基址/内部 offset 均可）。**默认使用 host-mapped CPU fast path**（`S600_COPY_CPU_FAST=0` 可强制回到 DMA）：每段先合并 dst/src 连续的相邻段（`copy_coalesce_segs`，零字节段丢弃），再按端点的 `hb_bpu_mem_is_cacheable()` 决定：non-cacheable 段直接 `memcpy`；cacheable 段 `BPU_MEM_INVALIDATE`（src）→ `memcpy` → `BPU_MEM_CLEAN`（dst）（约 1µs/次 flush）；若端点不被 libbpu 识别（如普通 host `malloc` 或 DMA-only 场景）则回退 `hb_bpu_memcpy(dst,src,bytes,CPU_TO_BPU)`。**一致的调用约定**：cacheable src 若由 CPU 写过，调用前仍需 `BPU_MEM_CLEAN`（与 DMA 路径相同）；cacheable dst 由 CPU 写完并由 worker `CLEAN`，BPU 读取安全；CPU 读 cacheable 结果时仍需 `BPU_MEM_INVALIDATE`。**顺序**：copy job 仍在 copy worker 的 FIFO job 内执行（等 `wait_seq`/BPU drain），完成后才推进 `copy_done`；`ctx_flush_copies` 在后续 BPU 提交前等待，因此 BPU→copy→BPU 顺序不变。**静止态内联**：提交时若 ctx 完全静止（`jobs_head==NULL`、`copy_head==NULL`、`copy_done==copy_issued`、`ninflight==0`、当前 stream 已 drain），`s600_copy*_async` 可在调用线程直接完成该 copy 并同时推进 `copy_issued/copy_done`（错误仍通过下次 sync 返回 -1），省去 ~13–15µs 的 worker 唤醒/等待；有任意 BPU/copy 在飞时走 worker FIFO。`s600_copy`/`s600_gather_rows` 同步路径也使用同一 fast path/回退。板端实测 BPU→BPU 64 KiB DMA 平均约 57 µs（~1.15 GB/s，见 §8.12）；DMA 回退仍用 `CPU_TO_BPU`。
 - **多段 scatter（`s600_copy_segs_async`）**：一次提交 `nsegs` 个 `(dst,src,bytes)` 段，合并为**一个 copy job**（不是 n 个 job），按数组顺序在同一 worker 中 DMA，段间无 host 往返；适合 isa2 KV write（每层多块）、embedding 行 scatter、attention K/V 打包。`segs` 数组在返回前被复制，调用方可立即复用；零字节段跳过（允许空指针）；`nsegs==0` 直接返回 0；`segs==NULL` 或非零段 dst/src 为空、nsegs 溢出返回 -1；同 stream 排序与失败语义同 `s600_copy_async`（某段 DMA 失败 → job 失败 → 下次 sync 返回 -1）。测试见 `test_runtime_engine` 的 4×256B 非连续/逆序 scatter。
 - **gather**：按 `row_indices` 逐行从 `table + idx*row_bytes` 拷到 `dst + i*row_bytes`，`row_indices` 是 host 数组，在**提交时**被复制进 job（之后调用方可复用/修改索引数组）；`nrows==0`/`row_bytes==0`/空指针返回 -1。适合 embedding 行拷贝、KV gather、argmax 候选输出等。索引值不做边界检查（调用方保证在 table 范围内）。
 - **同步/异步与排序**：
@@ -372,7 +372,7 @@ int s600_gather_rows_async(s600_stream *st, void *dst, const void *table,
   - `s600_copy`/`s600_gather_rows` 同步版先 `ctx_drain_all` 并等待此前所有 copy job（退化为完全同步），然后直接在本线程执行 DMA；适合步末/初始化。
   - `s600_stream_sync`/`s600_stream_destroy`/`s600_ctx_sync`/`s600_event_sync`/`s600_reset`/`s600_close` 都会等待相关 copy job；`s600_graph_sync` 在 graph 含 copy 节点时等待 copy。`s600_reset/purge/close` 在释放 buffer 前等待 copy。
   - copy 失败（`hb_bpu_memcpy` 非 0）会记录 `copy_last_fail_seq`，使包含该 job 的 sync/event_sync 返回 -1（并在 stderr 打印），不会无限等待。
-- **限制**：copy job 目前无显式队列上限/取消；单段极大 DMA 会阻塞 worker（可用多 job 流水）；`s600_copy_async` 不做 IOVA 校验/缓存 CLEAN，调用方负责源数据对 DMA 可见（非缓存内存或已 flush）以及目标 buffer 在 sync 前有效；gather 索引越界可能触发 SMMU fault，调用方保证合法。
+- **限制**：copy job 目前无显式队列上限/取消；单段极大 copy 会阻塞 worker（可用多 job 流水）；`s600_copy_async` 不做 IOVA 校验；cacheable CPU 写 src 仍需调用方先 CLEAN（与 DMA 约定相同），DMA 回退时同样要求源数据对 DMA 可见；目标 buffer 在 sync 前有效；gather 索引越界可能触发 SMMU fault，调用方保证合法。CPU fast path 依赖 `hb_bpu_mem_is_cacheable()` 识别 `s600_mem_alloc`/`hb_bpu_mem_alloc` 指针（base 与内部 offset 均已板测可识别；`malloc` 返回 -1 会回退 DMA）；`S600_COPY_CPU_FAST=0` 禁用 fast path/内联，全部走 DMA worker。
 
 ### 3.12 事件与跨核依赖（`s600_event_*`）
 
@@ -1072,7 +1072,29 @@ PASS (failures=0)
 - 当前 `async` 与 `directDMA` 几乎相同，慢在 **每段 `hb_bpu_memcpy` 的固定调用/DMA 描述符开销**（4KiB/8KiB 段每段约 26–29 µs，2KiB 段约 4.8–5.6 µs）；job/worker 同步只占 ~13–20 µs/批。与 isa2 实测 73/407 µs 同量级（他们的段数/字节组合不同）。
 - **连续段合并收益最大**：512 KiB 拆 64×8 KiB 的 DMA 1820 µs → 单次 302 µs（**6×**）；128 KiB 拆 32×4 KiB 847 µs → 104 µs（**8×**）。若 isa2 的 head-major/prefill 段在 dst/src 上存在连续 run，提交时合并连续段（无需新 API）即可大幅改善；完全离散的 head 布局仍需 descriptor 批量或 CPU/内核融合。
 - **CPU fast path 有 3–9× 潜力**：non-cacheable 段可直接 CPU `memcpy`（22.7 vs 89.5 µs；353 vs 1820 µs；无 cache 维护，coherent）；cacheable 段必须 src `BPU_MEM_INVALIDATE` + dst `BPU_MEM_CLEAN`（每段 flush ~1 µs；decode 31.4 vs 46.5–89.5 µs；prefill 197 vs 1820 µs）。语义上仍放在 copy worker 的 job 内（保持 stream FIFO/BPU 顺序/失败传播），仅在段执行处替换；需要 `hb_bpu_mem_is_cacheable(ptr)` 能识别 host-mapped 指针（base 与 interior offset 需验证），并把 cacheable 的维护放在 worker 内完成 CLEAN 后再 signal；若调用方不确定一致性，可加环境变量开关（如 `S600_COPY_CPU_FAST=0/1`）。
-- 建议顺序：① 连续段合并（低风险，纯 DMA 路径）；② 非 cacheable 段 CPU fast path（无一致性风险）；③ cacheable 段 CPU fast path（带 INVALIDATE/CLEAN，需与 isa2 验证 BPU↔copy 交织）；④ 最终把 KV write 融进 hybrid/ACU-VPU kernel，彻底省掉 host copy 段（与 tae/isa2 对齐）。当前 runtime 尚未改 copy worker（只记录实测/方案）。
+- 建议顺序：① 连续段合并（低风险，纯 DMA 路径）；② 非 cacheable 段 CPU fast path（无一致性风险）；③ cacheable 段 CPU fast path（带 INVALIDATE/CLEAN，需与 isa2 验证 BPU↔copy 交织）；④ 最终把 KV write 融进 hybrid/ACU-VPU kernel，彻底省掉 host copy 段（与 tae/isa2 对齐）。
+
+**实现后实测（2026-06，`S600_COPY_CPU_FAST` 默认开；`/tmp/copy_bench2_cpu_inline.log` / `..._dma_inline.log`；单位 µs/次含 sync）**：
+
+| case | DMA 回退(env=0) | 默认 CPU fast path | 加速 |
+|---|---|---|---|
+| 2×4KiB contig noncache | 40.87 | **5.69** | 7.2× |
+| 2×4KiB contig cache | 40.89 | **4.45** | 9.2× |
+| 2×4KiB scatter noncache | 63.55 | **6.27** | 10.1× |
+| 16×4KiB contig noncache | 69.37 | **41.54** | 1.7×（未缓存带宽极限） |
+| 16×4KiB contig cache | 69.77 | **12.01** | 5.8× |
+| 16×4KiB scatter noncache | 406.96 | **49.97** | 8.1× |
+| 16×4KiB scatter cache | 407.48 | **43.93** | 9.3× |
+| 16×2KiB scatter noncache | 91.78 | **29.73** | 3.1× |
+| 64×8KiB contig cache | 300.85 | **67.35** | 4.5× |
+| 64×8KiB contig noncache | 300.86 | **321.89** | 0.9×（uncached CPU 反而慢于大块 DMA；建议 cacheable 或连续大段） |
+
+`tests/test_own_kvwrite`（含 `s600_copy_segs_async` 的 token-major/head-major KV write；`S600_COPY_CPU_FAST` 开/关，`/tmp/phase5_all/own_kvwrite_{cpu,dma}.log`）：
+- decode 8-head native：**73.90 → 12.24 µs/层**（host memcpy 2.58µs；28 层 2069→343µs），mismatch=0；
+- decode 16-head expanded：**132.93 → 24.31 µs/层**（host 5.07µs）；
+- prefill head-major 8-head native：**402.64 → 51.12 µs/层**（host 40.55µs；28 层 11274→1431µs），mismatch=0；
+- prefill head-major 16-head expanded：873.16 → 101.77 µs/层；prefill 16-head expanded：1910.43 → 385.37 µs/层；全部 `ALL OK`。
+- 说明：2×4KiB/16×4KiB 连续 cache 达到/超过目标（<15µs / ~12µs）；16×4KiB 离散段因每段 2 次 cache flush（~35µs）约 44–50µs（仍比 DMA 407µs 快 8–9×）；KV write 布局若为 cacheable 或连续大段收益更大；后续可继续合并 flush 区间/或融进 hybrid。
 
 ## 9. 限制与后续
 
@@ -1121,4 +1143,4 @@ PASS (failures=0)
 - **多核 helper**：`s600_graph_launch_multi`/`sync_multi` 在调用线程顺序操作各 ctx，不创建线程；真正的 4 核并行需要 4 个线程各操作一个 ctx（或由各 ctx 已有 in-flight 重叠）；`stream_wait_events` 跨核仍为 host 等待（无设备 event）。TAE/own 的 4 核 TAE batch 仍按原路径运行。
 - **文档/接口**：`s600_copy_segs_async`、`s600_arena_*`/`s600_arena_alloc_kv_layer`、多核 helper、`s600_kernel_invalidate` 为 7c8a10a 之后新增导出，SDK 需重新打包；`S600_OPS_ABI_VERSION` 仍保持 0x000200（纯增量，`s600_kernel_invalidate` 为新增导出符号）。
 - **session 缓存内容指纹**：<=`S600_SESSION_HASH_MAX`(256KiB) 的 image 每次 session 命中做完整内容 hash（4-lane hash；graph launch 热路径不走 session lookup，不受影响）；更大 image 只校验元数据/blob/表 + 头尾采样，需保持存储稳定或显式 `s600_kernel_invalidate(ctx,k)`。若未来要求大图也无条件检测，可加唯一 kernel id/generation 字段或让调用方定义失效流程；tae compact per-weight 小图已自动覆盖。
-- **copy_segs 小段**：见 §8.14；当前未改 worker，连续段合并/CPU fast path 待按方案实现并板测后切换。
+- **copy_segs 小段**：已实现连续段合并 + CPU fast path（默认开，`S600_COPY_CPU_FAST=0` 回退 DMA）+ 静止态内联；见 §8.14 实测。cacheable CPU 写 src 仍需调用方先 CLEAN（与 DMA 约定一致）；跨步 16×4KiB 离散段受每段 cache flush 限制约 44–50µs；若后续进一步优化可合并 flush 区间/融进 hybrid。

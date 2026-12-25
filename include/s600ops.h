@@ -264,7 +264,12 @@ typedef struct {
  * completion status observable on the next stream/ctx/event sync.  Unlike
  * s600_gather_rows_async this API carries explicit (dst,src,bytes) triples, so
  * it supports KV-write blocks, scattered embedding rows, attention K/V
- * packing, etc. without host data copies. */
+ * packing, etc.  Adjacent segments that are contiguous in both dst and src
+ * order are coalesced.  By default host-mapped BPU memory uses a CPU fast
+ * path (cacheable segments do src BPU_MEM_INVALIDATE + dst BPU_MEM_CLEAN;
+ * set env S600_COPY_CPU_FAST=0 to force the DMA engine); a copy submitted
+ * while the ctx is completely quiescent may complete inline before return
+ * while preserving stream/BPU ordering and sync error semantics. */
 int s600_copy_segs_async(s600_stream *st, const s600_copy_seg_t *segs,
                          size_t nsegs);
 int s600_copy(s600_ctx *ctx, void *dst, const void *src, size_t nbytes);
