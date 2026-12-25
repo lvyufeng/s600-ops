@@ -356,8 +356,9 @@ static int test_graph(s600_ctx *ctx)
         if (!g) {
             fail = 1;
         } else {
-            if (s600_tae_mm_w8_graph_add(g, 1, K, N, w, adev, cdev,
-                                         1ull << 1, 1ull << 2, &node) != 0 ||
+            if (s600_tae_mm_w8_graph_add_ex(g, 1, K, N, w, adev, cdev,
+                                            1ull << 1, 1ull << 2, ~0ull,
+                                            &node) != 0 ||
                 s600_graph_node_count(g) != 1) {
                 printf("  graph add failed\n");
                 fail = 1;

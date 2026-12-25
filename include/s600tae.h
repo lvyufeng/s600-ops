@@ -276,6 +276,16 @@ int s600_tae_mm_w8_run_dev(s600_ctx *ctx, int M, int K, int N,
  * prepare/bind time (mask bit 0 can be 0 for static weights). */
 const s600_kernel_t *s600_tae_mm_w8_kernel(int M, int K, int N);
 const void *s600_tae_mm_w8_weight_dev(const s600_tae_mm_w8_weight_t *w);
+/* Same as s600_tae_mm_w8_graph_add() but with a per-buffer retarget mask
+ * (s600_graph_add_node_ex semantics: bit 1 = A, bit 2 = C; use UINT64_MAX
+ * for all buffers).  The node can then be retargeted per launch via
+ * s600_graph_set_node_arg(g, node_idx, arg_idx, new_ptr). */
+int s600_tae_mm_w8_graph_add_ex(s600_graph *g, int M, int K, int N,
+                                const s600_tae_mm_w8_weight_t *w,
+                                const int8_t *a_dev, float *c_dev,
+                                uint64_t clean_mask,
+                                uint64_t invalidate_mask,
+                                uint64_t retarget_mask, size_t *node_idx);
 int s600_tae_mm_w8_graph_add(s600_graph *g, int M, int K, int N,
                              const s600_tae_mm_w8_weight_t *w,
                              const int8_t *a_dev, float *c_dev,
@@ -357,6 +367,23 @@ int s600_tae_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
 int s600_tae_bmm_f32_multi(s600_ctx *const *ctxs, int ncores, int B, int M,
                            int K, int N, const float *a, const float *b,
                            float *c);
+
+/* GQA-aware prefill BMM (M >= 2) reading a compact 8-head KV cache.
+ * A/C keep the 16-Q-head layout of s600_tae_bmm_f32(); B compact:
+ *   QK (K==128): b is (n_kv_heads, 128, N) = K^T compact [head][dim][key],
+ *                c is (16, M, N) (row h = Q head h);
+ *   PV (N==128): b is (n_kv_heads, K, 128) = V compact [head][key][dim],
+ *                c is (16, M, 128).
+ * n_kv_heads is 8 (Q heads 2g/2g+1 share KV head g) or 16 (distinct).
+ * No host KV expansion; each head pair maps to the same B head.  For M==1
+ * use the f16 decode API (n_kv_heads=8, stride in f16 ELEMENTS = max_seq*128).
+ * *_multi_gqa splits key chunks/query blocks across 2..4 core-bound contexts
+ * like s600_tae_bmm_f32_multi (same scratch/thread-safety caveats). */
+int s600_tae_bmm_f32_gqa(s600_ctx *ctx, int n_kv_heads, int M, int K, int N,
+                         const float *a, const float *b, float *c);
+int s600_tae_bmm_f32_multi_gqa(s600_ctx *const *ctxs, int ncores,
+                               int n_kv_heads, int M, int K, int N,
+                               const float *a, const float *b, float *c);
 
 /* ---- f16 / head-major long-context decode attention (QK^T and PV) ----
  *

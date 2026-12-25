@@ -139,13 +139,25 @@ the per-block buffer addresses.  ACU is straight-line (no branches/loops);
 multi-phase super-tasks are formed by concatenating ACU blocks and inserting
 VPU call sequences with their command blocks/templates.
 
-`HybridEmitter.add_vpu_call(base_name, after_idx, src_block, slot, new_block_addr)`
-copies an existing command block to a new image address and inserts a 4-insn
-call at `after_idx`, updating ACU text size (`blob 0x260`), `@VCMD4` and
-`@VTEXT*` reloc entries.  Current sample: `mm64_si8_plus1` (1 extra VPU call
-before final end flags) is board-verified bit-identical; `plus2` (two
-back-to-back calls without intermediate sync flags) hung — a sync protocol
-between VPU calls still needs board validation with llc-isa.
+`HybridEmitter.add_segment(base_name, after_idx, src_block, slot,
+new_block_addr)` (alias `add_vpu_call`) copies an existing command block to a
+new image address and inserts a 4-insn VPU call after ACU instruction
+`after_idx`, updating ACU text size (`blob 0x260`), `@VCMD4` and `@VTEXT*`
+reloc entries.  `add_segments(base_name, inserts, new_name)` applies several
+inserts (positions refer to the original program) for a multi-phase
+ACU→VPU→ACU→VPU super-task.
+
+Board results: inserts **inside the active program** (between TAE batches:
+after call1/call2/call3/call4, or call1+call3) all keep the float output
+bit-exact (`bitdiff=0/4096`) and 100-iter avg time goes from 0.159ms (base)
+to 0.163ms with **two extra VPU calls** (+~2µs/call; 20-iter runs 0.172–0.180ms).
+`mid_c1_slot0_and_c3_slot1` is the verified ACU→VPU→ACU→VPU sample.
+Inserts **after the final FIN/init tail** are unsafe: one call ran without
+visible cost, two back-to-back slot0/slot1 calls hung, and inserting the
+SYNC_REQ/SYNC_WAIT barrier triplet there stalled ~23.7ms (timeout-like).
+Do not invent sync sequences at the tail: place VPU phases between TAE
+batches and reuse the native S1/S2 context until llc-isa finalizes the
+FLAG/SYNC semantics.
 
 ### Pending hybrid work
 - ACU↔VPU sync/barrier protocol: llc-isa has identified flag groups

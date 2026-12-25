@@ -177,50 +177,85 @@ class HybridEmitter:
                              relocs, layout, "hybrid_si8", dtype="f32")
 
 
-    def add_vpu_call(self, base_name, after_idx, src_block=3, slot=0,
-                     new_block_addr=0xA9400, new_name=None):
-        """Return a copy of `base_name` with one extra VPU call sequence.
+    def add_segments(self, base_name, inserts, new_name=None):
+        """Return a copy of `base_name` with extra VPU calls inserted.
 
-        The new call reuses the command block `src_block` (copied to
-        `new_block_addr`) and is inserted after ACU instruction `after_idx`.
-        This is the first multi-phase sample: ACU -> VPU -> ACU within one
-        task, with new VPU command/template reloc entries emitted by us.
+        `inserts` is a list of dicts:
+            {"after_idx": int, "src_block": 3, "slot": 0,
+             "new_block_addr": None}
+        Positions refer to the original program; insertions are applied from
+        the highest position downward.  Each inserted VPU call is the 4-insn
+        sequence (VPU_SIZE / VPU_PTR / VPU_GO / VPU_COMMIT) described in
+        docs/acu_isa.md §5; the source command block is copied to a fresh
+        address, and the emitter updates @VCMD4/@VTEXT token relocations,
+        the ACU token map and blob 0x260 (ACU text bytes).  Slot should match
+        the surrounding program's sync context (in-program positions between
+        TAE batches are verified on board; do NOT insert after the final
+        FIN/init/S4 tail).  Returns the EmittedKernel; the new program is
+        also stored in self.model["programs"][new_name].
         """
         import copy
         p = copy.deepcopy(self.model["programs"][base_name])
         ops = _u32s(p["acu_ops_b64"])
         imms = _u32s(p["acu_imms_b64"])
         toks = {int(k): list(v) for k, v in p.get("acu_tokens", {}).items()}
-        blk = copy.deepcopy(p["vpu_cmd"][src_block])
-        blk["addr"] = new_block_addr
-        p["vpu_cmd"] = list(p["vpu_cmd"]) + [blk]
-        # Build the 4-instruction VPU call sequence (see llc-isa field map).
-        base = 0x10 if slot else 0x00
-        ctrl = 0x00010000 | (blk["size"] // 16)
-        call_ops = [0xF8C10000 | base, 0xF8C10001 | base,
-                    0xF8C10003 | base, 0xF8C10040 | (base >> 4)]
-        call_imms = [ctrl, encode_token(0, new_block_addr), 1, 1]
-        pos = after_idx + 1
-        # shift token indices after insertion point
-        new_toks = {}
-        for i, v in toks.items():
-            new_toks[i + (4 if i >= pos else 0)] = v
-        new_toks[pos + 1] = [0, new_block_addr]  # @VCMD4 pointer word
-        ops = ops[:pos] + call_ops + ops[pos:]
-        imms = imms[:pos] + call_imms + imms[pos:]
+        blocks = [dict(b) for b in p["vpu_cmd"]]
+        max_end = max((b["addr"] + b["size"] for b in blocks), default=0xA9400)
+        next_addr = (max_end + 0xFF) & ~0xFF
+        # Apply highest positions first so lower original indices stay valid.
+        todo = sorted(inserts, key=lambda d: -int(d["after_idx"]))
+        for spec in todo:
+            src_block = int(spec.get("src_block", 3))
+            pos = int(spec["after_idx"]) + 1
+            blk = copy.deepcopy(blocks[src_block])
+            addr = spec.get("new_block_addr")
+            if addr is None:
+                addr = next_addr
+                next_addr += 0x100
+            blk["addr"] = int(addr)
+            blocks.append(blk)
+            slot = int(spec.get("slot", 0))
+            base = 0x10 if slot else 0x00
+            ctrl = 0x00010000 | (blk["size"] // 16)
+            call_ops = [0xF8C10000 | base, 0xF8C10001 | base,
+                        0xF8C10003 | base, 0xF8C10040 | (base >> 4)]
+            call_imms = [ctrl, encode_token(0, blk["addr"]), 1, 1]
+            new_toks = {}
+            for i, v in toks.items():
+                new_toks[i + (4 if i >= pos else 0)] = v
+            new_toks[pos + 1] = [0, blk["addr"]]
+            toks = new_toks
+            ops = ops[:pos] + call_ops + ops[pos:]
+            imms = imms[:pos] + call_imms + imms[pos:]
+        p["vpu_cmd"] = blocks
         p["acu_ops_b64"] = base64.b64encode(
             struct.pack("<%dI" % len(ops), *ops)).decode("ascii")
         p["acu_imms_b64"] = base64.b64encode(
             struct.pack("<%dI" % len(imms), *imms)).decode("ascii")
-        p["acu_tokens"] = {str(k): v for k, v in new_toks.items()}
-        # ACU text grew: update blob 0x260 (ACU text size in bytes)
+        p["acu_tokens"] = {str(k): v for k, v in toks.items()}
         blob = bytearray(base64.b64decode(p["blob_b64"]))
         struct.pack_into("<I", blob, 0x260, len(ops) * 8)
         p["blob_b64"] = base64.b64encode(bytes(blob)).decode("ascii")
         p["relocs"] = None
-        nm = new_name or (base_name + "_plus1")
+        nm = new_name or (base_name + "_plus%d" % len(inserts))
         self.model["programs"][nm] = p
         return self._emit_program(p, nm)
+
+    def add_segment(self, base_name, after_idx, src_block=3, slot=0,
+                    new_block_addr=None, new_name=None):
+        """Insert one VPU segment after ACU instruction `after_idx` in an
+        active program (between TAE batches; see add_segments)."""
+        return self.add_segments(
+            base_name,
+            [{"after_idx": after_idx, "src_block": src_block, "slot": slot,
+              "new_block_addr": new_block_addr}],
+            new_name=new_name)
+
+    def add_vpu_call(self, base_name, after_idx, src_block=3, slot=0,
+                     new_block_addr=0xA9400, new_name=None):
+        """Backward-compatible alias of add_segment()."""
+        return self.add_segment(base_name, after_idx, src_block, slot,
+                                new_block_addr, new_name)
 
 def self_test(em):
     sys.path.insert(0, os.path.dirname(HERE))

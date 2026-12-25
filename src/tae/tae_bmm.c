@@ -2020,8 +2020,9 @@ static void prefill_qk_a_task(void *vctx, int h)
 }
 
 struct prefill_qk_b_ctx {
-    const float *b; /* (16, 128, N) */
+    const float *b; /* (n_kv_heads, 128, N) */
     int N, n0, cnt;
+    int kv_rep;     /* 1: 16 distinct heads; 2: 8 compact KV heads */
     float *sb;      /* 16 * 64 column scales */
     int8_t *bq;     /* 48 x 128 x 64 */
 };
@@ -2030,7 +2031,8 @@ static void prefill_qk_b_task(void *vctx, int h)
 {
     struct prefill_qk_b_ctx *c = (struct prefill_qk_b_ctx *)vctx;
     const int N = c->N, n0 = c->n0, cnt = c->cnt;
-    const float *bh = c->b + (size_t)h * 128 * (size_t)N;
+    const float *bh =
+        c->b + (size_t)(h / c->kv_rep) * 128 * (size_t)N;
     float b_buf[128 * 64];
     for (int k = 0; k < 128; ++k) {
         const float *row = bh + (size_t)k * (size_t)N + (size_t)n0;
@@ -2112,7 +2114,7 @@ static void prefill_qk_combine(const float *cq, const float *sb, int M,
 }
 
 static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const float *a,
-                          const float *b, float *c)
+                          const float *b, float *c, int kv_rep)
 {
     if (!ctx || M < 2 || N < 1 || !a || !b || !c)
         return -1;
@@ -2144,6 +2146,7 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const float *a,
             struct prefill_qk_b_ctx bc;
             bc.b = b;
             bc.N = N;
+            bc.kv_rep = kv_rep;
             bc.n0 = n0;
             bc.cnt = cnt;
             bc.sb = g_long_sb;
@@ -2165,6 +2168,7 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const float *a,
         struct prefill_qk_b_ctx bc;
         bc.b = b;
         bc.N = N;
+        bc.kv_rep = kv_rep;
         bc.n0 = n0;
         bc.cnt = cnt;
         bc.sb = g_long_sb;
@@ -2251,8 +2255,9 @@ static void prefill_pv_a_task(void *vctx, int h)
 }
 
 struct prefill_pv_b_ctx {
-    const float *b; /* (16, K, 128) */
+    const float *b; /* (n_kv_heads, K, 128) */
     int K, k0, cnt;
+    int kv_rep;     /* 1: 16 distinct heads; 2: 8 compact KV heads */
     float *sb;      /* 16 * 128 column scales */
     int8_t *bq;     /* 48 x 64 x 128 */
 };
@@ -2260,7 +2265,8 @@ struct prefill_pv_b_ctx {
 static void prefill_pv_b_task(void *vctx, int h)
 {
     struct prefill_pv_b_ctx *c = (struct prefill_pv_b_ctx *)vctx;
-    const float *bh = c->b + (size_t)h * (size_t)c->K * 128;
+    const float *bh =
+        c->b + (size_t)(h / c->kv_rep) * (size_t)c->K * 128;
     float b_buf[64 * 128];
     for (int k = 0; k < 64; ++k) {
         float *dst = b_buf + (size_t)k * 128;
@@ -2336,7 +2342,7 @@ static void prefill_pv_combine(const float *cq, const float *sb, int M,
 }
 
 static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
-                          const float *b, float *c)
+                          const float *b, float *c, int kv_rep)
 {
     if (!ctx || M < 2 || K < 1 || !a || !b || !c)
         return -1;
@@ -2359,6 +2365,7 @@ static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
         struct prefill_pv_b_ctx bc;
         bc.b = b;
         bc.K = K;
+        bc.kv_rep = kv_rep;
         bc.k0 = k0;
         bc.cnt = cnt;
         bc.sb = g_long_sb;
@@ -2500,7 +2507,7 @@ static void mc_qk_comb_task(void *vctx, int tid)
 
 static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
                                 int N, const float *a, const float *b,
-                                float *c)
+                                float *c, int kv_rep)
 {
     if (bmm_ensure_multi() != 0)
         return -2;
@@ -2530,6 +2537,7 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
             struct prefill_qk_b_ctx b0;
             b0.b = b;
             b0.N = N;
+            b0.kv_rep = kv_rep;
             b0.n0 = n0;
             b0.cnt = cnt;
             b0.sb = g_mc[0].sb;
@@ -2614,6 +2622,7 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
                     int n0 = (w + s) * 64;
                     b_arr[s].b = b;
                     b_arr[s].N = N;
+                    b_arr[s].kv_rep = kv_rep;
                     b_arr[s].n0 = n0;
                     b_arr[s].cnt = N - n0 > 64 ? 64 : N - n0;
                     b_arr[s].sb = g_mc[s].sb;
@@ -2728,7 +2737,7 @@ static void mc_reduce_task(void *vctx, int tid)
 
 static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                                 int K, const float *a, const float *b,
-                                float *c)
+                                float *c, int kv_rep)
 {
     if (bmm_ensure_multi() != 0)
         return -2;
@@ -2762,6 +2771,7 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
             struct prefill_pv_b_ctx b0;
             b0.b = b;
             b0.K = K;
+            b0.kv_rep = kv_rep;
             b0.k0 = k0;
             b0.cnt = cnt;
             b0.sb = g_mc[0].sb;
@@ -2845,6 +2855,7 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                     a_arr[s].aq = g_mc[s].a_host;
                     b_arr[s].b = b;
                     b_arr[s].K = K;
+                    b_arr[s].kv_rep = kv_rep;
                     b_arr[s].k0 = k0;
                     b_arr[s].cnt = cnt;
                     b_arr[s].sb = g_mc[s].sb;
@@ -2931,7 +2942,7 @@ int s600_tae_bmm_f32_multi(s600_ctx *const *ctxs, int ncores, int B, int M,
         if (K == 128 && N > 0) {
             if (bmm_ensure_long() != 0)
                 return -2;
-            return bmm_prefill_qk_multi(ctxs, ncores, M, N, a, b, c);
+            return bmm_prefill_qk_multi(ctxs, ncores, M, N, a, b, c, 1);
         }
         if (N == 128 && K > 0) {
             int mb = (M + 15) / 16;
@@ -2939,10 +2950,80 @@ int s600_tae_bmm_f32_multi(s600_ctx *const *ctxs, int ncores, int B, int M,
                 return s600_tae_bmm_f32(ctxs[0], B, M, K, N, a, b, c);
             if (bmm_ensure_long() != 0)
                 return -2;
-            return bmm_prefill_pv_multi(ctxs, ncores, M, K, a, b, c);
+            return bmm_prefill_pv_multi(ctxs, ncores, M, K, a, b, c, 1);
         }
     }
     return s600_tae_bmm_f32(ctxs[0], B, M, K, N, a, b, c);
+}
+
+/* GQA-aware prefill BMM (M >= 2): A and C keep the 16-Q-head layout of
+ * s600_tae_bmm_f32(); B uses the compact KV layout with n_kv_heads heads
+ * (8 = GQA, Q heads 2g/2g+1 share KV head g; 16 = distinct heads):
+ *   QK (K == 128): b is (n_kv_heads, 128, N) = K^T compact,
+ *                  c is (16, M, N);
+ *   PV (N == 128): b is (n_kv_heads, K, 128) = V compact,
+ *                  c is (16, M, 128).
+ * No host expansion of KV is performed: each Q-head pair reads the same
+ * compact KV head (b head h / (16/n_kv_heads)).  For M == 1 use the f16
+ * decode paths (s600_tae_bmm_f16_qk/pv), which already accept n_kv_heads=8. */
+int s600_tae_bmm_f32_gqa(s600_ctx *ctx, int n_kv_heads, int M, int K, int N,
+                         const float *a, const float *b, float *c)
+{
+    if (!ctx || !a || !b || !c)
+        return -2;
+    if ((n_kv_heads != 8 && n_kv_heads != 16) || M < 2)
+        return -1;
+    int kv_rep = BMM_HEADS / n_kv_heads;
+    s600__tae_bmm_init_static();
+    if (n_kv_heads == 16 && bmm_find_logical(M, K, N))
+        return s600_tae_bmm_f32(ctx, BMM_HEADS, M, K, N, a, b, c);
+    if (K == 128 && N > 0) {
+        if (bmm_ensure_long() != 0)
+            return -2;
+        return bmm_prefill_qk(ctx, M, N, a, b, c, kv_rep);
+    }
+    if (N == 128 && K > 0) {
+        if (bmm_ensure_long() != 0)
+            return -2;
+        return bmm_prefill_pv(ctx, M, K, a, b, c, kv_rep);
+    }
+    return -1;
+}
+
+int s600_tae_bmm_f32_multi_gqa(s600_ctx *const *ctxs, int ncores,
+                               int n_kv_heads, int M, int K, int N,
+                               const float *a, const float *b, float *c)
+{
+    if (!ctxs || ncores < 1 || ncores > S600_MAX_CORES || !a || !b || !c)
+        return -2;
+    for (int i = 0; i < ncores; ++i)
+        if (!ctxs[i])
+            return -2;
+    if ((n_kv_heads != 8 && n_kv_heads != 16) || M < 2)
+        return -1;
+    int kv_rep = BMM_HEADS / n_kv_heads;
+    s600__tae_bmm_init_static();
+    if (n_kv_heads == 16 && bmm_find_logical(M, K, N))
+        return s600_tae_bmm_f32(ctxs[0], BMM_HEADS, M, K, N, a, b, c);
+    if (ncores > 1) {
+        if (K == 128 && N > 0) {
+            if (bmm_ensure_long() != 0)
+                return -2;
+            return bmm_prefill_qk_multi(ctxs, ncores, M, N, a, b, c,
+                                        kv_rep);
+        }
+        if (N == 128 && K > 0) {
+            int mb = (M + 15) / 16;
+            if (mb > 1 && mb < ncores)
+                return s600_tae_bmm_f32_gqa(ctxs[0], n_kv_heads, M, K, N,
+                                            a, b, c);
+            if (bmm_ensure_long() != 0)
+                return -2;
+            return bmm_prefill_pv_multi(ctxs, ncores, M, K, a, b, c,
+                                        kv_rep);
+        }
+    }
+    return s600_tae_bmm_f32_gqa(ctxs[0], n_kv_heads, M, K, N, a, b, c);
 }
 
 /* Exact-shape (four Qwen3 shapes) synchronous helpers, shared by the
@@ -3085,11 +3166,11 @@ int s600_tae_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
          * prefill kernels.  (M=1 keeps the decode long path above.) */
         if (M >= 2 && K == 128 && N > 0) {
             s600__tae_bmm_init_static();
-            return bmm_prefill_qk(ctx, M, N, a, b, c);
+            return bmm_prefill_qk(ctx, M, N, a, b, c, 1);
         }
         if (M >= 2 && N == 128 && K > 0) {
             s600__tae_bmm_init_static();
-            return bmm_prefill_pv(ctx, M, K, a, b, c);
+            return bmm_prefill_pv(ctx, M, K, a, b, c, 1);
         }
         return -1;
     }

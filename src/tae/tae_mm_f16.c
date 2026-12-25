@@ -2493,6 +2493,29 @@ int s600_tae_mm_w8_run_dev(s600_ctx *ctx, int M, int K, int N,
                            time_us);
 }
 
+int s600_tae_mm_w8_graph_add_ex(s600_graph *g, int M, int K, int N,
+                                const s600_tae_mm_w8_weight_t *w,
+                                const int8_t *a_dev, float *c_dev,
+                                uint64_t clean_mask,
+                                uint64_t invalidate_mask,
+                                uint64_t retarget_mask, size_t *node_idx)
+{
+    if (!g || !w || !a_dev || !c_dev)
+        return -1;
+    const s600_kernel_t *kern = find_kernel(M, K, N);
+    if (!kern)
+        return -1;
+    void *bufs[3];
+    bufs[0] = (void *)((const struct s600_tae_mm_w8_weight *)w)->b_dev;
+    bufs[1] = (void *)a_dev;
+    bufs[2] = (void *)c_dev;
+    int rc = s600_graph_add_node_ex(g, kern, bufs, 3, clean_mask,
+                                    invalidate_mask, retarget_mask);
+    if (rc == 0 && node_idx)
+        *node_idx = s600_graph_node_count(g) - 1;
+    return rc;
+}
+
 const s600_kernel_t *s600_tae_mm_w8_kernel(int M, int K, int N)
 {
     return find_kernel(M, K, N);

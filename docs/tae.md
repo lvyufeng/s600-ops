@@ -1668,6 +1668,16 @@ per-channel int8 合成权重（单行 K=N=1024）量化误差 `relL2=5.47e-3`�
 - **decode f16 已支持**：`s600_tae_bmm_f16_qk/pv` 的 `n_kv_heads=8` 按
   `g=0..7`、`k/v + g*head_stride` 取数，`head_stride` 可设
   `max_seq*128`；不需要展开成 16 头，@L2048 省约 235MB。
-- **prefill f32**：`s600_tae_bmm_f32(_multi)` 目前要求 `B==16`；紧凑 8 头
-  需要 GQA 支持（候选：B=8, M=2 的 QK/PV 视图或扩展 bmm），待与 isa2/
-  torchfl 对齐后实施。
+- **decode stride 单位**：`k_head_stride`/`v_head_stride` 是 **f16 元素数**
+  （不是字节）；紧凑 8 头传 `max_seq*128`，展开 16 头取偶数头时传
+  `2*max_seq*128`（现有调用）。
+- **prefill f32 GQA 已实现**：新增
+  `s600_tae_bmm_f32_gqa(ctx,n_kv_heads,M,K,N,a,b,c)` 与
+  `s600_tae_bmm_f32_multi_gqa(ctxs,ncores,n_kv_heads,M,K,N,a,b,c)`；
+  `n_kv_heads=8` 时 A/C 仍为 16 Q-head 布局，B 为紧凑 KV：
+  - QK (K==128)：`b=[8,128,N]`（K^T compact），`c=[16,M,N]`；
+  - PV (N==128)：`b=[8,K,128]`（V compact），`c=[16,M,128]`。
+  内部 B 任务按 `h/(16/n_kv_heads)` 取 KV 头，**不做 host 展开**。
+  板测 `tests/test_tae_bmm_gqa.c`：QK/PV 在 M=2/16/33、N=64/128/200
+  与展开 B=16 的 `s600_tae_bmm_f32` 对比 **relL2=0 maxabs=0 全部 OK**。
+  M=1 仍走已支持 8 头的 `bmm_f16_qk/pv`。

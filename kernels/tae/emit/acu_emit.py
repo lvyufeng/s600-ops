@@ -178,11 +178,12 @@ class AcuEmitter:
         lay["text_bytes"] = text_bytes
         return lay
 
-    def _build_image(self, lay, N, ops, imms, q):
+    def _build_image(self, lay, N, ops, imms, q, scales=None):
         img = bytearray(lay["image_len"])
         ro = lay["ro_off"]
         for c in range(N):
-            struct.pack_into("<4f", img, ro + c * 16, *q)
+            qc = q if scales is None else (0.0, float(scales[c]), 1.0, 0.0)
+            struct.pack_into("<4f", img, ro + c * 16, *qc)
         a = lay["acu_off"]
         img[a:a + len(ops) * 8] = _pack([x for pair in zip(imms, ops)
                                          for x in pair])
@@ -210,7 +211,12 @@ class AcuEmitter:
             out.append((kind, off, buf, delta))
         return out
 
-    def emit(self, M, K, N):
+    def emit(self, M, K, N, scales=None, compact=False):
+        """Emit a kernel packet.  `scales`, if given, is a per-output-channel
+        list/array of N floats written into quantInfo.suminscale (q[1]); the
+        TAE kernel multiplies each raw output column by it (board-verified),
+        so w8 per-channel weight scales can be folded in without a VPU
+        epilogue (at the cost of per-weight rodata/image variant)."""
         key = "%dx%dx%d" % (M, K, N)
         shp = self.model["shapes"].get(key)
         fam_name = None
@@ -257,16 +263,37 @@ class AcuEmitter:
                                  "no affine family covers it" % (M, K, N))
         text_bytes = len(ops) * 8
         lay = self._layout_for(M, K, N, text_bytes, exact)
+        if compact:
+            ro_off = 0x1000
+            acu_off = (ro_off + 16 * N + 0xFF) & ~0xFF
+            image_len = (acu_off + text_bytes + 0xFFF) & ~0xFFF
+            if image_len < 0x2000:
+                image_len = 0x2000
+            lay = {"ro_off": ro_off, "acu_off": acu_off,
+                   "image_len": image_len, "text_bytes": text_bytes}
         if custom is not None and custom.get("layout"):
             lay = dict(custom["layout"])
             lay["text_bytes"] = text_bytes
         q = self.model["rodata_q"]
-        img = self._build_image(lay, N, ops, imms, q)
+        if scales is not None and len(scales) != N:
+            raise SystemExit("scales length %d != N %d" % (len(scales), N))
+        img = self._build_image(lay, N, ops, imms, q, scales=scales)
 
-        if exact is not None:
+        if exact is not None and not compact:
             blob = base64.b64decode(exact["blob_b64"])
             bufs = [tuple(x) for x in exact["bufs"]]
             patches = [tuple(x) for x in exact["patches"]]
+            relocs = [tuple(x) for x in exact["relocs"]]
+            name = exact["name"]
+        elif exact is not None and compact:
+            bufs = [tuple(x) for x in exact["bufs"]]
+            template = base64.b64decode(self.model["blob_template_b64"])
+            b = self._build_blob(template, bufs, text_bytes,
+                                 lay["ro_off"], lay["acu_off"])
+            struct.pack_into("<I", b, 0x190, N * 16)
+            blob = bytes(b)
+            patches = self._patches_for_shape(None, lay["ro_off"],
+                                              lay["acu_off"])
             relocs = [tuple(x) for x in exact["relocs"]]
             name = exact["name"]
         else:
@@ -361,6 +388,8 @@ def main():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--model", default=MODEL_PATH)
+    ap.add_argument("--compact", action="store_true",
+                    help="compact image layout (rodata @0x1000, no 0xa0000 gap)")
     args = ap.parse_args()
     em = AcuEmitter(args.model)
     if args.list:
@@ -373,7 +402,7 @@ def main():
     if not args.shape or not args.out_dir:
         ap.error("--shape M,K,N and --out-dir are required")
     M, K, N = (int(x) for x in args.shape.split(","))
-    ker = em.emit(M, K, N)
+    ker = em.emit(M, K, N, compact=args.compact)
     ker.write(args.out_dir)
     print("emitted %s (%dx%dx%d, family=%s) -> %s" %
           (ker.name, M, K, N, ker.family, args.out_dir))
