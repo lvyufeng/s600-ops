@@ -32,25 +32,6 @@
 #include <stdint.h>
 #include "s600ops.h"
 
-/* ---- head-batched API (layout [H, T, Lpad], H=16) --------------------
- * One call processes H heads x T rows; scores_head h at
- *   scores + h*T*Lpad   (row = h*T + token; causal mask uses token = row%T).
- * T is 16 (prefill chunk) or 1 (decode, Lpad=2048).  Each internal task
- * is a contiguous row block (<=96 KiB = 6 passes; 128 KiB buckets are not
- * reliable for this kernel).  For T=16,H=16,Lpad=256: tasks are 96+96+64
- * rows (3 tasks); Lpad=512: 48x5+16 (6 tasks); Lpad=1024: 24x10+16 (11
- * tasks); Lpad=2048: 12x21+4 (22 tasks); T=1: 12+4 rows (2 tasks).
- */
-size_t s600_own_softmax_heads_bufsize(int T, int H, int kv_len);
-size_t s600_own_softmax_heads_slice_bufsize(int T, int H, int kv_len);
-int    s600_own_softmax_heads_slices(int T, int H, int kv_len);
-int    s600_own_softmax_heads_run(s600_ctx *ctx, const void *scores_dev,
-                                  void *probs_dev, void *param_dev,
-                                  int T, int H, int kv_len, int past,
-                                  double *task_us);
-int    s600_own_softmax_heads_f32(const void *scores_dev, void *probs_dev,
-                                  int T, int H, int kv_len, int past);
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -92,15 +73,22 @@ int    s600_own_softmax_run(s600_ctx *ctx, const void *scores_dev,
 int    s600_own_softmax_f32(const void *scores_dev, void *probs_dev,
                             int T, int kv_len, int past);
 
-/* ---- head-batched API (layout [H, T, Lpad], H=16) --------------------
- * One call processes H heads x T rows; scores_head h at
- *   scores + h*T*Lpad   (row = h*T + token; causal mask uses token = row%T).
- * T is 16 (prefill chunk) or 1 (decode, Lpad=2048).  Each internal task
- * is a contiguous row block (<=96 KiB = 6 passes; 128 KiB buckets are not
- * reliable for this kernel).  For T=16,H=16,Lpad=256: tasks are 96+96+64
- * rows (3 tasks); Lpad=512: 48x5+16 (6 tasks); Lpad=1024: 24x10+16 (11
- * tasks); Lpad=2048: 12x21+4 (22 tasks); T=1: 12+4 rows (2 tasks).
+/* ---- head-batched API (layout [H, T, Lpad], H=16 optimized) ---------
+ * One call processes H heads x T rows; row = h*T + token; causal mask is
+ * indexed by token = row % T (T=16) or token 0 (T=1 decode).
+ * Scores/probs are row-major [H, T, Lpad] with
+ *   Lpad = s600_own_softmax_heads_lpad(T, H, kv_len).
+ * For T=16,H=16: Lpad<=256 uses 3 tasks (96+96+64 rows, <=96 KiB each),
+ *   512 uses 6 tasks (48x5+16), 1024 uses 11 (24x10+16), 2048 uses 22
+ *   (12x21+4).
+ * For T=1,H=16: Lpad = next_pow2(max(256,kv_len)): L<=256 one 16 KiB
+ *   task (~0.16ms), L<=512 one 32 KiB task (~0.18ms), L<=1024 one 64 KiB
+ *   task (~0.24ms), L=2048 two tasks 12+4 rows (~1.15ms).
+ * Tasks are <=96 KiB (6x16 KiB passes); 128 KiB packed buckets are not
+ * reliable for this kernel.  H!=16 falls back per head (legacy T=1 Lpad
+ * 2048).  heads_slice_bufsize is 98304 for H=16.
  */
+int    s600_own_softmax_heads_lpad(int T, int H, int kv_len);
 size_t s600_own_softmax_heads_bufsize(int T, int H, int kv_len);
 size_t s600_own_softmax_heads_slice_bufsize(int T, int H, int kv_len);
 int    s600_own_softmax_heads_slices(int T, int H, int kv_len);
@@ -110,6 +98,7 @@ int    s600_own_softmax_heads_run(s600_ctx *ctx, const void *scores_dev,
                                   double *task_us);
 int    s600_own_softmax_heads_f32(const void *scores_dev, void *probs_dev,
                                   int T, int H, int kv_len, int past);
+
 
 #ifdef __cplusplus
 }

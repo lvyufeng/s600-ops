@@ -139,6 +139,14 @@ static int prefill_case(s600_ctx *ctx, int M, int L)
     memset(pdev, 0, sb);
     hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)pdev, sb, BPU_MEM_CLEAN);
 
+    /* one warmup of the whole chain (timing below is hot) */
+    if (s600_tae_bmm_qk_gqa_tm_pad(ctx, M, L, Lpad, qdev, kdev, 1, 1, scale,
+                                   (float *)sdev, 0) == 0) {
+        s600_own_softmax_heads_run(ctx, sdev, pdev, param, M, H, L, past,
+                                   NULL);
+        s600_tae_bmm_pv_gqa_tm_pad(ctx, M, L, Lpad, (const float *)pdev, 0,
+                                   vdev, 1, (float *)odev, NULL, 1);
+    }
     /* ---------------- QK (device scores [16,M,Lpad]) ---------------- */
     double t0 = now_us();
     rc = s600_tae_bmm_qk_gqa_tm_pad(ctx, M, L, Lpad, qdev, kdev, 1, 1, scale,
@@ -225,11 +233,11 @@ static int prefill_case(s600_ctx *ctx, int M, int L)
             {
                 double rel = sqrt(num / (den > 0 ? den : 1.0));
                 printf("OK? prefill chain M=%d L=%3d Lpad=%4d relL2=%.3e "
-                       "maxabs=%.3e QK=%.1fus SM=%.1fus(/%.1f) PV=%.1fus "
+                       "maxabs=%.3e QK=%.1fus SMwall=%.1fus task=%.1f PV=%.1fus "
                        "host_read=%.0fKB host_write=%.1fKB | %s\n",
-                       M, L, Lpad, rel, mx, us_qk, us_sm, us_sm_total, us_pv,
+                       M, L, Lpad, rel, mx, us_qk, us_sm_total, us_sm, us_pv,
                        (double)(qn + kn + kn) * 2 / 1024.0,
-                       (double)(16 * M * Lpad * 4 + sbs) / 1024.0,
+                       (double)sbs / 1024.0,
                        rel < 3e-2 ? "OK" : "FAIL");
                 if (!(rel < 3e-2)) fails = 1;
             }
@@ -249,7 +257,7 @@ static int prefill_case(s600_ctx *ctx, int M, int L)
 static int decode_case(s600_ctx *ctx, int L)
 {
     const int H = 16, G = 8, D = 128;
-    int Lpad = 2048;
+    int Lpad = s600_own_softmax_heads_lpad(1, H, L);
     size_t qn = (size_t)H * D, kn = (size_t)L * G * D;
     uint16_t *q16 = malloc(qn * 2), *k16 = malloc(kn * 2), *v16 = malloc(kn * 2);
     float *qf = malloc(qn * 4), *kf = malloc(kn * 4), *vf = malloc(kn * 4);
@@ -280,6 +288,10 @@ static int decode_case(s600_ctx *ctx, int L)
     memcpy(vdev, v16, kn * 2);
     hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)kdev, kn * 2, BPU_MEM_CLEAN);
     hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)vdev, kn * 2, BPU_MEM_CLEAN);
+    /* warmup QK/PV once (softmax warmup is done by its own kernel cache) */
+    memset(probs, 0, (size_t)H * L * 4);
+    s600_tae_bmm_f16_qk_tm(ctx, L, q16, kdev, G, scale, scores);
+    s600_tae_bmm_f16_pv_f32_tm(ctx, L, probs, vdev, G, out);
     double t0 = now_us();
     rc = s600_tae_bmm_f16_qk_tm(ctx, L, q16, kdev, G, scale, scores);
     us_qk = now_us() - t0;
@@ -342,10 +354,10 @@ static int decode_case(s600_ctx *ctx, int L)
             {
                 double rel = sqrt(num / (den > 0 ? den : 1.0));
                 printf("OK? decode chain T=1 L=%4d Lpad=%4d relL2=%.3e "
-                       "maxabs=%.3e QK=%.1fus SM=%.1fus PV=%.1fus "
+                       "maxabs=%.3e QK=%.1fus SMwall=%.1fus task=%.1f PV=%.1fus "
                        "host_read=%.0fKB host_write=%.1fKB | %s\n",
-                       L, Lpad, rel, mx, us_qk, us_sm, us_pv,
-                       (double)(qn + kn) * 2 / 1024.0,
+                       L, Lpad, rel, mx, us_qk, us_sm, us_sm, us_pv,
+                       (double)(qn + kn + kn) * 2 / 1024.0,
                        (double)(H * L * 4 + H * Lpad * 4 * 2) / 1024.0,
                        rel < 3e-2 ? "OK" : "FAIL");
                 if (!(rel < 3e-2)) fails = 1;

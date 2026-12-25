@@ -29,7 +29,7 @@ static float frand(void)
 
 static int run_heads_case(s600_ctx *ctx, int T, int H, int kv, int past)
 {
-    int Lpad = s600_own_softmax_lpad(T, kv);
+    int Lpad = s600_own_softmax_heads_lpad(T, H, kv);
     size_t full = s600_own_softmax_heads_bufsize(T, H, kv);
     size_t sbs = s600_own_softmax_heads_slice_bufsize(T, H, kv);
     int slices = s600_own_softmax_heads_slices(T, H, kv);
@@ -104,6 +104,8 @@ int main(void)
     fails += run_heads_case(ctx, 16, 16, 2048, 2032);
     fails += run_heads_case(ctx, 1, 16, 16, 15);
     fails += run_heads_case(ctx, 1, 16, 256, 255);
+    fails += run_heads_case(ctx, 1, 16, 512, 511);
+    fails += run_heads_case(ctx, 1, 16, 1024, 1023);
     fails += run_heads_case(ctx, 1, 16, 2048, 2047);
     printf("%s\n", fails ? "SOME FAILED" : "ALL OK");
     s600_close(ctx);

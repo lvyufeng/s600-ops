@@ -238,18 +238,28 @@ struct own_sm_task {
     int row_base, rows, bs;
 };
 
+/* Lpad for the head-batched API.  T=16 uses next_pow2(max(256,kv_len)).
+ * T=1 H=16 (decode) also uses pad_len(kv_len) so the 16 head rows are one
+ * 16/32/64 KiB task for L<=1024; L>1024 uses 2048.  T=1 other H falls back
+ * to the legacy per-head kernel with Lpad=2048. */
+int s600_own_softmax_heads_lpad(int T, int H, int kv_len)
+{
+    if ((T != 16 && T != 1) || H < 1 || kv_len < 1 || kv_len > 2048) return 0;
+    if (T == 1 && H != 16) return 2048;
+    return s600_own_softmax_pad_len(kv_len);
+}
+
 /* Plan for H=16 heads.  Every task starts at a row multiple of the 16 KiB
  * pass row count (rows_per_pass) and is <= 96 KiB (6 passes; the largest
  * packed bucket that is reliable for this kernel; 128 KiB buckets fail). */
 static int own_sm_batch_plan(int T, int H, int kv_len, struct own_sm_task *t,
                              int max_tasks)
 {
-    int Lpad = (T == 1) ? 2048 : s600_own_softmax_pad_len(kv_len);
+    int Lpad = s600_own_softmax_heads_lpad(T, H, kv_len);
     int n = 0, row = 0, i;
     if (H != 16 || (T != 16 && T != 1) || kv_len < 1 || kv_len > 2048 ||
         !Lpad)
         return -1;
-    if (T == 1 && kv_len == 0) return -1;
     if (T == 16 && Lpad == 256) {
         static const int rows[3] = {96, 96, 64};
         static const int bss[3] = {98304, 98304, 65536};
@@ -285,6 +295,15 @@ static int own_sm_batch_plan(int T, int H, int kv_len, struct own_sm_task *t,
         if (n >= max_tasks) return -1;
         t[n].row_base = row; t[n].rows = 4; t[n].bs = 32768;
         row += 4; ++n;
+    } else if (T == 1 && Lpad == 256) {
+        if (n >= max_tasks) return -1;
+        t[n].row_base = 0; t[n].rows = 16; t[n].bs = 16384; row = 16; ++n;
+    } else if (T == 1 && Lpad == 512) {
+        if (n >= max_tasks) return -1;
+        t[n].row_base = 0; t[n].rows = 16; t[n].bs = 32768; row = 16; ++n;
+    } else if (T == 1 && Lpad == 1024) {
+        if (n >= max_tasks) return -1;
+        t[n].row_base = 0; t[n].rows = 16; t[n].bs = 65536; row = 16; ++n;
     } else if (T == 1 && Lpad == 2048) {
         if (n >= max_tasks) return -1;
         t[n].row_base = 0; t[n].rows = 12; t[n].bs = 98304; row = 12; ++n;
@@ -298,8 +317,8 @@ static int own_sm_batch_plan(int T, int H, int kv_len, struct own_sm_task *t,
 
 size_t s600_own_softmax_heads_bufsize(int T, int H, int kv_len)
 {
-    int Lpad = (T == 1) ? 2048 : s600_own_softmax_pad_len(kv_len);
-    if ((T != 16 && T != 1) || H < 1 || !Lpad || kv_len > 2048) return 0;
+    int Lpad = s600_own_softmax_heads_lpad(T, H, kv_len);
+    if (!Lpad) return 0;
     return (size_t)H * (size_t)T * (size_t)Lpad * 4u;
 }
 
@@ -316,7 +335,7 @@ int s600_own_softmax_heads_slices(int T, int H, int kv_len)
     int n;
     if (H == 16) {
         n = own_sm_batch_plan(T, H, kv_len, tasks, 32);
-        if (n > 0) return n;
+        return n > 0 ? n : 0;
     }
     {
         int per = s600_own_softmax_slices(T, kv_len);
@@ -330,7 +349,7 @@ int s600_own_softmax_heads_run(s600_ctx *ctx, const void *scores_dev,
                                int T, int H, int kv_len, int past,
                                double *task_us)
 {
-    int Lpad = (T == 1) ? 2048 : s600_own_softmax_pad_len(kv_len);
+    int Lpad = s600_own_softmax_heads_lpad(T, H, kv_len);
     double total = 0.0;
     if (!ctx || !scores_dev || !probs_dev || !param_dev) return -1;
     if ((T != 16 && T != 1) || H < 1 || !Lpad || kv_len > 2048) return -1;
@@ -364,17 +383,18 @@ int s600_own_softmax_heads_run(s600_ctx *ctx, const void *scores_dev,
         if (task_us) *task_us = total;
         return 0;
     }
-    /* generic fallback: per-head */
+    /* generic fallback: per-head (legacy Lpad: T=1 -> 2048) */
     {
         int h;
+        int lpad = (T == 1) ? 2048 : s600_own_softmax_pad_len(kv_len);
         for (h = 0; h < H; ++h) {
             double us = 0.0;
             int rc = s600_own_softmax_run(
                 ctx,
                 (const uint8_t *)scores_dev +
-                    (size_t)h * (size_t)T * (size_t)Lpad * 4u,
+                    (size_t)h * (size_t)T * (size_t)lpad * 4u,
                 (uint8_t *)probs_dev +
-                    (size_t)h * (size_t)T * (size_t)Lpad * 4u,
+                    (size_t)h * (size_t)T * (size_t)lpad * 4u,
                 param_dev, T, kv_len, past, &us);
             if (rc != 0) return -1;
             total += us;

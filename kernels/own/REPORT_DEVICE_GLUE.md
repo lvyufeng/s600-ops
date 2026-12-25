@@ -821,19 +821,21 @@ Files: `include/s600own_softmax.h`, `kernels/own/own_softmax.py` (+ `own_softmax
 * One VPU task computes one `[rows, Lpad]` slice with in-kernel causal
   mask, f32 max/sum/exp/rec; masked entries use `-2^100` (not `-inf`,
   matching `vpu_reduce.c`'s exp handling).
-* **Row slicing**: tasks with more than two 16 KiB passes in a single
-  packed call were unreliable for this kernel (a 4-pass/8-pass task with
-  large template silently produced zeros on odd passes, while a tiny
-  4-pass probe and all 1/2-pass tasks worked).  We therefore cap every
-  task at a 32 KiB bucket (<=2 passes) and split rows:
+* **Row slicing (legacy per-head API)**: the legacy per-head entry keeps
+  1/2-pass tasks for compatibility:
   - T=16, Lpad=256/512: 1 task (16 rows; 16 KiB / 32 KiB container = 1/2
     passes of 16 KiB);
   - T=16, Lpad=1024: 2 tasks (8 rows each, 32 KiB bucket 8192, 2 passes);
   - T=16, Lpad=2048: 4 tasks (4 rows each, 32 KiB bucket 8192, 2 passes);
   - T=1, Lpad=2048: 1 task (8 KiB bucket 2048).
-  This is the robust configuration that passed three consecutive board
-  runs; using 64/128 KiB buckets (4/8 passes) is left as a future
-  optimization pending the >2-pass/template interaction.
+  NOTE: the earlier >2-pass failure was traced to using v7 as the mask
+  constant (v7 is reserved by the VPU); the mask constant now lives in
+  v28 and header broadcast uses v27.  With that fix, **4-pass (64 KiB
+  bucket 16384) and 6-pass (96 KiB bucket 24576) tasks are reliable**
+  for all Lpad bodies (verified relL2 ~5-7e-8).  Buckets >=128 KiB
+  (32768/49152/65536) still fail for this kernel (bucket 32768 also has
+  a 336-byte command layout); the reliable cap is **6 passes / 96 KiB**.
+  The head-batched API below uses this larger cap.
 
 ### 10.2 Board verification (`c4edafd`, `~/s600-ops-extra5`)
 
@@ -872,6 +874,55 @@ PV (TAE changing PV probs to device pointers / head stride was requested
 and agreed).  If an all-heads single-task version is needed, a larger
 bucket/image support or an ACU-level multi-row body would be required; the
 current design trades tasks for reliable 32 KiB templates.
+
+### 10.4 Head-batched API and updated board results
+
+New API (layout **`[H, T, Lpad]` head-major**, matching TAE
+`scores_token_major=0` / `probs_token_major=0`, causal mask by token
+`row % T` for T=16 and token 0 for T=1):
+`s600_own_softmax_heads_lpad(T,H,kv)`, `_heads_bufsize`,
+`_heads_slice_bufsize` (98304 for H=16), `_heads_slices`,
+`_heads_run(ctx, scores, probs, param, T, H, kv, past, &us)`,
+`_heads_f32(...)`.  H=16 uses the batched plans below; other H falls back
+to per-head calls.  Task plans (each <=96 KiB / 6 passes):
+- T=16: Lpad=256 -> 3 tasks (96+96+64 rows, buckets 24576/16384);
+  Lpad=512 -> 6 tasks (48x5+16); Lpad=1024 -> 11 tasks (24x10+16);
+  Lpad=2048 -> 22 tasks (12x21+4).
+- T=1, H=16: **Lpad = `heads_lpad` = next_pow2(max(256,kv_len))**
+  (different from legacy per-head T=1 Lpad=2048): L<=256 -> 1 task
+  (16 rows, 16 KiB bucket 4096); L<=512 -> 1 task (32 KiB bucket 8192);
+  L<=1024 -> 1 task (64 KiB bucket 16384); L=2048 -> 2 tasks (12+4 rows).
+
+Board (`tests/test_own_softmax_heads`, `ALL OK`, relL2 4.4e-8..7.5e-8;
+`tests/test_attention_tm` chain `ALL OK` with head-batched softmax):
+
+| case | tasks/slices | task_us |
+|---|---:|---:|
+| T=16 H=16 kv=16/128/256 Lpad=256 | 3 | 481-490 |
+| T=16 H=16 kv=512 Lpad=512 | 6 | 1118 |
+| T=16 H=16 kv=1024 Lpad=1024 | 11 | 2625-2711 |
+| T=16 H=16 kv=2048 Lpad=2048 | 22 | 16722 |
+| T=1 H=16 kv=16/256 Lpad=256 | 1 | 160 |
+| T=1 H=16 kv=512 Lpad=512 | 1 | 160 |
+| T=1 H=16 kv=1024 Lpad=1024 | 1 | 219 |
+| T=1 H=16 kv=2048 Lpad=2048 | 2 | 1249 |
+
+Prefill chain (`test_attention_tm`, hot after one warmup): M=16
+L=16/128/256 Lpad=256 QK=589/1649/3452us, softmax wall=722/727/727us
+(task=494/498/496us), PV=523/1713/3394us, host_read=128/576/1088KB,
+host_write=96KB; L=512 Lpad=512 softmax wall 1573us (task 1128us),
+host_read=2112KB, host_write=96KB.
+Decode chain (`test_attention_tm`, host QK/PV APIs, hot): L=16 Lpad256
+QK 396us, softmax wall 402us, PV 310us, host_read 68KB;
+L=256 Lpad256 QK 1436us, **softmax wall 185us** (was 1101.6us per-head
+at Lpad2048), PV 1399us, host_read 1028KB, host_write 48KB;
+L=2048 Lpad2048 softmax wall 1875-2357us (task 1249us hot in the
+heads test; the chain number includes cache invalidate/clean of the
+16x2048 f32 scores+probs = 256KB per call and the 2-task split).
+**T=1 L<=1024 meets the 0.3-0.5ms target; L=2048 still needs a dedicated
+decode body** (the remaining redundancy is 8 calls/row each scanning the
+full 8 KiB row in 3 passes; a phase-1/phase-2 or row-carry kernel that
+computes one max/sum per row is the next step).
 
 ---
 
