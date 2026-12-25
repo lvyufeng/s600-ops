@@ -17,6 +17,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+static s600_tae_mm_w8_weight_t *g_keep[4];
+static int g_nkeep;
+
 static int8_t qval(int i)
 {
     return (int8_t)(((i * 37 + 11) % 17) - 8);
@@ -286,7 +289,10 @@ static int test_f16_helpers(s600_ctx *ctx)
             fail = 1;
         free(sc);
         free(sc2);
-        s600_tae_mm_w8_weight_free(wsc);
+        if (g_nkeep < 4)
+            g_keep[g_nkeep++] = wsc;
+        else
+            s600_tae_mm_w8_weight_free(wsc);
     } else {
         printf("  bind_scaled failed\n");
         fail = 1;
@@ -308,7 +314,10 @@ static int test_f16_helpers(s600_ctx *ctx)
         if (dmax >= 1e-4)
             fail = 1;
         free(out2);
-        s600_tae_mm_w8_weight_free(wasc);
+        if (g_nkeep < 4)
+            g_keep[g_nkeep++] = wasc;
+        else
+            s600_tae_mm_w8_weight_free(wasc);
     } else {
         printf("  scaled_ascale prepare failed\n");
         fail = 1;
@@ -386,6 +395,59 @@ static int test_scaled(s600_ctx *ctx)
     s600_tae_mm_w8_weight_free(whd);
     free(a); free(w); free(ah); free(wh); free(ai); free(as);
     free(scaled); free(out);
+    return fail;
+}
+
+static int test_scaled_m16(s600_ctx *ctx)
+{
+    const int K = 1024, N = 1024, M = 16;
+    size_t bn = (size_t)K * N, an = (size_t)M * K, cn = (size_t)M * N;
+    int8_t *b = (int8_t *)malloc(bn);
+    int8_t *a = (int8_t *)malloc(an);
+    float *sc = (float *)malloc((size_t)N * sizeof(float));
+    float *out = (float *)malloc(cn * sizeof(float));
+    if (!b || !a || !sc || !out)
+        return 1;
+    for (size_t i = 0; i < bn; ++i)
+        b[i] = qval((int)(i * 3 + 5));
+    for (size_t i = 0; i < an; ++i)
+        a[i] = qval((int)(i * 7 + 1));
+    for (int n = 0; n < N; ++n)
+        sc[n] = (float)(1u << (n % 4)) * 0.25f;
+    int8_t *bdev = (int8_t *)(uintptr_t)hb_bpu_mem_alloc(bn, BPU_CACHEABLE);
+    if (!bdev)
+        return 1;
+    memcpy(bdev, b, bn);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)bdev, (uint64_t)bn,
+                           BPU_MEM_CLEAN);
+    s600_tae_mm_w8_weight_t *w = NULL;
+    int fail = 0;
+    if (s600_tae_mm_w8_weight_bind_scaled(K, N, bdev, sc, &w) != 0 || !w) {
+        fail = 1;
+    } else if (s600_tae_mm_w8_f32out(ctx, M, K, N, a, w, out, NULL) != 0) {
+        fail = 1;
+    } else {
+        double maxd = 0.0;
+        for (int m = 0; m < M; ++m) {
+            for (int n = 0; n < N; ++n) {
+                double raw = 0.0;
+                for (int k = 0; k < K; ++k)
+                    raw += (double)a[(size_t)m * K + k] *
+                           (double)b[(size_t)k * N + n];
+                double want = raw * (double)sc[n];
+                double d = fabs((double)out[(size_t)m * N + n] - want);
+                if (d > maxd)
+                    maxd = d;
+            }
+        }
+        printf("  scaled compact M=16 per-channel w_scale maxdiff=%.3e %s\n",
+               maxd, maxd < 1e-3 ? "OK" : "FAIL");
+        if (maxd >= 1e-3)
+            fail = 1;
+    }
+    s600_tae_mm_w8_weight_free(w);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)bdev);
+    free(b); free(a); free(sc); free(out);
     return fail;
 }
 
@@ -535,8 +597,11 @@ int main(void)
     fail |= test_quant(ctx);
     fail |= test_f16_helpers(ctx);
     fail |= test_scaled(ctx);
+    fail |= test_scaled_m16(ctx);
     fail |= test_dev_zero_copy(ctx);
     fail |= test_graph(ctx);
+    for (int i = 0; i < g_nkeep; ++i)
+        s600_tae_mm_w8_weight_free(g_keep[i]);
     s600_close(ctx);
     printf("%s\n", fail ? "FAIL" : "PASS");
     return fail ? 1 : 0;
