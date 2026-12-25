@@ -8,8 +8,18 @@
  * buckets hold rpp*passes = 16 rows in one task.
  *
  * Supported: K in {128, 256, 512, 1024, 2048}; M > 0 and M % 16 == 0.
- * fixed_scale only (fixed=1 semantics, q=clamp(round_half_even(x*(1/s)),
- * -127,127)); no per-row absmax / a_scale output.
+ * Fixed_scale only (fixed=1 semantics, q=clamp(round_half_even(x*(1/s)),
+ * -127,127)); no per-row absmax / a_scale output.  Calibrate fixed_scale
+ * per tensor (e.g. Q/K/V/probs separately); a power of two is convenient
+ * because the kernel multiplies by f32 1/fixed_scale.
+ *
+ * Row-group variants (the wrapper picks the largest R that divides M):
+ *   R=16  : all K (K=128/256/512 one pass; K=1024 two passes; K=2048 four)
+ *   R=32  : K=1024 (bucket 64 KB, 4 passes) -- M=256 => 8 tasks
+ *   R=64  : K=512  (bucket 64 KB, 4 passes) -- M=256 => 4 tasks
+ *   (K=256 M=256 currently uses R=16 => 16 tasks; an R>16 K=256 variant
+ *    (2 rows/call) was prototyped but not stable and is not emitted.)
+ *   R = rows per task; a call handles g rows (g=1 in all emitted kernels).
  *
  * API:
  *   int s600_own_quant_mr_supported(int K);
@@ -21,6 +31,11 @@
  *     K=512/1024/2048: M*2K exactly; K=128/256: last task's 16 KB bucket
  *     reads past the 16 rows, so extra tail padding is included.
  *   us (optional) accumulates s600_run_ext task time (sum over tasks).
+ *
+ * Board results (M=16, task_us): K=128 ~485-490 (cold first task; steady
+ * ~175), K=256 ~180-188, K=512 ~165-173, K=1024 ~170-177, K=2048 ~195-310.
+ * M=256: K=256 2637 (16 tasks), K=512 676 (4 tasks, R=64), K=1024 1357
+ * (8 tasks, R=32).  maxdiff=1 only from RN(half-even) vs host half-away ties.
  */
 #ifndef S600OWN_QUANT_MR_H
 #define S600OWN_QUANT_MR_H

@@ -93,3 +93,19 @@ ALL OK
 - 仅 fixed；f32 输入（probs 直接 f32→int8）尚未做，下一步按 tae 需求加
   `s600_own_quant_f32`（LD f32 + CVT32 路径，fixed K=256/512/1024/2048）。
 - 未 commit；新文件与现有 `own_quant` 提交 `e0bd5ad` 互不影响。
+
+## 6. R=32/64 probs 变体（追加，板测 testMR_final.log）
+
+- 新增多行分组：wrapper 按 `M % R == 0` 选最大 R：
+  - R=16：全部 K（K=128/256/512 1 pass；K=1024 2 pass；K=2048 4 pass）
+  - R=32：K=1024（bucket 64 KB，4 passes）→ M=256 8 task
+  - R=64：K=512（bucket 64 KB，4 passes）→ M=256 4 task
+  - K=256 M=256 仍为 R=16 → 16 task（2 rows/call 的 R=64/128 原型未稳定，未发射）
+- 板测（`testMR_final.log`，ALL OK）：
+  M=16: K=128 491.56µs、K=256 188.95、K=512 172.83、K=1024 176.40、K=2048 197.98
+  M=256: K=256 2636.89µs（16 task，R=16）、K=512 676.08µs（4 task，R=64）、
+         K=1024 1357.37µs（8 task，R=32）；maxdiff=1（仅 tie）。
+- 未做：f32 输入的 MR 版本（`s600_own_quant_f32`）尚未实现；K=256 R=64/128
+  需把 2 行/call 的输入/输出地址再调通，当前未交付。
+- 注意：M=256 K=256 的 R=16 16 task 仍约 2.6ms；若 probs 主场景是 Lpad=256，
+  下一步应优先调通 K=256 的 2 rows/call 或改用 2 个 16KB pass 对齐布局。

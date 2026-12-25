@@ -46,9 +46,8 @@ static int round_away(float x)
     return q;
 }
 
-static int check(int K, float fscale)
+static int check(int K, float fscale, int M)
 {
-    int M = 16;
     size_t xb = s600_own_quant_mr_in_bytes(M, K);
     size_t ob = (size_t)M * (size_t)K;
     uint8_t *xh = (uint8_t *)calloc(1, xb);
@@ -119,7 +118,12 @@ int main(void)
     int ok = 1;
     static const int ks[] = { 128, 256, 512, 1024, 2048 };
     for (size_t i = 0; i < sizeof(ks) / sizeof(ks[0]); ++i)
-        ok &= (check(ks[i], 0.0625f) == 0);
+        ok &= (check(ks[i], 0.0625f, 16) == 0);
+    /* probs-like M=256: R=128 variant for K=256/512 (2 tasks) and R=16
+     * groups for K=1024; check multi-group path too. */
+    ok &= (check(256, 0.0625f, 256) == 0);
+    ok &= (check(512, 0.0625f, 256) == 0);
+    ok &= (check(1024, 0.0625f, 256) == 0);
     printf("%s\n", ok ? "ALL OK" : "SOME FAILED");
     return ok ? 0 : 1;
 }
