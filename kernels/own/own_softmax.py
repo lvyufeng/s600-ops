@@ -143,7 +143,7 @@ def gen_setup(e, T, Lpad, pass_size):
     f32op(e, 'mul', 28, 27, 27)                # 2^64
     f32op(e, 'mul', 29, 28, 27)                # 2^96
     f32op(e, 'mul', 29, 29, 24)                # 2^100
-    f32op(e, 'sub', 7, 20, 29)                 # v7 = -2^100
+    f32op(e, 'sub', 28, 20, 29)                # v28 = -2^100 mask constant (v7 reserved; v28 safe)
     EM(e, I(ISUB, 8, 2, 2), 4)                  # v8 = 0
     # v10 = 64
     EM(e, IC(IADD, 10, 8, U_S80), 4)            # 128
@@ -170,7 +170,7 @@ def gen_setup(e, T, Lpad, pass_size):
     EM(e, I(IADD, 20, 20, 21), 4)               # A index for header word
     EM(e, LD(0, 22, 20, 0), 8)                  # v22 = header
     EM(e, I(IMUL, 24, 22, 24), 8)               # force ALU read of loaded v22
-    broadcast_lane0(e, 24, 29, 30)             # v30 = header broadcast
+    broadcast_lane0(e, 24, 27, 30)             # v30 = header broadcast
     # v13 = header >> 16 = kv_len - 1 (already clamped)
     EM(e, IC(ISHR, 21, 30, U_S7), 4)
     EM(e, IC(ISHR, 21, 21, U_S7), 4)
@@ -211,7 +211,7 @@ def gen_keep_row(e, NV, word_off, vthr, vA_off):
     EM(e, I(IADD, 11, 9, 8), 4)                 # v11 = col = lane
     for j in range(NV):
         EM(e, LD(0, regs[j], 5, word_off + 0x40 * j), 8)
-        mask_score(e, regs[j], 11, vthr, 7, 24, 25, 26)
+        mask_score(e, regs[j], 11, vthr, 28, 24, 25, 26)
         if j == 0:
             EM(e, A.mov3(14, regs[j], 0), 4)
         else:
@@ -249,37 +249,39 @@ def gen_body(T, Lpad, pass_size):
         RPC = 1024 // R_bytes
         NV = R_bytes // 256
         EM(e, IC(ISHL, 20, 9, U_S2), 4)         # 4*lane
-        EM(e, I(ISUB, 20, 1, 20), 4)            # call_idx*1024
-        shift_right(e, 22, 20, 10)             # call_idx
-        # row_global = call_idx*RPC + r
-        if RPC == 4:
-            EM(e, IC(ISHL, 22, 22, U_S1), 4)
-            EM(e, IC(ISHL, 22, 22, U_S1), 4)
-        elif RPC == 2:
-            EM(e, IC(ISHL, 22, 22, U_S1), 4)
+        EM(e, I(ISUB, 20, 1, 20), 4)            # call_base = call_idx*1024
+        shift_right(e, 24, 20, 10)              # v24 = call_idx (runtime)
+        # allowed0 = header & 0xFFFF = past + token(pass row 0).
+        EM(e, IC(IADD, 22, 8, U_M1), 4)
+        EM(e, IC(ISHR, 22, 22, U_S7), 4)
+        EM(e, IC(ISHR, 22, 22, U_S7), 4)
+        EM(e, IC(ISHR, 22, 22, U_S2), 4)
+        EM(e, I(IAND, 22, 30, 22), 4)           # v22 = allowed0
         for r in range(RPC):
-            # allowed0 = header & 0xFFFF (recompute from v30)
-            EM(e, IC(IADD, 22, 8, U_M1), 4)
-            EM(e, IC(ISHR, 22, 22, U_S7), 4)
-            EM(e, IC(ISHR, 22, 22, U_S7), 4)
-            EM(e, IC(ISHR, 22, 22, U_S2), 4)
-            EM(e, I(IAND, 22, 30, 22), 4)       # allowed0 = past
-            # row_global = call_idx*RPC + r
-            EM(e, IC(ISHL, 24, 9, U_S2), 4)     # 4*lane
-            EM(e, I(ISUB, 24, 1, 24), 4)        # call_base = call_idx*1024
-            shift_right(e, 24, 24, 10)         # call_idx
-            if RPC == 4:
-                EM(e, IC(ISHL, 24, 24, U_S1), 4)
-                EM(e, IC(ISHL, 24, 24, U_S1), 4)
-            elif RPC == 2:
-                EM(e, IC(ISHL, 24, 24, U_S1), 4)
-            if r:
-                for _ in range(r):
-                    EM(e, IC(IADD, 24, 24, U_S1), 4)
-            EM(e, I(IADD, 22, 22, 24), 4)       # past + row_global
-            EM(e, I(IMIN, 12, 22, 13), 4)       # threshold
-            gen_keep_row(e, NV, r * (R_bytes // 4), 12,
-                         r * (R_bytes // 4))
+            # predicate: active = (call_idx == r) ? -1 : 0
+            if r == 0:
+                EM(e, I(IADD, 25, 24, 8), 4)
+            else:
+                build_int(e, 26, 0x10000 - r)
+                EM(e, I(IADD, 25, 24, 26), 4)
+            EM(e, I(ISUB, 26, 8, 25), 4)        # -x
+            EM(e, I(IOR, 26, 25, 26), 4)
+            EM(e, IC(ISHR, 26, 26, U_S7), 4)
+            EM(e, IC(ISHR, 26, 26, U_S7), 4)
+            EM(e, IC(ISHR, 26, 26, U_S2), 4)    # 0/1
+            EM(e, I(ISUB, 26, 8, 26), 4)        # 0/-1
+            # threshold = token = allowed0 + r (clamped by kv-1)
+            if r == 0:
+                EM(e, I(IADD, 12, 22, 8), 4)
+            else:
+                build_int(e, 27, r)
+                EM(e, I(IADD, 12, 22, 27), 4)
+            EM(e, I(IMIN, 12, 12, 13), 4)
+            # inactive -> -1 (all masked)
+            EM(e, I(IADD, 27, 26, 8), 4)        # 0(active) or 1(inactive)
+            EM(e, I(ISUB, 27, 8, 27), 4)        # 0 or -1
+            EM(e, I(IOR, 12, 12, 27), 4)
+            gen_keep_row(e, NV, r * (R_bytes // 4), 12, r * (R_bytes // 4))
         return e.b
     # multi-chunk mode (R_bytes >= 1024)
     C = R_bytes // 1024
@@ -288,13 +290,13 @@ def gen_body(T, Lpad, pass_size):
         return e.b
     # C > 1: 3 passes over the row
     # Pass 1: max
-    EM(e, A.mov3(14, 7, 0), 4)                  # v14 = maskF
+    EM(e, A.mov3(14, 28, 0), 4)                 # v14 = maskF
     EM(e, I(IADD, 11, 9, 8), 4)                 # v11 = col = lane
     EM(e, I(IADD, 19, 16, 8), 4)                # v19 = scan addr
     for c in range(C):
         for j in range(4):
             EM(e, LD(0, 20, 19, 0x40 * j), 8)
-            mask_score(e, 20, 11, 12, 7, 24, 25, 26)
+            mask_score(e, 20, 11, 12, 28, 24, 25, 26)
             f32op(e, 'max', 14, 14, 20)
             EM(e, I(IADD, 11, 11, 10), 4)       # col += 64
         EM(e, I(IADD, 19, 19, 17), 4)           # addr += 1024
@@ -308,7 +310,7 @@ def gen_body(T, Lpad, pass_size):
     for c in range(C):
         for j in range(4):
             EM(e, LD(0, 20, 19, 0x40 * j), 8)
-            mask_score(e, 20, 11, 12, 7, 24, 25, 26)
+            mask_score(e, 20, 11, 12, 28, 24, 25, 26)
             f32op(e, 'sub', 20, 20, 14)
             f32un(e, 'exp', 20, 20, 16)
             f32op(e, 'add', 15, 15, 20)
@@ -329,7 +331,7 @@ def gen_body(T, Lpad, pass_size):
     EM(e, I(IADD, 11, 9, 20), 4)                # col = lane + own_col_base
     for j in range(4):
         EM(e, LD(0, 20, 5, 0x40 * j), 8)
-        mask_score(e, 20, 11, 12, 7, 24, 25, 26)
+        mask_score(e, 20, 11, 12, 28, 24, 25, 26)
         f32op(e, 'sub', 20, 20, 14)
         f32un(e, 'exp', 20, 20, 16)
         f32op(e, 'mul', 20, 20, 15)
@@ -342,11 +344,20 @@ def gen_body(T, Lpad, pass_size):
 # For Lpad >= 1024 we slice the T=16 rows so each task's buffer stays
 # <= 32 KiB (packed bucket 8192, 2 passes of 16 KiB); see wrapper.
 CONFIGS = [
+    # legacy per-head kernels (ordered first: own_sm_pick(T,Lpad) returns one)
     (16, 256, ('packed', 4096)),
     (16, 512, ('packed', 8192)),
     (16, 1024, ('packed', 8192)),
     (16, 2048, ('packed', 8192)),
     (1, 2048, ('packed', 2048)),
+    # head-batched kernels: one 96 KiB task = 6 x 16 KiB passes
+    (96, 256, ('packed', 24576)),
+    (48, 512, ('packed', 24576)),
+    (24, 1024, ('packed', 24576)),
+    (12, 2048, ('packed', 24576)),
+    # head-batched remainders (64 KiB bucket = 4 passes)
+    (64, 256, ('packed', 16384)),
+    (16, 1024, ('packed', 16384)),
 ]
 
 
@@ -363,15 +374,16 @@ def build(T, Lpad, kind):
         k = R.build_kernel_big(shape, tpl, ro_off=0xC000) if A.TPL_OFF + len(tpl) > 0x8000 else R.build_kernel_big(shape, tpl)
     else:
         bucket = kind[1]
-        bs = {2048: 8192, 4096: 16384, 8192: 32768, 16384: 65536}[bucket]
+        bs = {2048: 8192, 4096: 16384, 8192: 32768, 16384: 65536, 24576: 98304}[bucket]
         pass_size = min(bs, 16384)
         sk = A.Skeleton('bin')
         tpl = sk.words(sk.assemble(gen_body(T, Lpad, pass_size)))
         k = M.build_packed_kernel_ext(bucket, tpl)
     k['T'] = T
     k['Lpad'] = Lpad
-    k['tag'] = 't%d_l%d' % (T, Lpad)
-    k['name'] = 'own.softmax.f32.t%d.l%d' % (T, Lpad)
+    k['bs'] = k['bufs'][0][1]
+    k['tag'] = 't%d_l%d_b%d' % (T, Lpad, k['bs'])
+    k['name'] = 'own.softmax.f32.t%d.l%d.b%d' % (T, Lpad, k['bs'])
     return k
 
 
@@ -412,6 +424,7 @@ def emit_c(path):
         L.append('')
     L.append('typedef struct {')
     L.append('    int T, Lpad;')
+    L.append('    size_t bs;')
     L.append('    const char *name;')
     L.append('    const uint8_t *image;')
     L.append('    size_t image_len;')
@@ -427,7 +440,7 @@ def emit_c(path):
     L.append('static const own_sm_prog_t own_sm_progs[] = {')
     for k in progs:
         tag = k['tag']
-        L.append('    { %d, %d, "%s", own_sm_img_%s, %du, own_sm_blob_%s, %du,' % (k['T'], k['Lpad'], k['name'], tag, len(k['image']), tag, len(k['blob'])))
+        L.append('    { %d, %d, %du, "%s", own_sm_img_%s, %du, own_sm_blob_%s, %du,' % (k['T'], k['Lpad'], k['bs'], k['name'], tag, len(k['image']), tag, len(k['blob'])))
         L.append('      own_sm_bufs_%s, %du, own_sm_patches_%s, %du, own_sm_reloc_%s, %du },' % (tag, len(k['bufs']), tag, len(k['patches']), tag, len(k['reloc'])))
     L.append('};')
     L.append('')
@@ -436,6 +449,14 @@ def emit_c(path):
     L.append('    size_t i;')
     L.append('    for (i = 0; i < sizeof(own_sm_progs)/sizeof(own_sm_progs[0]); ++i)')
     L.append('        if (own_sm_progs[i].T == T && own_sm_progs[i].Lpad == Lpad) return &own_sm_progs[i];')
+    L.append('    return NULL;')
+    L.append('}')
+    L.append('')
+    L.append('static const own_sm_prog_t *own_sm_pick_bs(int Lpad, size_t bs)')
+    L.append('{')
+    L.append('    size_t i;')
+    L.append('    for (i = 0; i < sizeof(own_sm_progs)/sizeof(own_sm_progs[0]); ++i)')
+    L.append('        if (own_sm_progs[i].Lpad == Lpad && own_sm_progs[i].bs == bs) return &own_sm_progs[i];')
     L.append('    return NULL;')
     L.append('}')
     L.append('')
