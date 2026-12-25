@@ -872,3 +872,251 @@ PV (TAE changing PV probs to device pointers / head stride was requested
 and agreed).  If an all-heads single-task version is needed, a larger
 bucket/image support or an ACU-level multi-row body would be required; the
 current design trades tasks for reliable 32 KiB templates.
+
+---
+
+## 11. own VPU 段可复用模板清单与 super-task 接入建议（给 superlayer）
+
+范围：只读 `kernels/tae/emit/super_emit.py` / `build_super_model.py` / `docs/acu_isa.md`
+/ `REPORT_SUPER.md` 与 `kernels/own/*`，未改 superlayer 任何文件；本节的板测只新增
+一个探针 case（`vpu2`，见 §11.6）。结论先行：
+
+* **已经能进 super-task 的 own VPU 段**（模板是 `A.Skeleton('bin').assemble(body)`、
+  buffer ≤ 4 KB）：`silu_mul`、`add`(rows=1/2)、`rmsnorm`(f16-math d=1024)、
+  `add_rmsnorm` 的 rmsnorm 段、`qknorm`(rows=4/8/16)、**`qknorm_cs`（decode 的
+  qknorm+rope：q=rows16/heads16 走 bin1024，k=rows8/heads8 走 bin512）**、
+  `quant`(K≤1024)、`rope`(rows=4/8/16)、`mask_tri`、`embed`(单行段)。
+* **需要 super_emit 补一小块**：`load_vpu` 目前只认 `T.SHAPES`（bin8..bin1024、
+  un*/f16un*，buffer≤4 KB、≤4 call），**packed `binary.mul` bucket 段还不支持**；
+  影响 `own_softmax`、`quant` K=2048/3072、`qknorm_cs` prefill rows=128/256、
+  `rope` 大 rows、`silu_mul` 大 n、`add_rmsnorm` rows≥4 等（>4 KB buffer 的段）。
+* **不建议做独立 f32→f16 cast 段**（1 KB 输出块约束下 2:1 比例写不出连续 f16）；
+  改为给需要 f32 输入的 own 模板做生 f32 输入变体（`qknorm_cs_f32`、`silu_f32`、
+  `quant_f32`），详见 §11.4。
+* **大头仍是 attention**：TAE f16 QK/PV 是独立 TAE 内核（内部按 head 组
+  `s600__tae_parallel_for` 拆多 task），不是 `AcuEmitter` 的 qwen_i8 mm 段；
+  `own_softmax` 现在每 head 一个 task（decode L=2048 每 head 0.19–0.26 ms，16 head
+  ≈ 3.2–4.2 ms/层）。要让 decode 真正“一层一 task”，attention 的 QK/softmax/PV
+  必须段化（TAE 侧提供可作段的 f16/f32 attention 模板 + softmax 走 packed/多行
+  段），或明确 attention 留在独立 task（每层 +2~3 task ≈ 0.4–0.5 ms，28 层
+  ≈ 11–14 ms），其余段进 super-task。
+
+### 11.1 super_emit 的 VPU 段契约（现状，对照 `super_emit.py`）
+
+段描述（`SuperEmitter.emit(segs)`，`super_emit.py:693`）：
+
+```python
+{"dtype": "vpu", "shape_key": "bin512", "template_bytes": tpl,
+ "gpr": {"b0": reg, "b1": reg, "b2": reg, "ro": reg},
+ "buf": {"b0": buf_idx, "b1": buf_idx, "b2": buf_idx},
+ "ro_key": ("vpu", "bin512")}          # 可选；同 key 共享 rodata
+```
+
+1. **shape**：`shape_key` 必须存在于 `own_asm.T.SHAPES`
+   （`bin8..bin1024`、`un*`、`f16un*`）。`bin*`：3 个 buffer（A/B/out），
+   `buf_size` = 256 B (bin8/bin64) … 4096 B (bin1024)，ACU call 数 = 1 (≤bin256)
+   / 2 (bin512) / 4 (bin1024)。**没有 packed bucket**（`binary.mul` 2048..131072
+   words 不在 `T.SHAPES` 里，`load_vpu` 也取不到它们的 shape text/cmd）。
+   `"dtype": "vpu_single"` 会切掉第一个 `fc000000` barrier 之后的 call（只要第一
+   个 1 KB chunk 时用）。
+2. **buffer 角色/大小**：每段固定 3 个 buffer 角色 `b0/b1/b2`，声明大小都等于
+   shape 的 `buf_size`；`emit()` 按 buffer 号**合并**（size 取 max；任一段把它当
+   `b2`/out 则 usage=2）。所以一个段能消费/产出的张量不超过 4 KB（bin1024），
+   但**多段可以共享 buffer**（layer2 的 `silu→rms→quant` 链就是这样）。
+3. **rodata**：每段带该 shape 的 rodata（`ro_words*4`：bin256 ≈ 15.4 KB、
+   bin512 ≈ 14.3 KB、bin1024 ≈ 12.3 KB），按 `ro_key` 去重。**同 shape 的段共用
+   一个 `ro_key` 只付一次**（layer2 的 3 个 VPU 段都 `("vpu","bin512")`）。
+4. **GPR**：每段 4 个角色（b0/b1/b2/ro）。规则：同 GPR 只能对应同一
+   (kind, buffer/ro) 绑定；`own_segments` 的 GPR 号 ≥2 均可（2,4..31；3 是
+   special、1 在 REPORT_SUPER §2.4 里坏）。**总预算 = 30 个 GPR** ⇒
+   `#distinct buffers + #distinct rodata blocks + 1(reg3) ≤ 30`。两段若共用同一
+   buffer，**必须给同一个 GPR**（否则报 `GPR x bound to ... and ...`）。
+5. **模板要求**：`A.Skeleton('bin').assemble(body)` 产出的 per-call body
+   （bin 骨架约定：A 流 v1=call_base+4j、B 流 v5、ST 走 out 流、相对 word 偏移
+   ≤0x3FF；一个 call = 1 KB chunk；**无跨 call 状态**——跨 call 的 L1 scratch 在
+   板上不确定，见 own argmax 的结论）。L1 0xC000..0xFFFF 的 per-call scratch
+   （rel word 0x3000+）在段内安全；rodata 走 shape 的 ro 或体内构常数。
+6. **拼接/同步**：每段自带 START/FIN/S4，`emit()` 逐字顺序拼 text；VPU call 是
+   同步的（`VPU_COMMIT`），VPU 段背靠背、VPU↔TAE 依赖都已板测 PASS
+   （docs/acu_isa.md §6、REPORT_SUPER §3），段间不需要额外 S1。
+7. **image/blob 预算**：shared image 默认 8 MiB（runtime.c `S600_SHARED_IMAGE_SIZE`），
+   layer2 现 299 KB；每加一个 VPU 段 = text(4–5.5 KB 的 shape text，暂未被去重)
+   + cmd(256 B) + template + ro（新 shape 才 +12–15 KB）。**多段尽量用同一
+   `shape_key`（bin512）并复用 `ro_key`**，template 尽量瘦（silu 1.1 KB、add 0.9 KB、
+   rms_f16 4.2 KB vs rms_f32 18.9 KB、qknorm_cs 17.2 KB、quant K1024 10.1 KB）。
+
+**板测新证据（本次，`vpu2`）**：一个 task 内放两个**不同 shape、不同模板、不同
+rodata、不同缓冲**的 VPU 段并串成数据链：
+`silu n=512 (bin256, tpl 1144 B, 1 call)` → `rmsnorm d=1024 (bin512, tpl 18872 B,
+2 calls)`，`buf2` 由 silu 产出、rmsnorm 消费（跨段 buffer 合并 2048 B、usage=2），
+GPR 10..16，image 65536 B、blob 2144 B、6 reloc。板测：
+
+```
+kernel super_vpu2 img=65536 blob=2144 nbufs=5 nseg=2 nreloc=6
+  rc=0 iters=5 avg=0.279ms
+  seg0 silu 1x512x512  ... relL2=2.937e-04 ... PASS
+  seg1 rms  1x1024x1024 ... relL2=2.463e-04 ... PASS
+```
+
+（两个独立 task ≈ 0.32 ms；段在 super-task 里的边际开销主要是 image，不是 task
+固定开销。）复现片段见 §11.6。
+
+### 11.2 own VPU kernel → super 段模板清单
+
+“✅”= 模板已是 bin 骨架、buffer ≤4 KB、可**直接**按 §11.1 的段描述塞进
+super-task（板测状态注明）。“⚠”= 形状合规，只缺专门段测；“❌”= 需要 §11.3 的
+改造。模板大小 `tpl` 为字节。
+
+| kernel（模块） | 模板来源 / tpl | shape·buffer·calls | 板测/现状 | super 段 |
+|---|---|---|---|---|
+| silu_mul (`own_kernels.SILU_TPL`) | `silu_mul_body()` 1144 B | n=512/1024/2048 → bin256/512/1024；n=4096/49152 → packed 2048/24576 | layer/layer2 PASS；大 n 用 packed | ✅（≤2048，已验证） |
+| f16 add (`own_multiadd.gen_body_add`) | 896 B | rows=1/2 → bin512/bin1024；rows≥4 → packed 2048..16384 | test_own_multiadd PASS | ✅ rows=1/2；rows≥4 ❌(packed) |
+| rmsnorm d=1024 (`rmsnorm_gen`, f16-math / f32-math) | 4208 B / 18872 B | bin512（2 call） | layer/layer2 用 f32-math 变体 PASS | ✅ |
+| add_rmsnorm 分离指针 (`own_add_rmsnorm.gen_body_rmsnorm_rows`) | 1294 指令槽（tpl ~11 KB） | rows=1 bin512、rows=2 bin1024 | test_own_add_rmsnorm PASS（2 task 版） | ⚠（形状合规；配 `own_add_rows` 段 = 2 段，decode rows=1 时各 2048 B） |
+| qknorm D=128 (`own_qknorm.gen_body_qknorm`) | 16680 B | rows=4/8/16 → bin256/512/1024 | test_own_qknorm PASS | ⚠ |
+| **qknorm_cs（融合 qknorm+rope，共享 cos/sin）** (`own_qknorm_compact.gen_body_compact`) | 17216 B | rows=8,heads=8 → bin512；rows=16,heads=16 → bin1024；prefill rows=128/256 → packed 8192/16384 | test_own_qknorm_compact PASS | ✅ **decode qknorm+rope = 2 段**（q、k 各一段；表 B 各 1–4 KB）；prefill ❌(packed) |
+| rope (`rope_gen`, f16/f32) | 见 `rope_gen.py`（body 中等） | rows=4/8/16 → bin256/512/1024 | test_own_rope PASS | ✅ 可进；decode 已被 qknorm_cs 覆盖，prefill 看 TAE 是否原生带 rope |
+| quant f16→int8 dense (`own_quant.build_body`) | K=1024: 10128 B；K=2048: 16848 B；K=3072: 23568 B；K≤512: 更小 | K≤1024 → bin512/bin1024；K=2048/3072 → packed 4096/8192 | layer2 的 K=1024 fixed PASS；REPORT_QUANT：单 call 读整行（1 pass 内可行） | ✅ K≤1024（已验证 K=1024）；K=2048 ⚠ 可试 bin1024（4 KB=1 pass）；K=3072 ❌(packed) |
+| mask tri (`own_mask.gen_tri_body`) | 小（bin256, 1 call） | bin256 | test_own_mask PASS | ✅（段可用；但 causal mask 建议由 softmax 内建/或 TAE mask 段承担） |
+| softmax (`own_softmax`) | 大模板 + 多 pass | A/param/out 各 8–32 KB，packed 2048/8192（≤2 pass/task） | test_own_softmax PASS（独立 task） | ❌：buffer>4 KB（要 packed 段）+ param 切片在 A 尾部按 pass 变化 + 每 head 一个 task；见 §11.3 |
+| embed (`own_embed`) | bin512, tpl 小 | 一行 2048 B / 1 task | test_own_embed PASS | ⚠ 段内可行（1 行/段；prefill 要 T 段或留独立 task） |
+| argmax (`own_argmax`) | 多 task + 2 copy job（scan/combine 模板是 bin512/packed） | — | test_own_argmax PASS | ❌ 不是单段：多 task + copy job + 跨段状态；保留独立 task（lm_head 已 f16，无需 cast） |
+| kvwrite (`own_kvwrite`) | 非 VPU：runtime copy engine（token-major = 2 段连续 copy） | — | test_own_kvwrite PASS | ❌ 不是段；两条路：copy job（现状，见 §11.4）或加一个 2 KB **VPU copy 段**（见 §11.4） |
+| cast f32↔f16 | （未交付，任务已撤销：FD lm_head 输出本身就是 f16） | — | — | 不建议独立 cast 段，见 §11.4 |
+
+### 11.3 缺口与建议（按优先级）
+
+1. **super_emit：支持 packed bucket 段**（`load_vpu_packed(bucket_words, tpl)`）。
+   现有 `load_vpu` 只读 `T.SHAPES[shape_key]`；packed bucket 的 shape text/cmd 在
+   `own_asm.build_packed_kernel_ext`（或 `vpu_progs.PROGS['binary.mul']['buckets']`）
+   里，cmd 的 template/ro 指针同样是 `0xF0003048`/`0xF000401C` 两种写法（super_emit
+   已经按 `tpl_off` 重写它们），因此只需给 `load_vpu` 增加一条从捕获 image 取
+   `text/cmd/ro`、buffer 大小 = `bucket*4` 的路径；`skeleton` 仍是 bin。影响：
+   `own_softmax`、`quant` K=3072、`qknorm_cs` prefill rows=128/256、`silu_mul` 大 n、
+   `rope` 大 rows、`argmax` 的 scan 模板（不过 argmax 不建议段化）。
+2. **GPR/buffer 预算**：layer2 已 24 buffer + 4 rodata + reg3 = 29/30，基本满。加
+   decode 的 qknorm(q/k) 与 kvwrite 会超 30 → 建议 superlayer：
+   (a) `SuperEmitter` 加预算检查/自动换 GPR 绑定检查（`check_budget()` 返回
+   buffers/ro/GPR/image 用量，超限直接报错而不是产生坏 blob）；
+   (b) 预算不够时把 decode 层拆 **2 个 super-task**：`[QKV mm → qknorm_cs(q,k)
+   → kvwrite → (QK→softmax→PV) → O mm]` 与 `[gate/up → silu → rmsnorm → quant →
+   down → add_rmsnorm]`；固定开销从 1×0.16 ms 变 2×0.16 ms/层（+4.5 ms/28 层），
+   仍远好于逐算子 task。
+3. **f32 输入的 own 段（替代独立 cast）**：TAE `qwen_i8` mm 的输出是 f32（Q/K/V/O、
+   gate/up/down），own VPU 段大多是 f16 输入。**不要**加 f32→f16 cast 段：VPU 每个
+   ACU call 输入 1 KB（256 f32）而 out chunk 固定 1 KB，f16 结果只有 512 B，
+   **连续 f16 输出写不出来**（要么每 1 KB chunk 只填一半→不连续；要么 A/B 双输入
+   交错→out chunk 交替 [A 块,B 块] 仍不连续）；packed 多 call 也只是同一约束。
+   推荐给需要的模板加 f32 输入变体（改动局部）：`qknorm_cs_f32`（每 128 元素行
+   把“LD f16x2 + CVT16 解偶/奇”换成“LD 两个 f32 向量 + CVT32”，其余 rms/rope 不变；
+   输出仍 f16 ）、`silu_f32`（1 处）、`quant_f32`（1 处）；这样省 0 个额外段/ buffer。
+   若真需要独立 cast 小张量（≤1024 f32）：bin1024 4 KB pass 内用**gather LD** 读
+   A 里任意 f32、每 call 输出 512 f16（256 word）到 out chunk，1KB chunk 拼成连续
+   2 KB 输出可行；>1024 f32 单段无解（>4 KB 需 packed 段且 2:1 比例仍不连续）。
+4. **Decode qknorm+rope 具体方案（现在就能做）**：
+   * 段 A（q）：`own_qknorm_compact.gen_body_compact(group_log2=2, shared_cs=True,
+     heads=16)` 模板，`shape_key="bin1024"`（buffer 4096 B = 16 rows × 128 f16）；
+     b0 = q 输入（4096 B），b1 = 表块（仅前 1 KB `[cos|sin|wq|wk]`，按
+     `block_offset` 放 0，其余 3 KB 不读），b2 = q 输出（4096 B）。
+   * 段 B（k）：同模板 `group_log2=1, heads=8`，`shape_key="bin512"`（2048 B）；
+     b0 = k 输入（2048 B），b1 = 表块（1 KB），b2 = k 输出（2048 B）。
+   * 若 TAE 的 Q/K 输出是 f32 → 用 §11.3.3 的 f32 输入变体（否则没有连续的 f16
+     输入可给 b0）。
+   * 段间/段后：q 输出直接作 QK（PV/attention）段的 A；k 输出可作 §11.4 的
+     kvwrite 段输入。GPR 复用：q/k 两段若共用同一模板/ro_key 只需 1 个 ro GPR；
+     表 buffer b1 的 GPR 各自绑定（q 表 4 KB，k 表 2 KB 可放同一 buffer 的
+     0/4 KB 偏移——但段 buffer 大小按 shape 固定，4 KB vs 2 KB 不同需两个 buffer）。
+5. **decode attention 是真正的瓶颈**：
+   * TAE f16 QK/PV（`src/tae/tae_bmm.c` 的 `f16_qk_*` / `f16_pv_*`）现在是独立
+     TAE 内核，且内部按 8/16 head 组 `s600__tae_parallel_for` → **一次 QK 本来就是
+     多 task**；super_emit 的 `load_tae` 只支持 `AcuEmitter.emit(M,K,N)` 的
+     qwen_i8 int8 mm 段。要让 attention 进单 task，superlayer 需要新增
+     `load_tae_f16_attention`（把 QK/PV 的 ACU text/rodata 作为段，参考
+     `bmm_tiling.py` 的 bmm48/bmm24 或 decode 小 GEMV，见 REPORT_SUPER §4 剩余项 1），
+     并把 attention 拆成 `[QK mm 段] → [mask+softmax VPU 段] → [PV mm 段]`。
+   * `own_softmax` 现在每 head 一个 task（decode L=2048 每 head 0.19–0.26 ms →
+     16 head ≈ 3.2–4.2 ms/层）：即使 attention 段化，softmax 也需改成
+     **多 head / 多行段**（bin1024 packed 段 + 参数从 B/固定位置读）或保留
+     TAE 的 fused attention（独立 task）。
+   * 建议与 superlayer 对齐：本阶段 decode super-task 先做 **非 attention 部分**
+     （qknorm+rope、add_rmsnorm、silu、rmsnorm、quant、kvwrite），attention
+     仍用现有 `s600_tae_attn_f16_out` 独立 task（或每层 2~3 个 task）；把 attention
+     段化作为下一里程碑。
+6. **KV 写入**（两种可选）：
+   * 现状：`s600_own_kv_write_f16_tm` = 2 个连续 segment 的 copy job（token-major
+     cache 1 token = `nkv*D*2` = 2048 B/份），与 super-task 在同一 stream 上顺序
+     入队即可；代价是 1 个 copy job（host 仅提交 2 个 seg），没有 task 固定开销。
+     顺序约束：token t 的 k/v 在 task t 里算出 → copy job 写 cache → task t+1 的
+     attention 才能读到 token t；也就是**写当前 token 的 KV 后，attention 放下一
+     个 task**（与 §11.3.5 的 attention 独立 task 正好一致）。
+   * 或者把 KV 写入做成 **VPU copy 段**（bin512: 2 call，LD A ×4 → ST out ×4，
+     tpl < 200 B），b0 = k（2048 B，新算出的行），b2 = `kv_k + (layer*S + pos)*2048`
+     （out buffer 指针按 token 变）。runtime 侧 `S600_MAX_BINDINGS=640`、
+     `S600_MAX_TASKS=900`（include/s600ops.h:28/31）：decode S≤512 时每 token 的
+     新指针集正好在缓存内不会 churn；超出会 LRU 重绑定（每次一个新 task）。
+     这只对 **token-major** cache（每 token 连续 2 KB）成立；head-major cache 的
+     stride 仍只能靠 copy engine。
+7. **数值/回归**：`tests/test_tae_super.c` 的 plan 语法（`silu/rms/quant/vadd`）
+   可按 §11.4 的注册表扩展一个通用 `vpu <name> <N> <a> <b> <c>`，每种段自带参考
+   类型；本次 `vpu2` 就是沿用现有 `silu`/`rms` plan 行验证的。
+
+### 11.4 给 superlayer 的最小接口建议
+
+1. 在 `kernels/own/` 加一个**模板注册表**（新文件 `own_segments.py`，或各模块导出
+   `SEGMENTS`），条目示例：
+
+   ```python
+   SEGMENTS = {
+     "qknorm_cs.q.r16": {"shape_key": "bin1024",
+                          "template": lambda: tpl_of(rows=16, heads=16),
+                          "ro_key": ("vpu", "bin1024"),
+                          "desc": "qknorm+rope shared-cs q (16 rows = 1 token)"},
+     ...
+   }
+   ```
+
+   （模板用函数现生成，不在 repo 存二进制。）
+2. `SuperEmitter` 增 `add_own(segs, name, buf, gpr=None)`：填默认字段、从空闲 GPR
+   池分配并检查绑定一致性；增 `check_budget()` 返回
+   `{buffers, ro_blocks, gpr_used, gpr_limit:30, image_bytes}`，超限报错（避免
+   静默坏 blob）。
+3. `load_vpu_packed(bucket_words, template_bytes)`（见 §11.3.1）。
+4. 可选：`segs` 里用“buffer 生产/消费”自动推断顺序（现在按调用者顺序，已够）。
+
+### 11.5 本次改动/文件
+
+* 只改 `kernels/own/REPORT_DEVICE_GLUE.md`（本节）；未改 `kernels/tae/emit/*`、
+  `src/own/*`、`include/*`、`tests/*`。新增探针目录 `/tmp/super/vpu2`
+  （生成脚本见 §11.6），板端 `~/vpu2`。`own_cast`（f32→f16）未交付：任务已撤销
+  （FD `s600_tae_mm_f16` 输出即 f16），相关草稿文件已删除。
+
+### 11.6 复现（vpu2：混合 shape VPU 段）
+
+```bash
+# host
+python3 - <<'PY'
+import sys, os
+sys.path.insert(0, 'kernels/tae/emit'); sys.path.insert(0, 'kernels/own')
+from super_emit import SuperEmitter
+import own_kernels as OK, rmsnorm_gen as R, own_asm as A
+sk = A.Skeleton('bin')
+silu_tpl = sk.words(sk.assemble(OK.silu_mul_body()))
+rms_tpl = sk.words(sk.assemble(R.gen_body_f32(1024, True)))
+se = SuperEmitter()
+segs = [
+  {"dtype":"vpu","shape_key":"bin256","template_bytes":silu_tpl,
+   "gpr":{"b0":10,"b1":11,"b2":12,"ro":13},"buf":{"b0":0,"b1":1,"b2":2},
+   "ro_key":("vpu","bin256")},
+  {"dtype":"vpu","shape_key":"bin512","template_bytes":rms_tpl,
+   "gpr":{"b0":12,"b1":14,"b2":15,"ro":16},"buf":{"b0":2,"b1":3,"b2":4},
+   "ro_key":("vpu","bin512")},
+]
+ker = se.emit(segs, name="super_vpu2")
+os.makedirs('/tmp/super/vpu2', exist_ok=True); ker.write('/tmp/super/vpu2')
+open('/tmp/super/vpu2/segs.txt','w').write("nseg 2\nsilu 512 0 1 2\nrms 1024 2 3 4\n")
+PY
+# board（test_tae_super 已编译在 ~/test_tae_super；~ 即 /home/sunrise）
+scp -r /tmp/super/vpu2 sunrise@192.168.100.167:~/vpu2
+ssh sunrise@192.168.100.167 '~/bpu_lock.sh timeout -k 2 60 ~/test_tae_super ~/vpu2 5'
+# -> seg0 silu PASS, seg1 rms PASS, avg=0.279ms
+```
