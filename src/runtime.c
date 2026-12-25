@@ -91,6 +91,21 @@
  * override push the effective in-flight limit above the safe value. */
 #define S600_HW_QUEUE_DEPTH 64u
 #define S600_SAFE_INFLIGHT 56u
+
+/* Automatic stale-EXT-binding IOVA validation level (see binding_iova_stale):
+ *   2 (default): compare the patched IOVA for every unique (buffer, DEV/HOST)
+ *                patch pair - catches device and host IOVA changes separately.
+ *   1: one libbpu mapping lookup per buffer (DEV if the buffer has a DEV
+ *      patch, else HOST); lower host overhead for hot async enqueue paths.
+ *   0: disable automatic validation; callers MUST call s600_purge_bindings()
+ *      before freeing BPU buffers that were passed to the EXT API.
+ * Runtime-only build knob: -DS600_BINDING_IOVA_CHECK=0/1/2. */
+#ifndef S600_BINDING_IOVA_CHECK
+#define S600_BINDING_IOVA_CHECK 2
+#endif
+#if S600_BINDING_IOVA_CHECK < 0 || S600_BINDING_IOVA_CHECK > 2
+#error "S600_BINDING_IOVA_CHECK must be 0, 1 or 2"
+#endif
 #define S600_INFLIGHT_LIMIT     ((uint32_t)(S600_MAX_INFLIGHT) < S600_SAFE_INFLIGHT ? \
      (uint32_t)(S600_MAX_INFLIGHT) : S600_SAFE_INFLIGHT)
 #if S600_COPY_RING_SLOTS < 1
@@ -142,6 +157,18 @@ typedef struct {
                          * or unknown); 0: BPU_NON_CACHEABLE (flag 0) */
 } s600_binding;
 
+/* One unique (buffer, patch-kind) pair whose patched value depends on the
+ * buffer's BPU IOVA mapping.  Cached EXT bindings validate these against the
+ * current hb_bpu_mem_device_iova()/hb_bpu_mem_host_iova() mappings so a
+ * caller that hb_bpu_mem_free()s and reallocates the same CPU VA at a new IOVA
+ * cannot silently reuse a stale binding.  The expected value is read back
+ * from the binding's patched blob at `.off` (written by patch_binding_blob). */
+typedef struct {
+    uint32_t off;   /* first patch offset in blob_copy (8-byte IOVA value) */
+    uint32_t buf;   /* buffer index */
+    uint8_t kind;   /* S600_PATCH_DEV or S600_PATCH_HOST */
+} s600_iova_check;
+
 typedef struct s600_session {
     int mode;
     int copy_slot;     /* COPY: ring slot 0..S600_COPY_RING_SLOTS-1; EXT: 0 */
@@ -181,6 +208,9 @@ typedef struct s600_session {
      * of 2048 BPU memory/IOMMU mappings; per-binding blobs would cap total
      * bindings across all cores at <2048, defeating independent per-core
      * task budgets.  Slices are fixed-stride and recycled via blob_free. */
+    s600_iova_check *iova_checks; /* EXT: unique (buf, DEV/HOST) patch checks */
+    size_t niova_checks;
+
     uint32_t blob_stride;
     s600_blob_chunk *blob_chunks;
     s600_blob_chunk *blob_cur;
@@ -1332,6 +1362,7 @@ static void session_free(s600_ctx *ctx, s600_session *s)
                 hb_bpu_mem_free((bpu_addr_t)(uintptr_t)s->ptrs[j]);
         }
     }
+    free(s->iova_checks);
     free(s->present);
     free(s->usage);
     free(s->alloc_sz);
@@ -1407,6 +1438,58 @@ static int session_build_shared(s600_session *s, const s600_kernel_t *k,
             s->alloc_sz[d->idx] = d->size;
         }
     }
+
+#if S600_BINDING_IOVA_CHECK != 0
+    if (mode == SESSION_EXT && k->npatches) {
+        s->iova_checks = calloc(k->npatches, sizeof(*s->iova_checks));
+        if (!s->iova_checks) {
+            fprintf(stderr, "%s: out of memory allocating IOVA check table\n",
+                    who);
+            return -1;
+        }
+        for (size_t i = 0; i < k->npatches; ++i) {
+            const s600_patch_t *p = &k->patches[i];
+            if (p->kind != S600_PATCH_DEV && p->kind != S600_PATCH_HOST)
+                continue;
+            if (p->buf < 0 || (size_t)p->buf >= s->nbuf ||
+                !s->present[p->buf])
+                continue;
+            if (p->off > k->blob_len || k->blob_len - p->off < sizeof(uint64_t))
+                continue; /* scan_kernel already rejects this */
+            int seen = 0;
+            for (size_t j = 0; j < s->niova_checks; ++j) {
+                if (s->iova_checks[j].buf != (uint32_t)p->buf)
+                    continue;
+#if S600_BINDING_IOVA_CHECK == 1
+                if (s->iova_checks[j].kind == S600_PATCH_DEV ||
+                    p->kind == S600_PATCH_HOST) {
+                    seen = 1;
+                } else {
+                    /* Prefer DEV over HOST for the single per-buffer check. */
+                    s->iova_checks[j].kind = p->kind;
+                    s->iova_checks[j].off = p->off;
+                    seen = 1;
+                }
+#else
+                if (s->iova_checks[j].kind == p->kind)
+                    seen = 1;
+#endif
+                if (seen)
+                    break;
+            }
+            if (seen)
+                continue;
+            s600_iova_check *c = &s->iova_checks[s->niova_checks++];
+            c->off = p->off;
+            c->buf = (uint32_t)p->buf;
+            c->kind = p->kind;
+        }
+        if (s->niova_checks == 0) {
+            free(s->iova_checks);
+            s->iova_checks = NULL;
+        }
+    }
+#endif
     return 0;
 }
 
@@ -1541,6 +1624,14 @@ static s600_binding session_take_binding(s600_session *s, size_t idx)
         s->bindings[idx] = s->bindings[s->nbindings];
     memset(&s->bindings[s->nbindings], 0, sizeof(s600_binding));
     return b;
+}
+
+/* Drop binding idx from a session, freeing its task/blob/pointers.  The
+ * binding must not be in flight. */
+static void session_drop_binding(s600_ctx *ctx, s600_session *s, size_t idx)
+{
+    s600_binding dead = session_take_binding(s, idx);
+    binding_free(ctx, &dead);
 }
 
 static int find_global_lru_binding(s600_ctx *ctx, const s600_session *exclude,
@@ -1782,18 +1873,97 @@ static int binding_ptrs_match(const s600_session *s, const s600_binding *b,
     return 1;
 }
 
+/* Check whether a cached EXT binding's patched DEV/HOST IOVAs still match the
+ * current BPU mappings.  This catches the dangerous case where the caller
+ * hb_bpu_mem_free()d a block and a later hb_bpu_mem_alloc() returned the same
+ * CPU VA with a different IOVA: the pointer set still matches, but the blob
+ * would otherwise keep using the old device address.  The expected values are
+ * the 8-byte words already written into blob_copy by patch_binding_blob(), so
+ * this only needs one libbpu mapping lookup and one integer compare per unique
+ * (buffer, DEV/HOST) pair (typically 6 for VPU/TAE kernels; no string work).
+ * Returns 1 if a mapping changed to another valid IOVA (refreshable),
+ * -1 if a previously valid mapping now resolves to 0 (buffer was freed and
+ * not reallocated; caller error), or 0 if everything still matches. */
+static int binding_iova_stale(const s600_session *s, const s600_binding *b,
+                              uint32_t core_index)
+{
+#if S600_BINDING_IOVA_CHECK == 0
+    (void)s; (void)b; (void)core_index;
+    return 0;
+#else
+    if (!s || !b || s->mode != SESSION_EXT || !s->niova_checks ||
+        !b->ext_ptrs || !b->blob_copy)
+        return 0;
+    uint32_t ci = core_index < S600_MAX_CORES ? core_index : 0u;
+    for (size_t i = 0; i < s->niova_checks; ++i) {
+        const s600_iova_check *c = &s->iova_checks[i];
+        void *ptr = b->ext_ptrs[c->buf];
+        if (!ptr)
+            continue;
+        uint64_t cur;
+        if (c->kind == S600_PATCH_DEV)
+            cur = hb_bpu_mem_device_iova((bpu_addr_t)(uintptr_t)ptr, ci);
+        else
+            cur = hb_bpu_mem_host_iova((bpu_addr_t)(uintptr_t)ptr, ci);
+        uint64_t old;
+        memcpy(&old, b->blob_copy + c->off, sizeof(old));
+        if (cur != old)
+            return (old != 0 && cur == 0) ? -1 : 1;
+    }
+    return 0;
+#endif
+}
+
 /* Find (or create/rebind) the EXT binding matching ext_bufs for session s. */
 static s600_binding *get_ext_binding(s600_ctx *ctx, s600_session *s,
                                      const s600_kernel_t *k, const kinfo_t *ki,
                                      void *const *ext_bufs, const char *who)
 {
-    /* 1) exact pointer-set hit */
-    for (size_t i = 0; i < s->nbindings; ++i) {
+    /* 1) exact pointer-set hit; validate cached IOVAs before reuse.  Sync
+     * callers have already drained this ctx in ctx_prepare_sync(), so the
+     * matching binding is free and can be safely retargeted in place. */
+    for (size_t i = 0; i < s->nbindings; ) {
         s600_binding *b = &s->bindings[i];
-        if (binding_ptrs_match(s, b, ki, ext_bufs)) {
-            b->last_used = ++ctx->clock;
-            return b;
+        if (!binding_ptrs_match(s, b, ki, ext_bufs)) {
+            ++i;
+            continue;
         }
+        if (b->inflight) {
+            /* Sync callers drained the ctx in ctx_prepare_sync(); keep this
+             * defensive so a busy binding is never retargeted/freed. */
+            uint64_t id = b->id;
+            while (b && b->inflight) {
+                if (ctx_drain_one(ctx) != 1) {
+                    fprintf(stderr, "%s: failed draining in-flight binding\n",
+                            who);
+                    return NULL;
+                }
+                b = find_binding_by_id(s, id);
+            }
+            if (!b) {
+                i = 0;
+                continue;
+            }
+        }
+        int stale = binding_iova_stale(s, b, ctx->core_index);
+        if (stale < 0) {
+            fprintf(stderr, "%s: cached EXT binding buffer mapping is gone "
+                            "(freed BPU buffer not reallocated); call "
+                            "s600_purge_bindings() after freeing BPU buffers\n",
+                    who);
+            return NULL;
+        }
+        if (stale > 0) {
+            if (binding_retarget(ctx, s, b, k, ki, ext_bufs, who) == 0) {
+                b->last_used = ++ctx->clock;
+                ctx->stats.rebinds++;
+                return b;
+            }
+            session_drop_binding(ctx, s, i);
+            continue; /* swapped-in binding now lives at i */
+        }
+        b->last_used = ++ctx->clock;
+        return b;
     }
     /* 2) build a new binding, or retarget under binding/task budget */
     return session_acquire_binding(ctx, s, k, ki, ext_bufs, who);
@@ -2150,31 +2320,70 @@ static s600_binding *get_ext_binding_async(s600_ctx *ctx, s600_session *s,
                                            const char *who)
 {
     for (;;) {
-        s600_binding *busy = NULL;
-        for (size_t i = 0; i < s->nbindings; ++i) {
+        uint64_t busy_id = 0;
+        for (size_t i = 0; i < s->nbindings; ) {
             s600_binding *b = &s->bindings[i];
-            if (!binding_ptrs_match(s, b, ki, ext_bufs))
+            if (!binding_ptrs_match(s, b, ki, ext_bufs)) {
+                ++i;
                 continue;
+            }
             if (binding_is_free(b)) {
+                int stale = binding_iova_stale(s, b, ctx->core_index);
+                if (stale < 0) {
+                    fprintf(stderr, "%s: cached EXT binding buffer mapping is "
+                                    "gone (freed BPU buffer not reallocated); "
+                                    "call s600_purge_bindings() after freeing "
+                                    "BPU buffers\n", who);
+                    return NULL;
+                }
+                if (stale > 0) {
+                    if (binding_retarget(ctx, s, b, k, ki, ext_bufs, who) == 0) {
+                        b->last_used = ++ctx->clock;
+                        ctx->stats.rebinds++;
+                        return b;
+                    }
+                    session_drop_binding(ctx, s, i);
+                    continue; /* swapped-in binding now lives at i */
+                }
                 b->last_used = ++ctx->clock;
                 return b;
             }
-            if (!busy)
-                busy = b;
+            if (!busy_id)
+                busy_id = b->id;
+            ++i;
         }
-        if (busy) {
+        if (busy_id) {
             /* The same pointer set is still in flight.  No free duplicate
              * exists, so wait for that task and reuse its binding. */
-            uint64_t id = busy->id;
+            s600_binding *busy = find_binding_by_id(s, busy_id);
             while (busy && busy->inflight) {
                 if (ctx_drain_one(ctx) != 1) {
                     fprintf(stderr, "%s: failed draining in-flight binding\n",
                             who);
                     return NULL;
                 }
-                busy = find_binding_by_id(s, id);
+                busy = find_binding_by_id(s, busy_id);
             }
             if (busy && !busy->inflight) {
+                size_t bi = (size_t)(busy - s->bindings);
+                int stale = binding_iova_stale(s, busy, ctx->core_index);
+                if (stale < 0) {
+                    fprintf(stderr, "%s: cached EXT binding buffer mapping is "
+                                    "gone (freed BPU buffer not reallocated); "
+                                    "call s600_purge_bindings() after freeing "
+                                    "BPU buffers\n", who);
+                    return NULL;
+                }
+                if (stale > 0) {
+                    if (binding_retarget(ctx, s, busy, k, ki, ext_bufs,
+                                         who) == 0) {
+                        busy->last_used = ++ctx->clock;
+                        ctx->stats.rebinds++;
+                        return busy;
+                    }
+                    session_drop_binding(ctx, s, bi);
+                    continue;
+                }
                 busy->last_used = ++ctx->clock;
                 return busy;
             }
@@ -2322,6 +2531,31 @@ int s600_open_multi(uint32_t ncores, s600_ctx **out)
         }
     }
     return (int)opened;
+}
+
+int s600_purge_bindings(s600_ctx *ctx)
+{
+    if (!ctx_valid(ctx)) {
+        fprintf(stderr, "s600_purge_bindings: invalid context (NULL or closed)\n");
+        return -1;
+    }
+    /* Complete all queued work first: in-flight jobs reference binding tasks,
+     * blobs and caller BPU buffers, so they must be retired before any cached
+     * binding is freed. */
+    int rc = ctx_drain_all(ctx);
+    if (rc != 0)
+        fprintf(stderr, "s600_purge_bindings: draining in-flight work failed; "
+                        "caches are still purged\n");
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        s600_session *s = ctx->sessions[i];
+        if (!s || s->mode != SESSION_EXT)
+            continue;
+        ctx->sessions[i] = NULL;
+        if (ctx->nsessions)
+            ctx->nsessions--;
+        session_free(ctx, s);
+    }
+    return rc;
 }
 
 void s600_reset(s600_ctx *ctx)

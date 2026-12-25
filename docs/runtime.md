@@ -138,7 +138,7 @@ runtime 在构建 binding 时对 blob 做**深拷贝**再回填，调用方的�
    - EXT session：**不拥有**数据 buffer，可以有最多 `S600_MAX_BINDINGS`（默认 640）个 binding。
 3. **binding**：`blob_copy`（已回填补丁，**BPU 内存**）+ `task`（`TASK_TYPE_TRIG_TASK`）+ 调用方指针快照 `ext_ptrs` + `inflight` 标记/稳定 id。session 构建/查询顺序：
    - 先按 `(mode, kernel)` 查 session（命中计数 `hits`，未命中 `misses` 并新建）；
-   - EXT 模式下按**完整 ext 指针集**查 binding：命中直接提交，**不做 `pt_config`**；
+   - EXT 模式下按**完整 ext 指针集**查 binding：命中后先校验缓存 binding 的 DEV/HOST IOVA 是否仍与当前 BPU 映射一致（`binding_iova_stale()`，见 8.11）；一致则直接提交、**不做 `pt_config`**；若调用方 `hb_bpu_mem_free` 后重新 `alloc` 得到相同 CPU VA 但新 IOVA，则自动 `binding_retarget()` 刷新 blob/task（`rebinds++`），而不是使用旧 device 地址；`s600_purge_bindings(ctx)` 可显式清空 EXT binding 缓存；
    - 未命中且 `nbindings < S600_MAX_BINDINGS` 且 `ctx->ntasks < S600_MAX_TASKS`：新建一个 binding（拷贝/回填 blob + `task_alloc` + `pt_config`，`binding_builds++`）；
    - 否则需要回收已有 task（`rebinds` / `task_evictions` 的计数规则见下）。
 
@@ -268,6 +268,7 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
 **调用约定（重要）**
 
 1. **同步点之前不要碰 buffer**：`s600_run_ext_async(st, ..., bufs, ...)` 返回后，调用方可以继续准备后续任务，但在 `s600_stream_sync(st)` / `s600_ctx_sync(ctx)` / `s600_stream_destroy(st)` / `s600_reset(ctx)` / `s600_close(ctx)` 之前，不得覆盖/释放/重复使用该任务读写的任何 buffer（除非该 buffer 只被后面的同 stream 任务按顺序使用；torch_fl 负责依赖与 buffer 生命周期）。copy 路径的 `out` 同理。
+   **BPU buffer 释放/重分配（stale binding）**：runtime 的 EXT binding 按 CPU 指针集缓存，并保存 DEV/HOST IOVA。如果调用方 `hb_bpu_mem_free()` 了曾传给 EXT API 的 BPU 块，建议在 free 之前/之后立即调用 `s600_purge_bindings(ctx)`（保证没有其它线程/ctx 仍在使用该块）；如果忘记 purge，runtime 会在下一次相同指针集命中时用 `hb_bpu_mem_device_iova()`/`host_iova()` 校验并在 IOVA 变化时自动刷新 binding（见 8.11）。**绝不能在任务仍 in-flight 时释放其 buffer**；purge 会先 drain 本 ctx 的异步任务，但不会等待其它 ctx 的任务。
 2. **同步 API 与异步混用**：旧 `s600_run*`/`s600_bench` 在开始时自动 `ctx_sync`（drain 本 ctx 全部异步任务），然后再执行；因此“先 enqueue 若干异步，再调同步 API”是安全的，同步 API 返回时之前 enqueue 的异步结果都已就绪。
 3. **多 stream**：同一 ctx 的多个 stream 可以交替入队；执行顺序是全局提交顺序；单个 stream 内保证提交顺序。`stream_destroy` 只等待该 stream 已提交的任务（可能连带完成其它 stream 更早的任务），然后释放 stream；其它 stream 的未完成任务继续有效。
 4. **多 ctx / 多核**：不同 core 的 ctx 可以同时有 in-flight 任务；每个 ctx 有独立 core handle、独立 FIFO 队列、独立 session/binding/task 预算和独立 image 补丁（按本 ctx 的 core 索引）。同一 ctx 内仍按提交顺序执行；跨 ctx 没有顺序保证（需要跨核依赖时，先 `s600_ctx_sync()` 写出方 ctx）。详见 3.9。
@@ -429,9 +430,10 @@ with s600ops.open() as ctx:
 - 每个 session 持有：buffer 元数据；COPY session 还持有自己的 BPU 数据 buffer；binding 的 **blob 副本**从该 session 的 BPU blob pool（默认 ~64 KiB/chunk，固定 stride 切片，回收复用）分配；每个 binding 另持有 task（+ EXT 指针快照）。这样 blob 只占少量 `hb_bpu_mem_alloc` 映射，900 task 预算才可用；session 释放时整块释放 blob pool。
 - 构建失败时在内部释放已分配部分（含 `ntasks` 回退）；session 满时按 LRU 释放（释放其全部 binding/task）；binding 满或 task 预算满时按 LRU 重绑定/跨 session 淘汰（不触碰共享 image）；若原 session 因此失去最后一个 binding，则移除该 session；若构建/绑定创建因资源不足失败，会尝试淘汰其它 session 重试。
 - `s600_reset(ctx)`：先 `ctx_sync` 完成所有异步任务（copy 路径写回 `out`），再释放全部 session（全部 binding/task + COPY buffer），`ntasks` 归零，保留 core、共享 image arena、stream 对象与统计；清空 legacy base-0 活动标记（下次 legacy 运行重拷）；arena slot 保留，下次 session miss 时按内容指纹复用或刷新（原地偏移不变）。
+- `s600_purge_bindings(ctx)`（新增，见 8.11）：先 `ctx_sync`/drain 全部异步任务，再只释放所有 **EXT** session（binding/task/blob 及其 `s->iova_checks`），`nsessions`/`ntasks` 相应减少；保留 core、共享 image arena/slot、COPY session、stream 对象与累计统计。返回 0；invalid ctx 或等待 in-flight 失败时返回 -1（队列仍被排空、EXT 缓存仍被清掉）。下次 EXT run 重建 session/binding（复用 arena image slot）；用于在 `hb_bpu_mem_free()` 释放曾被缓存引用的 BPU buffer 之前/之后显式失效缓存。
 - `s600_close(ctx)`：先 `ctx_sync`，再释放所有用户 `s600_stream`、全部 session 并关闭 core；共享 image arena 保留到进程退出（若进程还会创建新 ctx，直接复用同一 arena/slots）。
 - `s600_open`/`s600_open_multi` 会尝试把进程 `RLIMIT_NOFILE` 软限制提高到 `4 * S600_MAX_TASKS * S600_MAX_CORES + 1024`（默认 15424，不超过硬限制）；若失败只打印告警。
-- `s600_run_ext`/`s600_run_ext_ex` 的调用方 buffer 不归库管理：库只读写其地址，绝不 `free`/`hb_bpu_mem_free`；调用方需在 `s600_reset`/`s600_close` 之后才能释放这些内存（或使用 `s600_reset` 后再释放）。
+- `s600_run_ext`/`s600_run_ext_ex` 的调用方 buffer 不归库管理：库只读写其地址，绝不 `free`/`hb_bpu_mem_free`。调用方可以在 `s600_reset`/`s600_close` 之后释放这些内存，或先调用 `s600_purge_bindings(ctx)`（同时保证没有其它 ctx/线程仍在使用该 buffer）；从 HEAD `85a1a1c` 起 runtime 还会在 EXT binding 命中时自动校验 IOVA（见 8.11），所以 free + realloc 返回同 VA 不同 IOVA 时也会自动刷新，但显式 purge 仍推荐用于及时释放 task/blob 并避免短暂持有悬空指针。
 - 内存/任务数上限：默认 256 session × 640 binding，同时受 ctx 级 `S600_MAX_TASKS=900` 约束（`ntasks` 永不超限、无泄漏）；若 BPU task/内存紧张可编译期调小 `S600_MAX_SESSIONS` / `S600_MAX_BINDINGS` / `S600_MAX_TASKS`（`S600_MAX_BINDINGS=1` 即退化为「每次指针变化原地重绑定」）。
 - **每个 ctx 不是线程安全的**；多核并行时每个线程使用自己的 core-bound ctx（`s600_open_multi` 返回的 `c[i]`），ctx 之间共享 image arena 的元数据已用互斥锁保护。多个 core-bound ctx 可以同时有 in-flight 任务；跨 ctx 无顺序保证，依赖需 `s600_ctx_sync()` 或额外同步。只需保证不同线程不同时调用同一个 ctx 即可。
 - 跨进程互不影响；每个进程首次运行都会分配自己的共享 image arena（默认 64 MiB，可能降级）。
@@ -816,6 +818,53 @@ PASS (failures=0)
 
 **可选（异步批处理用法）**：本次没有新增批量提交 API（避免扩 ABI）；现有 `s600_run_ext_async`/`s600_run_async` 一次 enqueue 一个任务、由后台硬件队列连续执行，配合一次 `s600_stream_sync()` 就是推荐的同核批处理方式。`test_runtime_async` benchmark 显示 async 批处理相比逐任务同步仍快 ~35%；`vpu-sched` 测的 ext sync `task_wait` 145–185 µs、copy path 163–226 µs、enqueue ~20 µs 与 8.9 的归因一致，进一步降低单次提交成本需要减少 task 数或图回放，而不是再加一层薄封装。
 
+### 8.11 stale EXT binding：根因、自动 IOVA 校验与 `s600_purge_bindings`（2026-06，基于 HEAD 85a1a1c）
+
+**根因**：EXT session/binding 缓存按 kernel 身份 + 调用方 CPU 指针集命中；binding 的 `blob_copy` 里写死了构建时的 DEV/HOST IOVA，task 也由该 blob 配置。S600 上 `hb_bpu_mem_free()` 后再次 `hb_bpu_mem_alloc()` 会返回**同一 CPU VA 但不同 IOVA**（见下），于是指针集仍然“命中”，旧 binding 却继续用已释放/旧映射的 device 地址 → 输出错值/0。TAE 在第三次 `weight_prepare`/free 循环复现（`s600_reset` 或常驻权重则正常），已在 `85a1a1c` 用按大小回收的 BPU block pool 规避（`tae_bpu_alloc/tae_bpu_free`，不再 `hb_bpu_mem_free`）。这是 runtime 通用隐患：VPU/own/torchfl 等任何调用方 free/realloc 被 EXT 缓存引用的 BPU 指针都可能触发。
+
+**板端实测（`/tmp/stale_alloc_probe`，libbpu 2.2.15）**：3 个 4 KiB flag0 缓冲每次 `free` 后重新 `alloc`，CPU VA 完全不变（如 `0xffffa48c0000/0xffffa3ad0000/0xffffa3ac0000`），而 device/host IOVA 每一轮都变化（iter0→1 即变化）；`hb_bpu_mem_device_iova()` 234.7 ns/call，`hb_bpu_mem_host_iova()` 231.6 ns/call。
+
+**baseline 复现**（`/tmp/stale_repro.c` 链接 HEAD `85a1a1c` 的 lib，不 purge）：首次输入 (2,3) → out=6；free 后重新 alloc 得到同 VA/新 IOVA，输入 (4,5)（期望 20）再跑 → **out=0**。修复后同一探针 → **out=20**，`rebinds 0→1`。
+
+**修复机制**（`include/s600ops.h`、`src/runtime.c`，无结构体布局/已有符号变化）：
+
+1. **`s600_purge_bindings(s600_ctx *ctx)`（新增导出）**：先 `ctx_drain_all()` 完成本 ctx 全部 in-flight 异步任务（copy-out/invalidate 照常执行，**不会释放仍被队列引用的 binding**），再释放所有 EXT session（binding/task/blob/`iova_checks`），保留 core、共享 image arena/slot、COPY session、stream 和累计统计。返回 0；invalid ctx 或 wait 失败返回 -1（队列仍排空、EXT 缓存仍清）。下一次 EXT run 重新走 `session_create`/`binding_build_fresh`，用当前映射重新 patch；arena 中同一 kernel 的 image slot 直接复用。
+2. **命中时自动校验 IOVA**：`session_build_shared()` 在 EXT session 建立时扫描 `k->patches`，对每个出现 DEV/HOST 补丁的 buffer 生成去重检查表 `iova_checks[]`（每个 entry 是 buffer idx + patch kind + blob 内首个该 kind 补丁的 8 字节偏移）。`binding_iova_stale()` 在每次 EXT 指针集命中时，从 `b->blob_copy` 读出当初 patch 进去的 8 字节期望值，与当前 `hb_bpu_mem_device_iova()` / `hb_bpu_mem_host_iova()` 比较（纯 64 位整数比较，无字符串/扫描）：
+   - `cur != old && cur != 0`：IOVA 迁移到新映射 → 同步/异步路径自动 `binding_retarget()`（重算 `cache_bits`、重拷/重 patch blob、优先复用 task 的 `pt_config`，失败则重建 task；`stats.rebinds++`）；如果 retarget 失败则丢弃该 binding 并在本轮重新 acquire。
+   - `old != 0 && cur == 0`：buffer 已 free 且尚未 realloc（悬空映射）→ 返回明确错误（`cached EXT binding buffer mapping is gone (freed BPU buffer not reallocated); call s600_purge_bindings() ...`，run API 返回 -1），不会静默使用悬空/旧地址。
+   - 相同指针集仍在 in-flight 时，`get_ext_binding_async()` 先等该 binding drain，再对复用的 binding 做同样校验/刷新。
+   - 校验覆盖 `s600_run_ext`/`s600_run_ext_ex`/`s600_run_ext_async`；COPY 路径的 buffer 由 runtime 自己拥有，不做该校验；`s600_run_ext_async`/`s600_run_async` 的 signal 路径共用 `get_ext_binding_async()`。
+3. **开销控制**：`runtime.c` 编译宏 `S600_BINDING_IOVA_CHECK`（默认 **2**）：`2` 校验每个唯一 `(buffer,DEV/HOST)` 对（3 个 buffer 的 VPU/TAE 约 6 次 lookups）；`1` 每个 buffer 只查一次（优先 DEV，否则 HOST）；`0` 关闭自动校验（此时调用方**必须**在 free 前显式 `s600_purge_bindings`）。板端 64 预热指针集、每批 32 个 `s600_run_ext_async`（不触发 56 反压）的 enqueue host 开销：baseline best 10.74 / avg 11.21 µs，默认全量校验 best 13.49 / avg 14.04 µs（**+2.75–2.83 µs/enqueue**，约 +25% 入队 host 时间；相对 ~110 µs 的单 task 约 2.5%；`test_runtime_async` 混合序列 benchmark 的 sync/async wall 在噪声内：sync 170.08 ms、async 106.22 ms，async 快 37.5%）。若某部署把入队 host 开销置于最高优先级，可编译 `-DS600_BINDING_IOVA_CHECK=1`（约减半）或 `0` 并严格在 free 前 purge。
+
+**`hb_bpu_mem_free` 调用点审计（`grep -R hb_bpu_mem_free src/`）**
+
+| 文件/位置 | 释放对象 | 是否可能被 runtime EXT 缓存引用 | 结论/风险 |
+|---|---|---|---|
+| `src/runtime.c`：`binding_ensure_blob` 失败路径、`binding_release_blob`、`session_free` 的 blob chunk、COPY `s->ptrs` | runtime 自己分配的 blob/chunk/COPY 数据 buffer | 否（EXT 的 `ext_ptrs` 是调用方指针，runtime 从不 free；binding/blob 由 runtime 自己管理生命周期） | 安全；`s600_reset`/`s600_close`/session 淘汰/Binding LRU 只释放 runtime 自己拥有的 task/blob/COPY buffer，不触碰调用方 BPU 内存 |
+| `src/tae/tae_mm_f16.c`（`tae_bpu_free`，`ensure_scratch`/weight 释放） | TAE 权重/scratch | 是（TAE 高层 wrapper 内部把这些 buffer 传给 `s600_run_ext_ex`/async） | **85a1a1c 已修复**：`tae_bpu_alloc/free` 是进程内按精确字节大小的回收池，不再 `hb_bpu_mem_free`，VA/IOVA 全程稳定；pool 节点本身 `malloc/free`，不释放 BPU 映射。不再有直接 `hb_bpu_mem_free` 调用 |
+| `src/tae/tae_bmm.c`：`bmm_ensure_device`、`bmm_ensure_long`、`bmm_ensure_multi` | 设备 A/B/C buffer | 仅在**分配失败的错误清理路径** free 刚分配、尚未写入全局/尚未传给 runtime 的临时 buffer | 安全；成功路径的设备 buffer 持久存活，后续不 free |
+| `src/vpu/vpu_reduce.c`：`dev_grow(ctx, ...)`（`g_bmm_dev[4]`） | 合并 bmm 的 cacheable 设备 staging buffer | **是**：`bmm_merged_ext` 把 `g_bmm_dev` 的子指针作为 EXT 输入/输出传给 `s600_run_ext_ex` | 原风险点：后续更大 shape 触发 `dev_grow` 时 free+alloc 若得到同 VA/新 IOVA，旧 binding 会 stale。**vpu 当前工作区已配合修改：`dev_grow` 在 `hb_bpu_mem_free` 前调用 `s600_purge_bindings(ctx)`（vpu 侧改动，非本次 runtime 提交范围；若该改动未合入则 runtime 自动校验仍会 retarget 兜底）**；也可进一步改为回收池/按最大 shape 常驻 |
+| `src/own/*` | 无 `hb_bpu_mem_alloc/free` 调用 | own 算子使用调用方传入的 buffer | 由调用方（torchfl/测试等）负责；若调用方 free/realloc 曾被 EXT 缓存引用的 BPU 指针，依赖 runtime 自动校验或 purge |
+| `tests/*` | 测试直接 alloc/free BPU buffer | 部分测试在 reset/close 前释放（既有写法）；新测试刻意模拟 | runtime 自动校验/显式 purge 后安全；本次新增 stale 回归覆盖 |
+
+`src/runtime.c` 自身释放路径结论：**安全**——它只释放自己拥有的共享 image、blob chunk/slice、COPY 数据 buffer 和 task，从不 `hb_bpu_mem_free` 调用方的 EXT buffer，也不在 in-flight 时释放（`s600_purge_bindings`/`s600_reset`/`s600_close` 都先 drain；session/binding 淘汰只选非 in-flight binding）。另：`s600_reset`/`s600_close` 会清空全部 session（含 EXT），释放后下一次 run 自然重建；`s600_purge_bindings` 是保留 COPY 与 image/arena 的轻量版本。
+
+**回归（最终树，`~/bpu_lock.sh` 串行，未 kill -9）**
+
+| 测试 | 结果 |
+|---|---|
+| baseline `/tmp/stale_repro_base`（HEAD 85a1a1c，不 purge） | 首次 out=6；同 VA/新 IOVA 后 out=**0**（复现 stale） |
+| fixed `/tmp/stale_repro_new` | 首次 out=6；同 VA/新 IOVA 后 out=**20**（自动 retarget，`rebinds 0→1`） |
+| fixed `/tmp/stale_unmapped_probe`（free 后不 realloc 直接 run） | rc=**-1**，stderr 明确提示 `cached EXT binding buffer mapping is gone ... call s600_purge_bindings()`（无静默旧值） |
+| `test_runtime_async`（新增 `test_stale_binding_iova` + 原 queue/benchmark） | **PASS**：auto-detect sync out=20.0（rebinds 0→1）；auto-detect async out=42.0；显式 purge 后 `nsessions=0/ntasks=0`，out=72.0；带 in-flight job purge out=110.0；原有 `async` benchmark sync 170.08 / async 106.22 ms/token（快 37.5%） |
+| `test_runtime_multi` | **PASS**：4 核并行 3.00x；4 核各 112 个预热 async 任务 bad=0 |
+| `test_runtime`（fixtures `~/bpumirror/cap_*`） | **PASS**（`mk_run` oracle IDENTICAL，CPU max_abs_err=2.31e-7，bench 160.3 µs，32 repeat 0 diff） |
+| `test_tae_mm_f16_reuse` | **PASS**：repeat-1024 / random / mixed / m16 / batch / threads 全 OK，`fixed_maxdiff=0` |
+| `test_tae_mm_batch 5 all` | **PASS**（lm_head 1/2/3/4 core 正确；4-core layer 0.992 ms） |
+| `test_own_silu_mul` | **ALL OK** |
+
+**说明/限制**：自动校验只覆盖 EXT binding 的 DEV/HOST 补丁；`ADDR` 是 CPU VA（指针集已匹配）、`IMG*` 是 runtime 自己拥有的共享 image（地址终身稳定）、`CORE` 是常量。调用方若在任务 in-flight 时释放/覆盖 buffer，旧 task 可能已经访问了错误内存，runtime 无法事后修复——必须等 `stream_sync`/`ctx_sync` 或 `s600_purge_bindings()` 完成后再 free。purge 是本 ctx 操作；多 ctx 共享同一 BPU buffer 时需对每个仍缓存它的 ctx purge，自动校验则在各自下一次命中时兜底。
+
 ## 9. 限制与后续
 
 - 拷贝版 `s600_run` 仍只返回首个 OUT buffer；多 OUT 目前只在 ext 路径全部 invalidate（应由调用方直接读各 OUT buffer）。
@@ -824,6 +873,7 @@ PASS (failures=0)
 - 仍会触发 drain/切图的情况：① `k->reloc == NULL` 的旧/手写 image kernel（走 base-0 兼容路径）；② arena 满（默认 64 MiB 覆盖当前 VPU+TAE 全部 image；小配置或未来更大 image 集合可能触发）时回退 base-0 并打印告警；③ legacy 与 arena 交错时若 legacy task 仍在飞或覆盖了 slot 区域，会按需 drain 以保证不覆盖在用 image。④ 同一 kernel 元组内容变化且在原 slot 刷新时，若该 slot/legacy 仍有 in-flight 会先 drain。
 - 重定位表由 VPU/TAE 生成器维护，runtime 只校验 `kind<=2`、`off+4<=image_len` 并按编码应用；若某个 image 还包含未列出的位置相关字，会表现出输出错误。当前 VPU（kind 0/1）和 TAE mm（kind 0/1）已验证；TAE bmm/i8 目前 `nreloc=0` 占位（按 arena 路径放入 slot，无重定位）。
 - `s600_run_ext_async`/`s600_run_async` 的调用方必须在 sync 前保持 buffer 有效且不被覆盖；copy 路径的 `out` 和 ext 路径的输入/输出都受此约束（详见 3.8）。同指针集在 in-flight 时再次提交会等待前一个 task（串行），不会并发执行。
+- **stale EXT binding（2026-06，HEAD 85a1a1c 后）**：EXT binding 按 CPU 指针集缓存并记录 DEV/HOST IOVA；libbpu 的 `hb_bpu_mem_free`+`alloc` 会复用 CPU VA 但换 IOVA，因此调用方 free 曾传给 EXT API 的 BPU 块前应调用 `s600_purge_bindings(ctx)`（或保留在稳定池）。runtime 在每次指针集命中时用 `hb_bpu_mem_device_iova()`/`hb_bpu_mem_host_iova()` 做 64 位校验：同 VA/新 IOVA 自动 `binding_retarget`（`rebinds++`），悬空映射返回明确 -1；详见 8.11。`S600_BINDING_IOVA_CHECK=2` 默认全量校验（约 +2.8 µs/enqueue），可编译为 1（每 buffer 一次）或 0（关闭自动校验，必须显式 purge）。`src/vpu/vpu_reduce.c::dev_grow(ctx, ...)` 原先在 free+realloc 后被 EXT 缓存引用；vpu 当前工作区已改为在 `hb_bpu_mem_free` 前调用 `s600_purge_bindings(ctx)`（vpu 侧改动，待其提交；未合入时 runtime 自动校验仍兜底）。TAE 已在 85a1a1c 用回收池规避。
 - 异步任务上限为 `S600_MAX_INFLIGHT`（默认 56；有效上限 `min(S600_MAX_INFLIGHT,56)`，见 8.10）：每核硬件 TRIG_TASK 队列实测 core1..3 在 64 深度满（第 65 个 `hb_bpu_core_process` 返回 `BPU_INVAL(-2)`）；core0 可接受 300+，但统一按 56 保守反压。达到上限时 enqueue 先完成最旧任务；若 `hb_bpu_core_process` 仍失败则自动 drain 最旧 job 后重试，队列空后仍失败返回 -1，不会静默丢任务。
 - 每个 ctx 的 API 非线程安全；多核时每个线程使用自己的 core-bound ctx（不同 ctx 可同时 in-flight，image arena 元数据有锁）；`s600_close` 会释放用户未显式销毁的 `s600_stream`，close 之后 stream 指针失效。
 - Python 绑定目前仍只有同步 API（`s600_run*` / `s600_bench`），`KernelStruct` 已补 `reloc/nreloc` 字段（ABI 88 B）但 Python 构造的 `Kernel` 默认 `reloc=NULL`（走 base-0 路径）；异步/stream 与 reloc arena 先只暴露 C API，后续如需 Python 可加薄封装。高层 TAE f16 wrapper（`s600_tae_mm_f16` 等）、bmm/reduce 等仍是同步 API，内部调用 `s600_run_ext_ex` 时会自动 drain；如需客户端重排/异步，需按 3-term 使用 `s600_run_ext_async` 或后续增加 async wrapper。

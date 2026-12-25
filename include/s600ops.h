@@ -201,6 +201,26 @@ const char *s600_version(void);
  * BPU buffers/tasks early; the next run rebuilds the session. */
 void      s600_reset(s600_ctx *ctx);
 
+/* Drop all cached EXT (zero-copy) bindings/sessions in ctx after completing
+ * all queued async work.  The open BPU core, the process-wide image arena and
+ * COPY-path sessions are kept; statistics are not cleared.  EXT sessions are
+ * removed, so the next s600_run_ext()/s600_run_ext_async() rebuilds its task
+ * with fresh DEV/HOST IOVAs (the arena image slot is reused).
+ *
+ * Call this after freeing BPU buffers that were previously passed to the EXT
+ * API (before the next run, and only while no task using them is still in
+ * flight in another thread/context), or whenever you want to bound cached
+ * caller-pointer references.  The runtime also validates cached EXT bindings
+ * automatically on every hit (see s600_run_ext()), so a free + realloc that
+ * returns the same CPU VA with a different IOVA is detected and retargeted
+ * without an explicit purge; an explicit purge is still recommended before
+ * hb_bpu_mem_free() because it also releases task/blob resources promptly.
+ *
+ * Returns 0 on success (including when there was nothing to purge), or -1 if
+ * ctx is invalid or draining an in-flight task failed (all queued jobs are
+ * still retired and the EXT caches are purged in that case as well). */
+int       s600_purge_bindings(s600_ctx *ctx);
+
 /* Read cache hit/miss/eviction/rebind counters.  Returns 0 on success. */
 int       s600_get_cache_stats(s600_ctx *ctx, s600_cache_stats_t *stats);
 
@@ -237,7 +257,14 @@ int s600_run(s600_ctx *ctx, const s600_kernel_t *k,
    pointer set; a new pointer set builds a binding without touching the image,
    and when all bindings are in use the LRU binding is re-patched and
    re-configured with hb_bpu_task_pt_config() (with task-only rebuild
-   fallback).  Returns 0 on success. */
+   fallback).  On every pointer-set hit the patched DEV/HOST IOVAs are
+   compared with the current BPU mappings; if the caller freed a BPU block and
+   reallocated the same CPU VA at a different IOVA, the binding is retargeted
+   automatically (counted as a rebind) instead of using the stale address.
+   Callers should still call s600_purge_bindings(ctx) before
+   hb_bpu_mem_free() when releasing BPU buffers (or keep them in a stable
+   pool); buffers must not be freed while a task using them is in flight.
+   Returns 0 on success. */
 int s600_run_ext(s600_ctx *ctx, const s600_kernel_t *k,
                  void *const *bufs, size_t nbufs, double *time_us);
 

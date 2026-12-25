@@ -674,6 +674,197 @@ static void test_async_task_budget(s600_ctx *ctx)
     s600_reset(ctx);
 }
 
+/* Free/realloc the three 4 KiB BPU buffers used by the stale-binding test
+ * until hb_bpu_mem_alloc returns the *same CPU VA* set with a *different*
+ * device or host IOVA (the libbpu allocator does this after free/realloc).
+ * If the allocator returns a different VA, run the kernel once with that set
+ * so the runtime caches a binding for it, then retry. */
+static int make_stale_buffers(s600_ctx *ctx, uint32_t core, bpu_addr_t p[3])
+{
+    const size_t sz = 4096;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        bpu_addr_t dev[3], host[3];
+        for (int j = 0; j < 3; ++j) {
+            dev[j] = hb_bpu_mem_device_iova(p[j], core);
+            host[j] = hb_bpu_mem_host_iova(p[j], core);
+        }
+        for (int j = 0; j < 3; ++j)
+            hb_bpu_mem_free(p[j]);
+        bpu_addr_t np[3] = { 0, 0, 0 };
+        for (int j = 0; j < 3; ++j)
+            np[j] = hb_bpu_mem_alloc((uint64_t)sz, 0);
+        if (!np[0] || !np[1] || !np[2]) {
+            for (int j = 0; j < 3; ++j)
+                if (np[j]) hb_bpu_mem_free(np[j]);
+            for (int j = 0; j < 3; ++j)
+                p[j] = 0;
+            return 0;
+        }
+        int same = 1, changed = 0;
+        for (int j = 0; j < 3; ++j) {
+            if (np[j] != p[j]) same = 0;
+            bpu_addr_t d = hb_bpu_mem_device_iova(np[j], core);
+            bpu_addr_t h = hb_bpu_mem_host_iova(np[j], core);
+            if (d != dev[j] || h != host[j]) changed = 1;
+        }
+        memcpy(p, np, sizeof(np));
+        if (same && changed)
+            return 1;
+        /* Adopt current VA set and cache a binding for it. */
+        void *bufs[3] = { (void *)(uintptr_t)p[0], (void *)(uintptr_t)p[1],
+                          (void *)(uintptr_t)p[2] };
+        fill_f32(bufs[0], 1024, 2.0f);
+        fill_f32(bufs[1], 1024, 3.0f);
+        fill_f32(bufs[2], 1024, 0.0f);
+        hb_bpu_mem_cache_flush(p[0], (uint64_t)sz, BPU_MEM_CLEAN);
+        hb_bpu_mem_cache_flush(p[1], (uint64_t)sz, BPU_MEM_CLEAN);
+        if (s600_run_ext_ex(ctx, &s600_kernel_vpu_mul, bufs, 3, 0x3, 0x4,
+                            NULL) != 0)
+            return 0;
+    }
+    return 0;
+}
+
+static void test_stale_binding_iova(void)
+{
+    printf("\n== stale EXT binding: free/realloc same VA new IOVA ==\n");
+    const size_t sz = 4096;
+    s600_ctx *sctx = s600_open();
+    CHECK(sctx != NULL, "stale test ctx open");
+    if (!sctx)
+        return;
+    uint32_t core = s600_ctx_core(sctx);
+    if (core == UINT32_MAX)
+        core = 0;
+    bpu_addr_t p[3] = { 0, 0, 0 };
+    for (int j = 0; j < 3; ++j) {
+        p[j] = hb_bpu_mem_alloc((uint64_t)sz, 0);
+        CHECK(p[j] != 0, "stale test alloc %d", j);
+    }
+    void *bufs[3] = { (void *)(uintptr_t)p[0], (void *)(uintptr_t)p[1],
+                      (void *)(uintptr_t)p[2] };
+    fill_f32(bufs[0], 1024, 2.0f);
+    fill_f32(bufs[1], 1024, 3.0f);
+    fill_f32(bufs[2], 1024, 0.0f);
+    hb_bpu_mem_cache_flush(p[0], (uint64_t)sz, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush(p[1], (uint64_t)sz, BPU_MEM_CLEAN);
+    CHECK(s600_run_ext_ex(sctx, &s600_kernel_vpu_mul, bufs, 3, 0x3, 0x4,
+                          NULL) == 0, "stale warmup run");
+    CHECK(closef(((float *)bufs[2])[0], 6.0f), "stale warmup output=%g",
+          (double)((float *)bufs[2])[0]);
+
+    /* Cycle 1: auto detection, sync path (no explicit purge). */
+    if (make_stale_buffers(sctx, core, p) != 1) {
+        CHECK(0, "allocator never returned same VA with changed IOVA");
+        goto stale_cleanup;
+    }
+    bufs[0] = (void *)(uintptr_t)p[0];
+    bufs[1] = (void *)(uintptr_t)p[1];
+    bufs[2] = (void *)(uintptr_t)p[2];
+    fill_f32(bufs[0], 1024, 4.0f);
+    fill_f32(bufs[1], 1024, 5.0f);
+    fill_f32(bufs[2], 1024, 0.0f);
+    hb_bpu_mem_cache_flush(p[0], (uint64_t)sz, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush(p[1], (uint64_t)sz, BPU_MEM_CLEAN);
+    s600_cache_stats_t st0, st1;
+    CHECK(s600_get_cache_stats(sctx, &st0) == 0, "stale stats0");
+    CHECK(s600_run_ext_ex(sctx, &s600_kernel_vpu_mul, bufs, 3, 0x3, 0x4,
+                          NULL) == 0, "stale auto-sync run");
+    CHECK(s600_get_cache_stats(sctx, &st1) == 0, "stale stats1");
+    CHECK(closef(((float *)bufs[2])[0], 20.0f),
+          "auto-detect sync output=%g (expected 20, stale IOVA would give 6/0)",
+          (double)((float *)bufs[2])[0]);
+    CHECK(st1.rebinds > st0.rebinds,
+          "auto-detect sync did not count a rebind (%llu -> %llu)",
+          (unsigned long long)st0.rebinds, (unsigned long long)st1.rebinds);
+    printf("  auto-detect sync: output=%.1f rebinds %llu->%llu\n",
+           (double)((float *)bufs[2])[0],
+           (unsigned long long)st0.rebinds, (unsigned long long)st1.rebinds);
+
+    /* Cycle 2: auto detection on async ext path (no explicit purge). */
+    if (make_stale_buffers(sctx, core, p) != 1) {
+        CHECK(0, "cycle2 allocator never returned same VA with changed IOVA");
+        goto stale_cleanup;
+    }
+    bufs[0] = (void *)(uintptr_t)p[0];
+    bufs[1] = (void *)(uintptr_t)p[1];
+    bufs[2] = (void *)(uintptr_t)p[2];
+    fill_f32(bufs[0], 1024, 6.0f);
+    fill_f32(bufs[1], 1024, 7.0f);
+    fill_f32(bufs[2], 1024, 0.0f);
+    hb_bpu_mem_cache_flush(p[0], (uint64_t)sz, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush(p[1], (uint64_t)sz, BPU_MEM_CLEAN);
+    s600_stream *sst = s600_stream_create(sctx);
+    CHECK(sst != NULL, "stale async stream create");
+    if (sst) {
+        CHECK(s600_run_ext_async(sst, &s600_kernel_vpu_mul, bufs, 3, 0x3, 0x4)
+              == 0, "stale auto-async enqueue");
+        CHECK(s600_stream_sync(sst) == 0, "stale auto-async sync");
+        CHECK(closef(((float *)bufs[2])[0], 42.0f),
+              "auto-detect async output=%g (expected 42)",
+              (double)((float *)bufs[2])[0]);
+        printf("  auto-detect async: output=%.1f\n",
+               (double)((float *)bufs[2])[0]);
+        CHECK(s600_stream_destroy(sst) == 0, "stale async stream destroy");
+    }
+
+    /* Cycle 3: explicit s600_purge_bindings() removes EXT sessions/bindings
+     * (and their tasks) without touching the core/image; next run rebuilds. */
+    if (make_stale_buffers(sctx, core, p) != 1) {
+        CHECK(0, "cycle3 allocator never returned same VA with changed IOVA");
+        goto stale_cleanup;
+    }
+    bufs[0] = (void *)(uintptr_t)p[0];
+    bufs[1] = (void *)(uintptr_t)p[1];
+    bufs[2] = (void *)(uintptr_t)p[2];
+    s600_cache_stats_t sp;
+    CHECK(s600_get_cache_stats(sctx, &sp) == 0, "purge pre-stats");
+    CHECK(sp.nsessions > 0 && sp.ntasks > 0, "expected cached EXT session/tasks");
+    CHECK(s600_purge_bindings(sctx) == 0, "purge bindings");
+    CHECK(s600_get_cache_stats(sctx, &sp) == 0, "purge post-stats");
+    CHECK(sp.nsessions == 0, "purge left %u sessions", sp.nsessions);
+    CHECK(sp.ntasks == 0, "purge left %llu tasks",
+          (unsigned long long)sp.ntasks);
+    fill_f32(bufs[0], 1024, 8.0f);
+    fill_f32(bufs[1], 1024, 9.0f);
+    fill_f32(bufs[2], 1024, 0.0f);
+    hb_bpu_mem_cache_flush(p[0], (uint64_t)sz, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush(p[1], (uint64_t)sz, BPU_MEM_CLEAN);
+    CHECK(s600_run_ext_ex(sctx, &s600_kernel_vpu_mul, bufs, 3, 0x3, 0x4,
+                          NULL) == 0, "post-purge run");
+    CHECK(closef(((float *)bufs[2])[0], 72.0f), "post-purge output=%g",
+          (double)((float *)bufs[2])[0]);
+    printf("  explicit purge: nsessions/ntasks cleared, output=%.1f\n",
+           (double)((float *)bufs[2])[0]);
+
+    /* Cycle 4: purge with an in-flight async job must drain it before
+     * freeing the binding/task (result must still be produced). */
+    fill_f32(bufs[0], 1024, 10.0f);
+    fill_f32(bufs[1], 1024, 11.0f);
+    fill_f32(bufs[2], 1024, 0.0f);
+    hb_bpu_mem_cache_flush(p[0], (uint64_t)sz, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush(p[1], (uint64_t)sz, BPU_MEM_CLEAN);
+    s600_stream *pst = s600_stream_create(sctx);
+    CHECK(pst != NULL, "purge-inflight stream create");
+    if (pst) {
+        CHECK(s600_run_ext_async(pst, &s600_kernel_vpu_mul, bufs, 3, 0x3, 0x4)
+              == 0, "purge-inflight enqueue");
+        CHECK(s600_purge_bindings(sctx) == 0,
+              "purge with in-flight async job");
+        CHECK(closef(((float *)bufs[2])[0], 110.0f),
+              "purge-inflight output=%g (expected 110)",
+              (double)((float *)bufs[2])[0]);
+        printf("  purge with in-flight job: output=%.1f\n",
+               (double)((float *)bufs[2])[0]);
+        CHECK(s600_stream_destroy(pst) == 0, "purge-inflight stream destroy");
+    }
+
+stale_cleanup:
+    for (int j = 0; j < 3; ++j)
+        if (p[j]) hb_bpu_mem_free(p[j]);
+    s600_close(sctx);
+}
+
 static void test_queue_backpressure(void)
 {
     printf("\n== queue backpressure: prewarmed >64 async ext + multistream + "
@@ -1128,6 +1319,7 @@ int main(int argc, char **argv)
     test_errors(ctx, st);
     test_async_task_budget(ctx);
     test_queue_backpressure();
+    test_stale_binding_iova();
     test_destroy_reset_close();
     bench_qwen3_like();
 
