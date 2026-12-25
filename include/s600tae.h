@@ -492,6 +492,24 @@ int s600_tae_bmm_pv_gqa_tm(s600_ctx *ctx, int M, int L,
                            const float *probs, int probs_token_major,
                            const void *v_tm, int v_f16, float *out_f32,
                            uint16_t *out_f16, int out_token_major);
+/* ---- Attention device-int8 2-term (hi/lo) kernels ----
+ * Contract: kernels/tae/emit/ATTENTION_I8_2TERM.md.  All buffers are BPU
+ * device pointers; no host data copies.  The kernels are the existing
+ * bmm24 48/24-slot 3-product kernels.
+ * QK: a_dev [48][16][128] int8 in qk_map slot order, b_dev
+ *     [nchunks][24][128][64] int8, c_dev [nchunks][48][16][64] f32.
+ * PV: a_dev [nchunks][48][16][64] int8, b_dev
+ *     [nchunks][24][64][128] int8, c_dev [nchunks][48][16][128] f32.
+ * The functions invalidate A/B and clean C; combine/scale is done by a VPU
+ * pass (or host for tests) using the formulas in the contract doc.
+ */
+int s600_tae_bmm_qk_i8_2term_dev(s600_ctx *ctx, int M, int Lpad,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev, int nchunks);
+int s600_tae_bmm_pv_i8_2term_dev(s600_ctx *ctx, int M, int L,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev, int nchunks);
+
 /* Decode device-buffer variants (isa2 head-batched softmax):
  *   q_dev [16,128] f16, k_tm/v_tm_dev [L,nkv,128] f16 (BPU device);
  *   scores_dev/probs_dev [16,Lpad] f32 (row stride Lpad, Lpad from

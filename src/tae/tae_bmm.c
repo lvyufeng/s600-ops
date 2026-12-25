@@ -350,6 +350,65 @@ static void *g_lcq_dev;
 static int g_long_tried;
 static int g_long_failed;
 
+int s600_tae_bmm_qk_i8_2term_dev(s600_ctx *ctx, int M, int Lpad,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev, int nchunks)
+{
+    if (!ctx || M < 1 || M > 16 || Lpad < 1 || !a_dev || !b_dev || !c_dev ||
+        nchunks < 1 || nchunks * 64 < Lpad)
+        return -1;
+    if (bmm24_ensure() != 0)
+        return -2;
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)a_dev,
+                           (uint64_t)(48 * 16 * 128), BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush(
+        (bpu_addr_t)(uintptr_t)b_dev,
+        (uint64_t)((size_t)nchunks * 24 * 128 * 64), BPU_MEM_INVALIDATE);
+    for (int c = 0; c < nchunks; ++c) {
+        void *bufs[3];
+        bufs[0] = (void *)(uintptr_t)(b_dev + (size_t)c * 24 * 128 * 64);
+        bufs[1] = (void *)(uintptr_t)a_dev;
+        bufs[2] = (void *)(uintptr_t)(c_dev + (size_t)c * 48 * 16 * 64);
+        if (s600_run_ext_ex(ctx, g_b24_qk_kern, bufs, 3, 0ull,
+                            (1ull << 2), NULL) != 0)
+            return -2;
+    }
+    hb_bpu_mem_cache_flush(
+        (bpu_addr_t)(uintptr_t)c_dev,
+        (uint64_t)((size_t)nchunks * 48 * 16 * 64 * 4), BPU_MEM_CLEAN);
+    return 0;
+}
+
+int s600_tae_bmm_pv_i8_2term_dev(s600_ctx *ctx, int M, int L,
+                                 const int8_t *a_dev, const int8_t *b_dev,
+                                 float *c_dev, int nchunks)
+{
+    if (!ctx || M < 1 || M > 16 || L < 1 || !a_dev || !b_dev || !c_dev ||
+        nchunks < 1 || nchunks * 64 < L)
+        return -1;
+    if (bmm24_ensure() != 0)
+        return -2;
+    hb_bpu_mem_cache_flush(
+        (bpu_addr_t)(uintptr_t)a_dev,
+        (uint64_t)((size_t)nchunks * 48 * 16 * 64), BPU_MEM_INVALIDATE);
+    hb_bpu_mem_cache_flush(
+        (bpu_addr_t)(uintptr_t)b_dev,
+        (uint64_t)((size_t)nchunks * 24 * 64 * 128), BPU_MEM_INVALIDATE);
+    for (int c = 0; c < nchunks; ++c) {
+        void *bufs[3];
+        bufs[0] = (void *)(uintptr_t)(b_dev + (size_t)c * 24 * 64 * 128);
+        bufs[1] = (void *)(uintptr_t)(a_dev + (size_t)c * 48 * 16 * 64);
+        bufs[2] = (void *)(uintptr_t)(c_dev + (size_t)c * 48 * 16 * 128);
+        if (s600_run_ext_ex(ctx, g_b24_pv_kern, bufs, 3, 0ull,
+                            (1ull << 2), NULL) != 0)
+            return -2;
+    }
+    hb_bpu_mem_cache_flush(
+        (bpu_addr_t)(uintptr_t)c_dev,
+        (uint64_t)((size_t)nchunks * 48 * 16 * 128 * 4), BPU_MEM_CLEAN);
+    return 0;
+}
+
 static int bmm_ensure_long(void)
 {
     if (g_long_tried)
