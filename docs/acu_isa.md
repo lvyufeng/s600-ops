@@ -622,6 +622,32 @@ values=[1,2,3,4,0xffff]`，qwen i8；memspace 顺序 `[text, C, rodata, B, A]`�
   `ADDR` 外字段完全相同（F0/F3/F4 是 shape/tile 描述）⇒ DDR 读指针由 DMA
   自增/硬件维护，不能靠改字段做“同基址+偏移”的两段。
 
+#### 8.1.1 板测（`tools/acu_gprprobe.py`，qwen i8 16×1024×1024，`test_tae_emit_probe`）
+
+变体在 image 的 ACU text 里改 F5（**bank0 `reg 0x18` 与 bank1 `reg 0x98` 都要改**，
+只改 bank0 会正好一半输出错）、在 blob 的 GprDesc 里改 `reg`：
+
+| 变体 | 改动 | 结果 |
+|---|---|---|
+| `base` | 无 | **PASS** 0.236ms |
+| `swap_ab` | A/B 的 GprDesc `reg` 2↔4，setup F5 2↔4 | **PASS** ⇒ **F5 的值确实是 GPR 号、GprDesc 的 `reg` 被固件采用** |
+| `gprdesc_only` | 只把 A 的 GprDesc `reg` 2→7（F5 仍 2） | FAIL 16384/16384（不挂）⇒ GPR2 不再是 A 基址，`reg` 决定目标 GPR |
+| `f5_6` | F5 2→6（A 读 C 的基址） | FAIL 全错（不挂）⇒ F5 是真选择器，换号读到别的 buffer |
+| `neg_f5_7` | F5 2→7（GprDesc 无 reg7） | **挂死**（timeout 杀） |
+| `gpr7` / `gpr8` / `gpr9` | A 的 GprDesc `reg`→7/8/9 + F5→7/8/9 | **全部挂死** |
+| `gpr0` | A 的 GprDesc `reg`→0 + F5→0 | **挂死** |
+| `f5_3` | F5 2→3（image GPR） | **挂死** |
+
+⇒ **ACU 的 F5 只认 2/4/5/6 这 4 个基址号；7/8/9/0/3 都会挂死**，即使把 GprDesc
+的 `reg` 改成 7 也一样。**同 task 内做第二套 A/B/C 基址（需 GPR 7/8/9）不可行**。
+退路：同 buffer 多段（背靠背 + S1/S2）、多次 launch，或（若可接受）只加 1 个
+buffer 用不了（GPR7 不可用）。
+
+**注意**：`super_emit.build_blob()` 重建的 5-memspace blob（1288→1360B，footer
+第二字 0x9e402948→0x000c0024、secA 布局/额外 aux 表都不同）在板上**直接挂死**
+（`ms5_rebuilt`），所以本表里 `ms6_*` 的挂死**不能**归因于 memspace 数；要用
+重建 blob 必须先和 `blob_template_b64` 对齐并单独板测。
+
 ---
 
 ## 9. 字段归因：已闭式 vs 仍依赖模板
