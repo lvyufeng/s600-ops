@@ -30,6 +30,7 @@
  */
 #include "s600tae.h"
 #include "tae_bmm_internal.h"
+#include "tae_bmm24_internal.h"
 #include "tae_mm_f16_internal.h"
 
 #include <hb_bpu_mem.h>
@@ -298,6 +299,41 @@ static void bmm_combine_head(void *vctx, int h)
 /* key axis into 64-key blocks and sums the partial outputs on the    */
 /* host.  Full 3-term hi/lo accuracy is preserved.                    */
 /* ------------------------------------------------------------------ */
+
+/* ---- 24-slot GQA prefill kernels (B = 24 slots, A/C = 48) ---- */
+static uint8_t g_b24_qk_slot[48]; /* logical 3*h+t -> new A/C slot */
+static int g_b24_state;           /* 0 unknown, 1 ready, -1 unavailable */
+static const s600_kernel_t *g_b24_qk_kern;
+static const s600_kernel_t *g_b24_pv_kern;
+
+static int bmm24_ensure(void)
+{
+    if (g_b24_state)
+        return g_b24_state > 0 ? 0 : -1;
+    s600__tae_bmm24_init_static();
+    g_b24_qk_kern = NULL;
+    g_b24_pv_kern = NULL;
+    for (int i = 0; i < s600__tae_bmm24_nshapes; ++i) {
+        const s600_tae_bmm24_shape_t *sh = &s600__tae_bmm24_shapes[i];
+        if (sh->M == 16 && sh->K == 128 && sh->N == 64 && sh->B == 24)
+            g_b24_qk_kern = sh->kernel;
+        else if (sh->M == 16 && sh->K == 64 && sh->N == 128 && sh->B == 24)
+            g_b24_pv_kern = sh->kernel;
+    }
+    if (!g_b24_qk_kern || !g_b24_pv_kern) {
+        g_b24_state = -1;
+        return -1;
+    }
+    for (int n = 0; n < 48; ++n) {
+        int h = s600__tae_bmm24_qk_map[n][0];
+        int t = s600__tae_bmm24_qk_map[n][1];
+        if (h < 0 || h >= 16 || t < 0 || t >= 3)
+            return -1;
+        g_b24_qk_slot[3 * h + t] = (uint8_t)n;
+    }
+    g_b24_state = 1;
+    return 0;
+}
 
 #define BMM_LONG_MAX_AQ ((size_t)BMM_SLOTS * 16 * 128)          /* 98304 B */
 #define BMM_LONG_MAX_BQ ((size_t)BMM_SLOTS * 128 * 64)          /* 393216 B */
@@ -2015,6 +2051,7 @@ struct prefill_qk_a_ctx {
     int M, m0, rmax;
     int a_tm, a_f16; /* token-major layout / f16 source */
     float q_scale;   /* multiplied into Q before quantization */
+    int b24;         /* write A in bmm24 qk_map slot order */
     float *sa;      /* 16 * 16 row scales for this block */
     int8_t *aq;     /* 48 x 16 x 128 */
 };
@@ -2024,9 +2061,12 @@ static void prefill_qk_a_task(void *vctx, int h)
     struct prefill_qk_a_ctx *c = (struct prefill_qk_a_ctx *)vctx;
     const int M = c->M;
     for (int r = 0; r < 16; ++r) {
-        int8_t *d0 = c->aq + (((size_t)(3 * h + 0) * 16 + r) * 128);
-        int8_t *d1 = c->aq + (((size_t)(3 * h + 1) * 16 + r) * 128);
-        int8_t *d2 = c->aq + (((size_t)(3 * h + 2) * 16 + r) * 128);
+        int s0 = c->b24 ? (int)g_b24_qk_slot[3 * h + 0] : 3 * h + 0;
+        int s1 = c->b24 ? (int)g_b24_qk_slot[3 * h + 1] : 3 * h + 1;
+        int s2 = c->b24 ? (int)g_b24_qk_slot[3 * h + 2] : 3 * h + 2;
+        int8_t *d0 = c->aq + (((size_t)s0 * 16 + r) * 128);
+        int8_t *d1 = c->aq + (((size_t)s1 * 16 + r) * 128);
+        int8_t *d2 = c->aq + (((size_t)s2 * 16 + r) * 128);
         if (r >= c->rmax) {
             memset(d0, 0, 128);
             memset(d1, 0, 128);
@@ -2083,6 +2123,7 @@ struct prefill_qk_b_ctx {
     const void *b; /* f32 (nkv,128,N) or token-major (N,nkv,128) f32/f16 */
     int N, n0, cnt;
     int kv_rep;     /* 1: 16 distinct heads; 2: 8 compact KV heads */
+    int b24;        /* 24-slot GQA B: 8 tasks, slots 3*g+t, sb per g */
     int b_tm, b_f16, nkv;
     float *sb;      /* 16 * 64 column scales */
     int8_t *bq;     /* 48 x 128 x 64 */
@@ -2092,7 +2133,9 @@ static void prefill_qk_b_task(void *vctx, int h)
 {
     struct prefill_qk_b_ctx *c = (struct prefill_qk_b_ctx *)vctx;
     const int N = c->N, n0 = c->n0, cnt = c->cnt;
-    const int g = h / c->kv_rep;
+    if (c->b24 && h >= 8)
+        return;
+    const int g = c->b24 ? h : h / c->kv_rep;
     const float *bh =
         (const float *)c->b + (size_t)g * 128 * (size_t)N;
     float b_buf[128 * 64];
@@ -2125,7 +2168,8 @@ static void prefill_qk_b_task(void *vctx, int h)
         }
     }
     float sinv[64], sinv256[64];
-    float *sb = c->sb + (size_t)h * 64;
+    const int bslot = c->b24 ? g : h;
+    float *sb = c->sb + (size_t)bslot * 64;
     for (int n = 0; n < 64; ++n) {
         float am = 0.0f;
         if (n < cnt) {
@@ -2168,19 +2212,23 @@ static void prefill_qk_b_task(void *vctx, int h)
 static void prefill_qk_combine(const float *cq, const float *sb, int M,
                                int N, int m0, int rmax, int n0, int cnt,
                                const float *sa, float *c, int out_tm,
-                               int out_stride)
+                               int out_stride, int b24, int kv_rep)
 {
     for (int h = 0; h < 16; ++h) {
+        int c0 = b24 ? (int)g_b24_qk_slot[3 * h + 0] : 3 * h + 0;
+        int c1 = b24 ? (int)g_b24_qk_slot[3 * h + 1] : 3 * h + 1;
+        int c2 = b24 ? (int)g_b24_qk_slot[3 * h + 2] : 3 * h + 2;
         for (int r = 0; r < rmax; ++r) {
             float o0[64], o1[64], o2[64], tmp[64];
-            memcpy(o0, cq + ((size_t)(3 * h + 0) * 16 + r) * 64,
+            memcpy(o0, cq + ((size_t)c0 * 16 + r) * 64,
                    (size_t)cnt * sizeof(float));
-            memcpy(o1, cq + ((size_t)(3 * h + 1) * 16 + r) * 64,
+            memcpy(o1, cq + ((size_t)c1 * 16 + r) * 64,
                    (size_t)cnt * sizeof(float));
-            memcpy(o2, cq + ((size_t)(3 * h + 2) * 16 + r) * 64,
+            memcpy(o2, cq + ((size_t)c2 * 16 + r) * 64,
                    (size_t)cnt * sizeof(float));
             float s = sa[h * 16 + r];
-            const float *sbh = sb + (size_t)h * 64;
+            const float *sbh =
+                sb + (size_t)(b24 ? (h / kv_rep) : h) * 64;
             for (int n = 0; n < cnt; ++n) {
                 float acc =
                     65536.0f * o0[n] + 256.0f * (o1[n] + o2[n]);
@@ -2271,13 +2319,22 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const void *a,
                                    BPU_MEM_INVALIDATE);
         }
     }
-    const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 128, 64);
-    if (!ks)
-        return -1;
+    const s600_kernel_t *kern = NULL;
+    int use_b24 = 0;
+    if (kv_rep == 2 && nkv == 8 && bmm24_ensure() == 0) {
+        use_b24 = 1;
+        kern = g_b24_qk_kern;
+    } else {
+        const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 128, 64);
+        if (!ks)
+            return -1;
+        kern = ks->kernel;
+    }
     if (bmm_ensure_long() != 0)
         return -2;
     size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 128;
-    size_t bq_bytes = (size_t)BMM_SLOTS * 128 * 64;
+    size_t bq_bytes = use_b24 ? (size_t)24 * 128 * 64
+                              : (size_t)BMM_SLOTS * 128 * 64;
     void *bufs[3] = { g_lbq_dev, g_laq_dev, g_lcq_dev };
     float sa[16 * 16];
     if (M <= 16) {
@@ -2288,6 +2345,7 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const void *a,
         ac.a_tm = a_tm;
         ac.a_f16 = a_f16;
         ac.q_scale = q_scale;
+        ac.b24 = use_b24;
         ac.M = M;
         ac.m0 = 0;
         ac.rmax = M;
@@ -2306,19 +2364,21 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const void *a,
             bc.nkv = nkv;
             bc.N = N;
             bc.kv_rep = kv_rep;
+            bc.b24 = use_b24;
             bc.n0 = n0;
             bc.cnt = cnt;
             bc.sb = g_long_sb;
             bc.bq = g_lbq;
-            s600__tae_parallel_for(&bc, 16, prefill_qk_b_task);
+            s600__tae_parallel_for(&bc, use_b24 ? 8 : 16, prefill_qk_b_task);
             memcpy(g_lbq_dev, g_lbq, bq_bytes);
             hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_lbq_dev,
                                    bq_bytes, BPU_MEM_CLEAN);
-            if (s600_run_ext_ex(ctx, ks->kernel, bufs, 3, 0ull,
+            if (s600_run_ext_ex(ctx, kern, bufs, 3, 0ull,
                                 (1ull << 2), NULL) != 0)
                 return -2;
             prefill_qk_combine((const float *)g_lcq_dev, g_long_sb, M, N,
-                               0, M, n0, cnt, sa, c, out_tm, out_stride);
+                               0, M, n0, cnt, sa, c, out_tm, out_stride,
+                               use_b24, kv_rep);
         }
         return 0;
     }
@@ -2331,11 +2391,12 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const void *a,
         bc.nkv = nkv;
         bc.N = N;
         bc.kv_rep = kv_rep;
+        bc.b24 = use_b24;
         bc.n0 = n0;
         bc.cnt = cnt;
         bc.sb = g_long_sb;
         bc.bq = g_lbq;
-        s600__tae_parallel_for(&bc, 16, prefill_qk_b_task);
+        s600__tae_parallel_for(&bc, use_b24 ? 8 : 16, prefill_qk_b_task);
         memcpy(g_lbq_dev, g_lbq, bq_bytes);
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_lbq_dev, bq_bytes,
                                BPU_MEM_CLEAN);
@@ -2346,6 +2407,7 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const void *a,
             ac.a_tm = a_tm;
             ac.a_f16 = a_f16;
             ac.q_scale = q_scale;
+            ac.b24 = use_b24;
             ac.M = M;
             ac.m0 = m0;
             ac.rmax = rmax;
@@ -2355,11 +2417,12 @@ static int bmm_prefill_qk(s600_ctx *ctx, int M, int N, const void *a,
             memcpy(g_laq_dev, g_laq, aq_bytes);
             hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_laq_dev,
                                    aq_bytes, BPU_MEM_CLEAN);
-            if (s600_run_ext_ex(ctx, ks->kernel, bufs, 3, 0ull,
+            if (s600_run_ext_ex(ctx, kern, bufs, 3, 0ull,
                                 (1ull << 2), NULL) != 0)
                 return -2;
             prefill_qk_combine((const float *)g_lcq_dev, g_long_sb, M, N,
-                               m0, rmax, n0, cnt, sa, c, out_tm, out_stride);
+                               m0, rmax, n0, cnt, sa, c, out_tm, out_stride,
+                               use_b24, kv_rep);
         }
     }
     return 0;
@@ -2437,6 +2500,7 @@ struct prefill_pv_b_ctx {
     const void *b; /* f32 (8,K,128) or token-major (K,8,128) f32/f16 */
     int K, k0, cnt;
     int kv_rep;     /* 1: 16 distinct heads; 2: 8 compact KV heads */
+    int b24;        /* 24-slot GQA B: 8 tasks, slots 3*g+t, sb per g */
     int b_tm, b_f16, nkv;
     float *sb;      /* 16 * 128 column scales */
     int8_t *bq;     /* 48 x 64 x 128 */
@@ -2445,7 +2509,9 @@ struct prefill_pv_b_ctx {
 static void prefill_pv_b_task(void *vctx, int h)
 {
     struct prefill_pv_b_ctx *c = (struct prefill_pv_b_ctx *)vctx;
-    const int g = h / c->kv_rep;
+    if (c->b24 && h >= 8)
+        return;
+    const int g = c->b24 ? h : h / c->kv_rep;
     const float *bh =
         (const float *)c->b + (size_t)g * (size_t)c->K * 128;
     float b_buf[64 * 128];
@@ -2473,7 +2539,8 @@ static void prefill_pv_b_task(void *vctx, int h)
         }
     }
     float sinv[128], sinv256[128];
-    float *sb = c->sb + (size_t)h * 128;
+    const int bslot = c->b24 ? g : h;
+    float *sb = c->sb + (size_t)bslot * 128;
     for (int d = 0; d < 128; ++d) {
         float bm = 0.0f;
         for (int k = 0; k < c->cnt; ++k) {
@@ -2489,9 +2556,9 @@ static void prefill_pv_b_task(void *vctx, int h)
         sinv256[d] = bi * 256.0f;
     }
     for (int k = 0; k < 64; ++k) {
-        int8_t *r0 = c->bq + (((size_t)(3 * h + 0) * 64 + k) * 128);
-        int8_t *r1 = c->bq + (((size_t)(3 * h + 1) * 64 + k) * 128);
-        int8_t *r2 = c->bq + (((size_t)(3 * h + 2) * 64 + k) * 128);
+        int8_t *r0 = c->bq + (((size_t)(3 * bslot + 0) * 64 + k) * 128);
+        int8_t *r1 = c->bq + (((size_t)(3 * bslot + 1) * 64 + k) * 128);
+        int8_t *r2 = c->bq + (((size_t)(3 * bslot + 2) * 64 + k) * 128);
         if (k >= c->cnt) {
             memset(r0, 0, 128);
             memset(r1, 0, 128);
@@ -2512,10 +2579,12 @@ static void prefill_pv_b_task(void *vctx, int h)
 }
 
 static void prefill_pv_combine(const float *cq, const float *sb, int M,
-                               int m0, int rmax, float *acc, const float *sa)
+                               int m0, int rmax, float *acc, const float *sa,
+                               int b24, int kv_rep)
 {
     for (int h = 0; h < 16; ++h) {
-        const float *sbh = sb + (size_t)h * 128;
+        const float *sbh =
+            sb + (size_t)(b24 ? (h / kv_rep) : h) * 128;
         for (int r = 0; r < rmax; ++r) {
             float o0[128], o1[128], o2[128];
             memcpy(o0, cq + ((size_t)(3 * h + 0) * 16 + r) * 128,
@@ -2571,9 +2640,17 @@ static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
         }
     }
     (void)a_tm2;
-    const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 64, 128);
-    if (!ks)
-        return -1;
+    const s600_kernel_t *kern = NULL;
+    int use_b24 = 0;
+    if (kv_rep == 2 && nkv == 8 && bmm24_ensure() == 0) {
+        use_b24 = 1;
+        kern = g_b24_pv_kern;
+    } else {
+        const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 64, 128);
+        if (!ks)
+            return -1;
+        kern = ks->kernel;
+    }
     if (bmm_ensure_long() != 0)
         return -2;
     size_t accn = (size_t)BMM_HEADS * (size_t)M * 128;
@@ -2582,7 +2659,8 @@ static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
         return -2;
     memset(acc, 0, accn * sizeof(float));
     size_t aq_bytes = (size_t)BMM_SLOTS * 16 * 64;
-    size_t bq_bytes = (size_t)BMM_SLOTS * 64 * 128;
+    size_t bq_bytes = use_b24 ? (size_t)24 * 64 * 128
+                              : (size_t)BMM_SLOTS * 64 * 128;
     void *bufs[3] = { g_lbq_dev, g_laq_dev, g_lcq_dev };
     float sa[16 * 16];
     for (int k0 = 0; k0 < K; k0 += 64) {
@@ -2594,11 +2672,12 @@ static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
         bc.nkv = nkv;
         bc.K = K;
         bc.kv_rep = kv_rep;
+        bc.b24 = use_b24;
         bc.k0 = k0;
         bc.cnt = cnt;
         bc.sb = g_long_sb;
         bc.bq = g_lbq;
-        s600__tae_parallel_for(&bc, 16, prefill_pv_b_task);
+        s600__tae_parallel_for(&bc, use_b24 ? 8 : 16, prefill_pv_b_task);
         memcpy(g_lbq_dev, g_lbq, bq_bytes);
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_lbq_dev, bq_bytes,
                                BPU_MEM_CLEAN);
@@ -2621,7 +2700,7 @@ static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
             memcpy(g_laq_dev, g_laq, aq_bytes);
             hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_laq_dev,
                                    aq_bytes, BPU_MEM_CLEAN);
-            if (s600_run_ext_ex(ctx, ks->kernel, bufs, 3, 0ull,
+            if (s600_run_ext_ex(ctx, kern, bufs, 3, 0ull,
                                 (1ull << 2), NULL) != 0) {
                 free(acc);
                 return -2;
@@ -2631,7 +2710,7 @@ static int bmm_prefill_pv(s600_ctx *ctx, int M, int K, const float *a,
                                        sizeof(float),
                                    BPU_MEM_INVALIDATE);
             prefill_pv_combine((const float *)g_lcq_dev, g_long_sb, M, m0,
-                               rmax, acc, sa);
+                               rmax, acc, sa, use_b24, kv_rep);
         }
     }
     if (out_tm) {
@@ -2752,6 +2831,7 @@ struct mc_qk_comb_ctx {
     const float *sb;
     int M, N, m0, rmax, n0, cnt;
     int out_tm, out_stride;
+    int b24, kv_rep;
     const float *sa;
     float *c;
 };
@@ -2760,7 +2840,8 @@ static void mc_qk_comb_task(void *vctx, int tid)
 {
     struct mc_qk_comb_ctx *c = &((struct mc_qk_comb_ctx *)vctx)[tid];
     prefill_qk_combine(c->cq, c->sb, c->M, c->N, c->m0, c->rmax, c->n0,
-                       c->cnt, c->sa, c->c, c->out_tm, c->out_stride);
+                       c->cnt, c->sa, c->c, c->out_tm, c->out_stride, c->b24,
+                       c->kv_rep);
 }
 
 static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
@@ -2773,9 +2854,18 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
         out_stride = N;
     if (bmm_ensure_multi() != 0)
         return -2;
-    const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 128, 64);
-    if (!ks)
-        return -1;
+    const s600_kernel_t *kern = NULL;
+    int use_b24 = 0;
+    if (kv_rep == 2 && nkv == 8 && bmm24_ensure() == 0) {
+        use_b24 = 1;
+        kern = g_b24_qk_kern;
+    } else {
+        const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 128, 64);
+        if (!ks)
+            return -1;
+        kern = ks->kernel;
+    }
+    size_t b_copy = use_b24 ? (size_t)24 * 128 * 64 : BMM_MC_B_BYTES;
     s600_stream *streams[S600_MAX_CORES];
     for (int i = 0; i < ncores; ++i) {
         streams[i] = s600_stream_create(ctxs[i]);
@@ -2803,14 +2893,15 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
             b0.nkv = nkv;
             b0.N = N;
             b0.kv_rep = kv_rep;
+            b0.b24 = use_b24;
             b0.n0 = n0;
             b0.cnt = cnt;
             b0.sb = g_mc[0].sb;
             b0.bq = g_mc[0].b_host;
             mc_qk_quant(NULL, 0, &b0, 1);
-            memcpy(g_mc[0].b_dev, g_mc[0].b_host, BMM_MC_B_BYTES);
+            memcpy(g_mc[0].b_dev, g_mc[0].b_host, b_copy);
             hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_mc[0].b_dev,
-                                   BMM_MC_B_BYTES, BPU_MEM_CLEAN);
+                                   b_copy, BPU_MEM_CLEAN);
             for (int w = 0; w < mblocks && rc == 0; w += ncores) {
                 int active = mblocks - w > ncores ? ncores : mblocks - w;
                 struct prefill_qk_a_ctx a_arr[S600_MAX_CORES];
@@ -2820,6 +2911,7 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
                     a_arr[s].a_tm = a_tm;
                     a_arr[s].a_f16 = a_f16;
                     a_arr[s].q_scale = q_scale;
+                    a_arr[s].b24 = use_b24;
                     a_arr[s].M = M;
                     a_arr[s].m0 = m0;
                     a_arr[s].rmax = M - m0 > 16 ? 16 : M - m0;
@@ -2836,7 +2928,7 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
                     bufs[0] = g_mc[0].b_dev;
                     bufs[1] = g_mc[s].a_dev;
                     bufs[2] = g_mc[s].c_dev;
-                    if (s600_run_ext_async(streams[s], ks->kernel, bufs,
+                    if (s600_run_ext_async(streams[s], kern, bufs,
                                            3, 0ull, (1ull << 2)) != 0) {
                         rc = -2;
                         break;
@@ -2857,6 +2949,8 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
                         cc[s].rmax = M - m0 > 16 ? 16 : M - m0;
                         cc[s].n0 = n0;
                         cc[s].cnt = cnt;
+                        cc[s].b24 = use_b24;
+                        cc[s].kv_rep = kv_rep;
                         cc[s].sa = sa_slots[s];
                         cc[s].c = c;
                         cc[s].out_tm = out_tm;
@@ -2877,6 +2971,7 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
             a0.a_tm = a_tm;
             a0.a_f16 = a_f16;
             a0.q_scale = q_scale;
+            a0.b24 = use_b24;
             a0.M = M;
             a0.m0 = m0;
             a0.rmax = M - m0 > 16 ? 16 : M - m0;
@@ -2899,6 +2994,7 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
                     b_arr[s].nkv = nkv;
                     b_arr[s].N = N;
                     b_arr[s].kv_rep = kv_rep;
+                    b_arr[s].b24 = use_b24;
                     b_arr[s].n0 = n0;
                     b_arr[s].cnt = N - n0 > 64 ? 64 : N - n0;
                     b_arr[s].sb = g_mc[s].sb;
@@ -2906,14 +3002,14 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
                 }
                 mc_qk_quant(NULL, 0, b_arr, active);
                 for (int s = 0; s < active; ++s) {
-                    memcpy(g_mc[s].b_dev, g_mc[s].b_host, BMM_MC_B_BYTES);
+                    memcpy(g_mc[s].b_dev, g_mc[s].b_host, b_copy);
                     hb_bpu_mem_cache_flush(
-                        (bpu_addr_t)(uintptr_t)g_mc[s].b_dev,
-                        BMM_MC_B_BYTES, BPU_MEM_CLEAN);
+                        (bpu_addr_t)(uintptr_t)g_mc[s].b_dev, b_copy,
+                        BPU_MEM_CLEAN);
                     bufs[0] = g_mc[s].b_dev;
                     bufs[1] = g_mc[0].a_dev;
                     bufs[2] = g_mc[s].c_dev;
-                    if (s600_run_ext_async(streams[s], ks->kernel, bufs,
+                    if (s600_run_ext_async(streams[s], kern, bufs,
                                            3, 0ull, (1ull << 2)) != 0) {
                         rc = -2;
                         break;
@@ -2934,6 +3030,8 @@ static int bmm_prefill_qk_multi(s600_ctx *const *ctxs, int ncores, int M,
                         cc[s].rmax = M - m0 > 16 ? 16 : M - m0;
                         cc[s].n0 = n0;
                         cc[s].cnt = N - n0 > 64 ? 64 : N - n0;
+                        cc[s].b24 = use_b24;
+                        cc[s].kv_rep = kv_rep;
                         cc[s].sa = shared_sa;
                         cc[s].c = c;
                         cc[s].out_tm = out_tm;
@@ -2987,6 +3085,7 @@ struct mc_pv_comb_ctx {
     const float *cq;
     const float *sb;
     int M, m0, rmax;
+    int b24, kv_rep;
     float *acc;
     const float *sa;
 };
@@ -2994,7 +3093,8 @@ struct mc_pv_comb_ctx {
 static void mc_pv_comb_task(void *vctx, int tid)
 {
     struct mc_pv_comb_ctx *c = &((struct mc_pv_comb_ctx *)vctx)[tid];
-    prefill_pv_combine(c->cq, c->sb, c->M, c->m0, c->rmax, c->acc, c->sa);
+    prefill_pv_combine(c->cq, c->sb, c->M, c->m0, c->rmax, c->acc, c->sa,
+                       c->b24, c->kv_rep);
 }
 
 struct mc_reduce_ctx {
@@ -3021,9 +3121,18 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
 {
     if (bmm_ensure_multi() != 0)
         return -2;
-    const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 64, 128);
-    if (!ks)
-        return -1;
+    const s600_kernel_t *kern = NULL;
+    int use_b24 = 0;
+    if (kv_rep == 2 && nkv == 8 && bmm24_ensure() == 0) {
+        use_b24 = 1;
+        kern = g_b24_pv_kern;
+    } else {
+        const s600_tae_bmm_shape_t *ks = bmm_find_kernel(16, 64, 128);
+        if (!ks)
+            return -1;
+        kern = ks->kernel;
+    }
+    size_t b_copy = use_b24 ? (size_t)24 * 64 * 128 : BMM_MC_B_BYTES;
     size_t accn = (size_t)BMM_HEADS * (size_t)M * 128;
     float *accs = (float *)calloc((size_t)ncores * accn, sizeof(float));
     if (!accs)
@@ -3055,14 +3164,15 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
             b0.nkv = nkv;
             b0.K = K;
             b0.kv_rep = kv_rep;
+            b0.b24 = use_b24;
             b0.k0 = k0;
             b0.cnt = cnt;
             b0.sb = g_mc[0].sb;
             b0.bq = g_mc[0].b_host;
             mc_pv_quant(NULL, 0, &b0, 1);
-            memcpy(g_mc[0].b_dev, g_mc[0].b_host, BMM_MC_B_BYTES);
+            memcpy(g_mc[0].b_dev, g_mc[0].b_host, b_copy);
             hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_mc[0].b_dev,
-                                   BMM_MC_B_BYTES, BPU_MEM_CLEAN);
+                                   b_copy, BPU_MEM_CLEAN);
             for (int w = 0; w < mblocks && rc == 0; w += ncores) {
                 int active = mblocks - w > ncores ? ncores : mblocks - w;
                 struct prefill_pv_a_ctx a_arr[S600_MAX_CORES];
@@ -3091,7 +3201,7 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                     bufs[0] = g_mc[0].b_dev;
                     bufs[1] = g_mc[s].a_dev;
                     bufs[2] = g_mc[s].c_dev;
-                    if (s600_run_ext_async(streams[s], ks->kernel, bufs,
+                    if (s600_run_ext_async(streams[s], kern, bufs,
                                            3, 0ull, (1ull << 2)) != 0) {
                         rc = -2;
                         break;
@@ -3109,6 +3219,8 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                         cc[s].M = M;
                         cc[s].m0 = m0;
                         cc[s].rmax = M - m0 > 16 ? 16 : M - m0;
+                        cc[s].b24 = use_b24;
+                        cc[s].kv_rep = kv_rep;
                         cc[s].acc = accs + (size_t)s * accn;
                         cc[s].sa = sa_slots[s];
                     }
@@ -3148,6 +3260,7 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                     b_arr[s].nkv = nkv;
                     b_arr[s].K = K;
                     b_arr[s].kv_rep = kv_rep;
+                    b_arr[s].b24 = use_b24;
                     b_arr[s].k0 = k0;
                     b_arr[s].cnt = cnt;
                     b_arr[s].sb = g_mc[s].sb;
@@ -3157,17 +3270,17 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                 for (int s = 0; s < active; ++s) {
                     memcpy(g_mc[s].a_dev, g_mc[s].a_host,
                            (size_t)BMM_SLOTS * 16 * 64);
-                    memcpy(g_mc[s].b_dev, g_mc[s].b_host, BMM_MC_B_BYTES);
+                    memcpy(g_mc[s].b_dev, g_mc[s].b_host, b_copy);
                     hb_bpu_mem_cache_flush(
                         (bpu_addr_t)(uintptr_t)g_mc[s].a_dev,
                         (size_t)BMM_SLOTS * 16 * 64, BPU_MEM_CLEAN);
                     hb_bpu_mem_cache_flush(
-                        (bpu_addr_t)(uintptr_t)g_mc[s].b_dev,
-                        BMM_MC_B_BYTES, BPU_MEM_CLEAN);
+                        (bpu_addr_t)(uintptr_t)g_mc[s].b_dev, b_copy,
+                        BPU_MEM_CLEAN);
                     bufs[0] = g_mc[s].b_dev;
                     bufs[1] = g_mc[s].a_dev;
                     bufs[2] = g_mc[s].c_dev;
-                    if (s600_run_ext_async(streams[s], ks->kernel, bufs,
+                    if (s600_run_ext_async(streams[s], kern, bufs,
                                            3, 0ull, (1ull << 2)) != 0) {
                         rc = -2;
                         break;
@@ -3184,6 +3297,8 @@ static int bmm_prefill_pv_multi(s600_ctx *const *ctxs, int ncores, int M,
                         cc[s].M = M;
                         cc[s].m0 = m0;
                         cc[s].rmax = M - m0 > 16 ? 16 : M - m0;
+                        cc[s].b24 = use_b24;
+                        cc[s].kv_rep = kv_rep;
                         cc[s].acc = accs + (size_t)s * accn;
                         cc[s].sa = sa_slots[s];
                     }
@@ -3428,6 +3543,37 @@ int s600_tae_bmm_pv_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
                     (out_f16 ? sizeof(uint16_t) : sizeof(float));
         void *op = out_f16 ? (void *)out_f16 : (void *)out_f32;
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)op, (uint64_t)ob,
+                               BPU_MEM_CLEAN);
+    }
+    return rc;
+}
+
+int s600_tae_bmm_qk_gqa_tm_multi_pad(s600_ctx *const *ctxs, int ncores,
+                                     int M, int L, int Lpad,
+                                     const void *q_tm, const void *k_tm,
+                                     int q_f16, int kv_f16, float q_scale,
+                                     float *scores, int scores_token_major)
+{
+    if (!ctxs || ncores < 1 || ncores > S600_MAX_CORES || M < 2 || L < 1 ||
+        Lpad < L || !q_tm || !k_tm || !scores)
+        return -1;
+    for (int i = 0; i < ncores; ++i)
+        if (!ctxs[i])
+            return -2;
+    if (ncores == 1)
+        return s600_tae_bmm_qk_gqa_tm_pad(ctxs[0], M, L, Lpad, q_tm, k_tm,
+                                          q_f16, kv_f16, q_scale, scores,
+                                          scores_token_major);
+    s600__tae_bmm_init_static();
+    if (bmm_ensure_long() != 0)
+        return -2;
+    int rc = bmm_prefill_qk_multi(ctxs, ncores, M, L, q_tm, 1,
+                                  q_f16 ? 1 : 0, q_scale, k_tm, 1,
+                                  kv_f16 ? 1 : 0, 8, scores,
+                                  scores_token_major ? 1 : 0, 2, Lpad);
+    if (rc == 0) {
+        size_t sb = (size_t)16 * (size_t)M * (size_t)Lpad * sizeof(float);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)scores, (uint64_t)sb,
                                BPU_MEM_CLEAN);
     }
     return rc;

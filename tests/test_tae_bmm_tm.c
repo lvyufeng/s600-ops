@@ -436,6 +436,104 @@ static int test_prefill_pv_tm(s600_ctx *ctx, int M, int L, int f16, int out_tm)
     return fail_pv;
 }
 
+static int test_prefill_multi(int M, int L, int Lpad)
+{
+    int Lp = s600_own_softmax_available() ? s600_own_softmax_lpad(M, L) : Lpad;
+    if (Lp > 0)
+        Lpad = Lp;
+    s600_ctx *mc[2] = {0, 0};
+    int nc = s600_open_multi(2, mc);
+    if (nc < 2 || !mc[0] || !mc[1]) {
+        if (mc[0]) s600_close(mc[0]);
+        if (mc[1]) s600_close(mc[1]);
+        printf("  multi prefill skipped (ncores=%d)\n", nc);
+        return 0;
+    }
+    const int nkv = 8;
+    size_t qn = (size_t)M * 16 * 128, kn = (size_t)L * nkv * 128;
+    uint16_t *q16 = malloc(qn * 2), *k16 = malloc(kn * 2), *v16 = malloc(kn * 2);
+    unsigned seed = 9191u;
+    for (size_t i = 0; i < qn; ++i) q16[i] = rand16(&seed);
+    for (size_t i = 0; i < kn; ++i) { k16[i] = rand16(&seed); v16[i] = rand16(&seed); }
+    void *qd = (void *)(uintptr_t)hb_bpu_mem_alloc(qn * 2, BPU_CACHEABLE);
+    void *kd = (void *)(uintptr_t)hb_bpu_mem_alloc(kn * 2, BPU_CACHEABLE);
+    void *vd = (void *)(uintptr_t)hb_bpu_mem_alloc(kn * 2, BPU_CACHEABLE);
+    memcpy(qd, q16, qn * 2); memcpy(kd, k16, kn * 2); memcpy(vd, v16, kn * 2);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)qd, qn * 2, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)kd, kn * 2, BPU_MEM_CLEAN);
+    hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)vd, kn * 2, BPU_MEM_CLEAN);
+    size_t sb = (size_t)16 * M * (size_t)Lpad * 4;
+    float *s1 = (float *)(uintptr_t)hb_bpu_mem_alloc(sb, BPU_CACHEABLE);
+    float *s2 = (float *)(uintptr_t)hb_bpu_mem_alloc(sb, BPU_CACHEABLE);
+    float *p1 = (float *)(uintptr_t)hb_bpu_mem_alloc(sb, BPU_CACHEABLE);
+    float *p2 = (float *)(uintptr_t)hb_bpu_mem_alloc(sb, BPU_CACHEABLE);
+    float *o1 = (float *)(uintptr_t)hb_bpu_mem_alloc(
+        (size_t)M * 16 * 128 * 4, BPU_CACHEABLE);
+    float *o2 = (float *)(uintptr_t)hb_bpu_mem_alloc(
+        (size_t)M * 16 * 128 * 4, BPU_CACHEABLE);
+    memset(s1, 0, sb); memset(s2, 0, sb);
+    memset(p1, 0, sb); memset(p2, 0, sb);
+    memset(o1, 0, (size_t)M * 16 * 128 * 4);
+    memset(o2, 0, (size_t)M * 16 * 128 * 4);
+    float scale = 0.088388f;
+    int rc = s600_tae_bmm_qk_gqa_tm_pad(mc[0], M, L, Lpad, qd, kd, 1, 1,
+                                        scale, s1, 0);
+    if (rc == 0)
+        rc = s600_tae_bmm_qk_gqa_tm_multi_pad(mc, 2, M, L, Lpad, qd, kd, 1, 1,
+                                              scale, s2, 0);
+    if (rc == 0) {
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)s1, sb, BPU_MEM_INVALIDATE);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)s2, sb, BPU_MEM_INVALIDATE);
+        for (int h = 0; h < 16; ++h)
+            for (int m = 0; m < M; ++m)
+                for (int n = 0; n < L; ++n)
+                    p1[((size_t)h * M + m) * Lpad + n] =
+                        s1[((size_t)h * M + m) * Lpad + n];
+        /* use QK scores as dummy probs for PV; zero pad columns */
+        memset(p2, 0, sb);
+        for (int h = 0; h < 16; ++h)
+            for (int m = 0; m < M; ++m)
+                for (int n = 0; n < L; ++n)
+                    p2[((size_t)h * M + m) * Lpad + n] =
+                        p1[((size_t)h * M + m) * Lpad + n];
+        memcpy(p1, p2, sb);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)p1, sb, BPU_MEM_CLEAN);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)p2, sb, BPU_MEM_CLEAN);
+    }
+    if (rc == 0)
+        rc = s600_tae_bmm_pv_gqa_tm_pad(mc[0], M, L, Lpad, p1, 0, vd, 1,
+                                        o1, NULL, 1);
+    if (rc == 0)
+        rc = s600_tae_bmm_pv_gqa_tm_multi_pad(mc, 2, M, L, Lpad, p2, 0, vd, 1,
+                                              o2, NULL, 1);
+    double maxd = 0.0;
+    if (rc == 0) {
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)o1,
+                               (size_t)M * 16 * 128 * 4, BPU_MEM_INVALIDATE);
+        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)o2,
+                               (size_t)M * 16 * 128 * 4, BPU_MEM_INVALIDATE);
+        for (size_t i = 0; i < (size_t)M * 16 * 128; ++i) {
+            double d = fabs((double)o1[i] - (double)o2[i]);
+            if (d > maxd) maxd = d;
+        }
+    } else
+        maxd = 1.0;
+    printf("  multi2 prefill M=%d L=%d Lpad=%d rc=%d maxdiff=%.3e %s\n",
+           M, L, Lpad, rc, maxd, (rc == 0 && maxd == 0.0) ? "OK" : "FAIL");
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)qd);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)kd);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)vd);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)s1);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)s2);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)p1);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)p2);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)o1);
+    hb_bpu_mem_free((bpu_addr_t)(uintptr_t)o2);
+    free(q16); free(k16); free(v16);
+    s600_close(mc[0]); s600_close(mc[1]);
+    return !(rc == 0 && maxd == 0.0);
+}
+
 static int test_prefill_chain(s600_ctx *ctx, int M, int L)
 {
     if (!s600_own_softmax_available()) {
@@ -579,6 +677,7 @@ int main(void)
     fail |= test_prefill_pv_lpad(ctx, 16, 128, 128);
     fail |= test_prefill_pv_lpad(ctx, 32, 128, 256);
     fail |= test_prefill_chain(ctx, 16, 16);
+    fail |= test_prefill_multi(16, 16, 256);
     printf("== new-shape registration + w8 scaled ==\n");
     fail |= test_new_shapes(ctx);
     s600_close(ctx);

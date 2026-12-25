@@ -1758,6 +1758,18 @@ decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
     “host 0 数据搬运”的最终形态；全 device 量化需要 quant/own 产出
     3-slot hi/lo int8 A/B + device scale（或改用 w8 1-term），combine 需
     移到 VPU/isa2 softmax；这是下一步。
+- **24-slot GQA prefill 内核（acu-shape `bmm_tiling.py`）**：GQA 8 KV heads
+  路径（`nkv=8, kv_rep=2`）自动选用 `tae_bmm24_m16_k128_n64` /
+  `tae_bmm24_m16_k64_n128`（`src/tae/tae_bmm24_data.c`，独立表/头
+  `tae_bmm24_internal.h`）：A/C 仍 48 槽，B 仅 24 槽（8 KV heads×3），
+  QK 的 A/C 槽按 `qk_map` 重排、B 槽 `3g+t`，`sb` 为 8×N，combine 时
+  `g=h/2`；PV B 槽同、A/C 保持逻辑序。上传量 QK A+B 491,520→294,912B
+  （**-40.0%**）、PV 442,368→245,760B（**-44.4%**）；板测（acu-shape
+  `test_tae_bmm24`）base48 vs gqa24 原始 int8/f32 3-term **bitdiff=0**，
+  设备时间 0.166→0.165ms / 0.162→0.161ms。单核与多核
+  `_gqa_tm*`/`_multi*` 均已接入；48-slot 回退保留（nkv=16 或 bmm24
+  不可用）。`tests/test_tae_bmm_tm.c` 全 PASS（含 chain CPU 参考
+  relL2=3.17e-5）。
 - **pad 版本 device 契约（QK→softmax→PV 全链）**：
   `_qk_gqa_tm_pad` 的 `scores`、`_pv_gqa_tm_pad` 的 `probs` 和 `out` 均为
   **BPU device 指针**；QK 写 scores 后 CLEAN，PV 读 probs 前 INVALIDATE、

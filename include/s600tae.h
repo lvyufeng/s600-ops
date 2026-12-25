@@ -509,6 +509,11 @@ int s600_tae_bmm_qk_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
                                const void *q_tm, const void *k_tm, int q_f16,
                                int kv_f16, float q_scale, float *scores,
                                int scores_token_major);
+int s600_tae_bmm_qk_gqa_tm_multi_pad(s600_ctx *const *ctxs, int ncores, int M,
+                                     int L, int Lpad, const void *q_tm,
+                                     const void *k_tm, int q_f16, int kv_f16,
+                                     float q_scale, float *scores,
+                                     int scores_token_major);
 int s600_tae_bmm_pv_gqa_tm_pad(s600_ctx *ctx, int M, int L, int Lpad,
                                const float *probs, int probs_token_major,
                                const void *v_tm, int v_f16, float *out_f32,
