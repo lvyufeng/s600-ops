@@ -1142,12 +1142,72 @@ static void finalize_output(float *acc, const float *scale, const float *sa,
 /* kernel lookup / submit / mm_core                                   */
 /* ------------------------------------------------------------------ */
 
+#define TAE_I8_MAX_DYN 64
+static s600_tae_i8_shape_t g_dyn_shapes[TAE_I8_MAX_DYN];
+static s600_kernel_t g_dyn_kernels[TAE_I8_MAX_DYN];
+static int g_dyn_nshapes;
+static const s600_reloc_t g_dummy_reloc[1];
+static pthread_mutex_t g_dyn_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int s600_tae_i8_register_shape(const s600_tae_i8_desc_t *d)
+{
+    if (!d || !d->name || d->M <= 0 || d->K <= 0 || d->N <= 0 ||
+        !d->image || !d->image_len || !d->blob || !d->blob_len ||
+        !d->bufs || !d->nbufs || !d->patches || !d->npatches)
+        return -1;
+    if (d->nrelocs && !d->relocs)
+        return -1;
+    pthread_mutex_lock(&g_dyn_lock);
+    int n = g_dyn_nshapes;
+    for (int i = 0; i < n; ++i) {
+        if (g_dyn_shapes[i].M == d->M && g_dyn_shapes[i].K == d->K &&
+            g_dyn_shapes[i].N == d->N) {
+            s600_kernel_t *k = &g_dyn_kernels[i];
+            int same = (k->image == d->image && k->blob == d->blob &&
+                        k->bufs == d->bufs && k->patches == d->patches &&
+                        k->image_len == d->image_len &&
+                        k->blob_len == d->blob_len);
+            pthread_mutex_unlock(&g_dyn_lock);
+            return same ? 1 : -1;
+        }
+    }
+    if (n >= TAE_I8_MAX_DYN) {
+        pthread_mutex_unlock(&g_dyn_lock);
+        return -1;
+    }
+    s600_kernel_t *k = &g_dyn_kernels[n];
+    k->name = d->name;
+    k->blob = d->blob;
+    k->blob_len = d->blob_len;
+    k->image = d->image;
+    k->image_len = d->image_len;
+    k->bufs = d->bufs;
+    k->nbufs = d->nbufs;
+    k->patches = d->patches;
+    k->npatches = d->npatches;
+    k->reloc = d->nrelocs ? d->relocs : g_dummy_reloc;
+    k->nreloc = d->nrelocs;
+    g_dyn_shapes[n].M = d->M;
+    g_dyn_shapes[n].K = d->K;
+    g_dyn_shapes[n].N = d->N;
+    g_dyn_shapes[n].kernel = k;
+    __atomic_store_n(&g_dyn_nshapes, n + 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_dyn_lock);
+    return 0;
+}
+
 static const s600_kernel_t *find_kernel(int M, int K, int N)
 {
     int i;
     s600__tae_i8_init_static();
     for (i = 0; i < s600__tae_i8_nshapes; ++i) {
         const s600_tae_i8_shape_t *s = &s600__tae_i8_shapes[i];
+        if (s->M == M && s->K == K && s->N == N)
+            return s->kernel;
+    }
+    int nd = __atomic_load_n(&g_dyn_nshapes, __ATOMIC_ACQUIRE);
+    for (i = 0; i < nd; ++i) {
+        const s600_tae_i8_shape_t *s = &g_dyn_shapes[i];
         if (s->M == M && s->K == K && s->N == N)
             return s->kernel;
     }
@@ -1159,6 +1219,12 @@ static int shape_exists(int M, int K, int N)
     int i;
     for (i = 0; i < s600__tae_i8_nshapes; ++i) {
         const s600_tae_i8_shape_t *s = &s600__tae_i8_shapes[i];
+        if (s->M == M && s->K == K && s->N == N)
+            return 1;
+    }
+    int nd = __atomic_load_n(&g_dyn_nshapes, __ATOMIC_ACQUIRE);
+    for (i = 0; i < nd; ++i) {
+        const s600_tae_i8_shape_t *s = &g_dyn_shapes[i];
         if (s->M == M && s->K == K && s->N == N)
             return 1;
     }

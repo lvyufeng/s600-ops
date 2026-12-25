@@ -79,6 +79,35 @@ int s600_tae_mm64_f32(s600_ctx *ctx, const float *a, const float *b,
  *   (1024,151936)   -- i.e. Qwen3-0.6B decode (M=1) and prefill (M=16)
  *   projections and lm_head.
  */
+/* ---- Dynamic registration of self-emitted int8 shapes (stage 2) ----
+ * Emitted ACU-only Qwen i8 shapes (e.g. N=4096/6144 from the N-tiling model)
+ * are not part of the static generated table.  A generated C file can embed
+ * the compact image/blob/bufs/patches/reloc arrays (static lifetime) and call
+ * s600_tae_i8_register_shape() from a constructor (or explicitly) before
+ * first use.  After registration, s600_tae_mm_f16_supported(), find_kernel()
+ * (and therefore w8 weight_prepare/bind/f32out and graph helpers) see the
+ * new shape.  Registration is thread-safe, idempotent for the same (M,K,N)
+ * and same descriptor pointers, and rejects a conflicting duplicate.
+ * `relocs` may be NULL/0 (a non-NULL zero-length placeholder is used so the
+ * runtime keeps the arena path).  Returns 1 if already registered, 0 if
+ * newly registered, -1 on invalid args/conflict/table full. */
+typedef struct s600_tae_i8_desc {
+    const char *name;
+    int M, K, N;
+    const uint8_t *image;
+    size_t image_len;
+    const uint8_t *blob;
+    size_t blob_len;
+    const s600_buf_desc_t *bufs;
+    size_t nbufs;
+    const s600_patch_t *patches;
+    size_t npatches;
+    const s600_reloc_t *relocs;
+    size_t nrelocs;
+} s600_tae_i8_desc_t;
+
+int s600_tae_i8_register_shape(const s600_tae_i8_desc_t *desc);
+
 typedef struct s600_tae_mm_f16_weight s600_tae_mm_f16_weight_t;
 
 /* Non-zero if the generated kernel table has this shape. */
@@ -469,6 +498,22 @@ int s600_tae_bmm_f16_pv(s600_ctx *ctx, int L, const float *probs_f32,
 /* Same as s600_tae_bmm_f16_pv but writes packed [16,128] f32 instead of f16
  * (no output f16 rounding; caller may cast to f16 itself identically to
  * the old f32 bmm path).  Exactly one of out_f16 / out_f32 is required. */
+/* ---- Token-major KV cache decode (kv cache [L, n_kv_heads, 128]) ----
+ * Same math/core as the head-major f16 API above; only the KV layout differs:
+ *   k_tm/v_tm: token-major f16, KV head g, key n, dim d at
+ *              k_tm[(n * n_kv_heads + g) * 128 + d]  (i.e. [L, 8, 128]).
+ * This matches isa2's token-major KV write and removes the need for a
+ * head-major scatter/expand.  q_f16/scores_f32/out_f16 layouts are unchanged
+ * (q [16,128], scores [16,L], out [16,128]).  n_kv_heads is 8 or 16. */
+int s600_tae_bmm_f16_qk_tm(s600_ctx *ctx, int L, const uint16_t *q_f16,
+                           const uint16_t *k_tm, int n_kv_heads, float scale,
+                           float *scores_f32);
+int s600_tae_bmm_f16_pv_tm(s600_ctx *ctx, int L, const float *probs_f32,
+                           const uint16_t *v_tm, int n_kv_heads,
+                           uint16_t *out_f16);
+int s600_tae_bmm_f16_pv_f32_tm(s600_ctx *ctx, int L, const float *probs_f32,
+                               const uint16_t *v_tm, int n_kv_heads,
+                               float *out_f32);
 int s600_tae_bmm_f16_pv_f32(s600_ctx *ctx, int L, const float *probs_f32,
                             const uint16_t *v_f16, int n_kv_heads,
                             size_t v_head_stride, float *out_f32);
