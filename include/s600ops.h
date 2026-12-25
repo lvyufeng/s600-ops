@@ -39,6 +39,16 @@ extern "C" {
 #ifndef S600_MAX_TASKS_GLOBAL
 #define S600_MAX_TASKS_GLOBAL 1000
 #endif
+/* On a session cache hit, runtime validates the kernel content fingerprint
+ * (image bytes, blob, patch/reloc/buf tables) so freeing/reallocating kernel
+ * storage at the same address with different content cannot hit a stale
+ * session.  Image bytes are hashed when image_len <= this limit (default
+ * 256 KiB, covering compact per-weight kernels); for larger images only the
+ * metadata/blob/tables are hashed and the image storage must stay stable (or
+ * uniquely allocated per content) while cached. */
+#ifndef S600_SESSION_HASH_MAX
+#define S600_SESSION_HASH_MAX (256u * 1024u)
+#endif
 /* Process-wide shared BPU image arena.  The firmware latches the image
  * mapping base of the process, and image code is position-dependent, so each
  * kernel image is placed in a fixed slot inside this one allocation and its
@@ -526,6 +536,17 @@ void      s600_reset(s600_ctx *ctx);
  * ctx is invalid or draining an in-flight task failed (all queued jobs are
  * still retired and the EXT caches are purged in that case as well). */
 int       s600_purge_bindings(s600_ctx *ctx);
+/* Evict cached sessions in `ctx` whose kernel pointer identity (image/blob/
+ * patches/reloc pointers and lengths) matches `k`.  Returns the number of
+ * sessions evicted (>=0), or -1 if `ctx`/`k` is invalid or any matching
+ * session still has in-flight or graph-pinned work (sync/destroy graphs
+ * first).  Session hits automatically validate a content fingerprint for
+ * images up to S600_SESSION_HASH_MAX (covers compact per-weight kernels); for
+ * larger images whose storage is freed/overwritten and reused at the same
+ * addresses with different content, call this for each ctx that may have it
+ * cached before reusing the storage.  Does not touch graphs (destroy them
+ * first) or other ctxs. */
+int       s600_kernel_invalidate(s600_ctx *ctx, const s600_kernel_t *k);
 
 /* Read cache hit/miss/eviction/rebind counters.  Returns 0 on success. */
 int       s600_get_cache_stats(s600_ctx *ctx, s600_cache_stats_t *stats);

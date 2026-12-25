@@ -133,7 +133,7 @@ runtime 在构建 binding 时对 blob 做**深拷贝**再回填，调用方的�
 板端实测固定开销：`hb_bpu_core_open` 约 0.9–4 s（打开 `/dev/bpu_core0..3` 等），`hb_bpu_task_pt_config` 约 **0.35 ms**，一次 task 构建（含 blob 拷贝/回填/`task_alloc`/`pt_config`）约 **0.4–0.6 ms**，而一次 `core_process` 只需约 160 µs；切换一次 1.4MB 共享 image 的 `memcpy`+`CLEAN` 约 **0.09–0.13 ms**。因此 `s600_ctx` 做了三层缓存：
 
 1. **BPU core 句柄**：首次调用时懒打开，之后一直复用，直到 `s600_close`。
-2. **session LRU 缓存**（`S600_MAX_SESSIONS`，默认 256 槽）：key 为 `(mode, kernel identity)`，其中 `mode` 是 COPY/EXT，kernel identity 是 `blob/blob_len/image/image_len/bufs/nbufs/patches/npatches` 的指针与长度。每个 session 持有 buffer 元数据，以及：
+2. **session LRU 缓存**（`S600_MAX_SESSIONS`，默认 256 槽）：key 为 `(mode, kernel identity)`，其中 `mode` 是 COPY/EXT，kernel identity 是 `blob/blob_len/image/image_len/bufs/nbufs/patches/npatches` 的指针与长度。**每次命中还校验内容指纹 `kernel_content_hash(k)`**：包含 blob、patches/reloc/bufs 表，以及 `image_len <= S600_SESSION_HASH_MAX`（默认 256KiB）的全部 image 字节；更大的 image 只采样头/尾 64B + 元数据/表（不每 step 全量 hash 大图）。指针地址相同但内容不同（例如 per-weight compact image free 后 malloc 复用同一地址）时不会命中旧 session：空闲旧 session 立即淘汰并按新内容重建。`image_len > S600_SESSION_HASH_MAX` 的镜像在缓存期间须保持存储稳定；若要在同地址换内容，请逐 ctx 调 `s600_kernel_invalidate(ctx, k)` 后再复用。每个 session 持有 buffer 元数据，以及：
    - COPY session：自己拥有的 BPU 数据 buffer + 1 个 binding；
    - EXT session：**不拥有**数据 buffer，可以有最多 `S600_MAX_BINDINGS`（默认 640）个 binding。
 3. **binding**：`blob_copy`（已回填补丁，**BPU 内存**）+ `task`（`TASK_TYPE_TRIG_TASK`）+ 调用方指针快照 `ext_ptrs` + `inflight` 标记/稳定 id。session 构建/查询顺序：
@@ -163,7 +163,8 @@ runtime 在构建 binding 时对 blob 做**深拷贝**再回填，调用方的�
 
 **image 驻留**：有 reloc 表的 kernel 首次注册后，其 image 以重定位后的 slot 形式常驻 arena；之后同一 kernel 的 session 命中直接复用该 slot（只做一次 `slot->valid` 检查，O(1)），不重拷、不重定位、不 drain。多个不同 kernel（如 Qwen3 每层的 5 个 shape）各自占据一个固定 slot，可以连续入队执行。没有 reloc 表的 kernel 仍按 base-0 单 image 逻辑切换，切换一次拷贝一次。
 
-**不可变性约定**：session/binding 缓存 key 是浅层指针/长度（已包含 `reloc/nreloc`）；有 reloc 表的 kernel 在 session miss/刷新时还会比较 image 内容指纹。kernel 的 blob/image/bufs/patches/reloc 表在缓存期间必须保持不变；若原地修改同一 kernel 元组的 image/reloc 内容，需调用 `s600_reset(ctx)`（清空全部 session，保留 core、arena slot 和累计统计；下次 miss 会按指纹刷新 slot）。新 kernel 复用同一 `img` 缓冲但 blob/reloc 指针不同是安全的，会得到独立 slot。
+**不可变性约定**：session/binding 缓存 key 先按浅层指针/长度匹配，再校验内容指纹 `kernel_content_hash`（阈值内完整 image；大图只校验元数据/blob/表并采样头尾）。因此小/中 image（<=256KiB，含 compact per-weight w8 kernel）即使释放后 malloc 复用同一地址、内容不同，也**不会**命中旧 session（`tests/test_runtime_cache.c` 覆盖原地改 rodata 的场景）；对 `image_len > S600_SESSION_HASH_MAX` 的镜像，缓存期间必须保持 image 存储稳定，若确需同地址复用不同内容，需逐 ctx 调用 `s600_kernel_invalidate(ctx, k)`（或 `s600_reset(ctx)`）再复用。新 kernel 复用同一 `img` 缓冲但 blob/reloc 指针不同是安全的，会得到独立 slot。
+- `s600_kernel_invalidate(ctx, k)`：淘汰 `ctx` 中与 `k` 浅身份匹配的 session（返回淘汰数 >=0；若匹配 session 仍有 in-flight 或 graph pin 则返回 -1 且不淘汰，需先 sync/`graph_destroy`）。用于大 image 同地址被释放/改写的场景；每个曾缓存该 kernel 的 ctx 各调用一次。
 
 `s600_get_cache_stats(ctx, &stats)` 可读取累计统计（自 `s600_open` 起，`s600_reset` 不清零）：
 
@@ -273,7 +274,8 @@ int s600_run_async(s600_stream *st, const s600_kernel_t *k,
 2. **同步 API 与异步混用**：旧 `s600_run*`/`s600_bench` 在开始时自动 `ctx_sync`（drain 本 ctx 全部异步任务），然后再执行；因此“先 enqueue 若干异步，再调同步 API”是安全的，同步 API 返回时之前 enqueue 的异步结果都已就绪。
 3. **多 stream**：同一 ctx 的多个 stream 可以交替入队；执行顺序是全局提交顺序；单个 stream 内保证提交顺序。`stream_destroy` 只等待该 stream 已提交的任务（可能连带完成其它 stream 更早的任务），然后释放 stream；其它 stream 的未完成任务继续有效。
 4. **多 ctx / 多核**：不同 core 的 ctx 可以同时有 in-flight 任务；每个 ctx 有独立 core handle、独立 FIFO 队列、独立 session/binding/task 预算和独立 image 补丁（按本 ctx 的 core 索引）。同一 ctx 内仍按提交顺序执行；跨 ctx 没有顺序保证（需要跨核依赖时，先 `s600_ctx_sync()` 写出方 ctx）。详见 3.9。
-5. **reset/close**：`s600_reset` 先 drain 全部异步任务（copy 路径会写回 `out`），再清空 session（arena slot 保留；同一 kernel 元组若 image 内容变了，下次 miss 通过内容指纹刷新）；`s600_close` 先 drain，再释放所有用户 stream、session、core（arena 保留到进程退出）。用户必须在 `s600_close` 之前持有/销毁自己创建的 `s600_stream`（close 会释放它们，之后 stream 指针失效）。
+5. **kernel 存储复用与失效**：`s600_kernel_invalidate(ctx, k)`（见 3.6）淘汰指定 kernel 身份的 session；小图靠自动内容指纹，大图靠该 API 或唯一生命周期。`s600_purge_bindings`/`s600_reset` 仍为全局清理。
+6. **reset/close**：`s600_reset` 先 drain 全部异步任务（copy 路径会写回 `out`），再清空 session（arena slot 保留；同一 kernel 元组若 image 内容变了，下次 miss 通过内容指纹刷新）；`s600_close` 先 drain，再释放所有用户 stream、session、core（arena 保留到进程退出）。用户必须在 `s600_close` 之前持有/销毁自己创建的 `s600_stream`（close 会释放它们，之后 stream 指针失效）。
 6. **image/reloc 元组**：`k->image` 和 `k->reloc` 表在 kernel 被缓存/排队期间保持只读；同一个 kernel 元组若原地改 image 内容，必须先 `s600_reset` 再运行。不同 kernel 复用同一块临时 `img` 缓冲（blob/reloc/bufs 指针不同）是安全的。
 
 C 示例：
@@ -1053,6 +1055,25 @@ PASS (failures=0)
   - 结论：qknorm 每步 56 个 per-pos 表 retarget 的 host 开销约 **1.1ms/步 launch / +0.56ms/步 wall**（相对 97ms FD 约 +0.6%）；若后续成为瓶颈，可做“基址+pos/scalar”kernel 参数（本步零重 patch）或按 changed-arg 的增量 blob patch 优化（当前为全量 patch+pt_config，单次约 20µs）。launch 前统一批量应用（当前实现）已避免 56 次 API 往返。
 - **重试/错误回收**：全局预算满时新 binding 自动走 retarget/回收；`hb_bpu_task_alloc` 若因其它原因失败，`session_acquire_binding` 仍在有 free binding 时回退 retarget（有边界重试），不会泄漏 `ctx->ntasks`/`g_live_tasks`；`test_runtime_capacity` 的 1200 唯一指针集仍按 per-ctx 900 淘汰。
 
+### 8.14 copy_segs 小段性能评估（2026-06，单核板测；当前实现未改 copy worker）
+
+按 isa2 场景模拟 16/32/64 段 × 2–8 KiB（`/tmp/copy_bench.log`，`s600_mem_alloc` 的 non-cacheable / cacheable 两种 flags；async=当前 `s600_copy_segs_async`+sync，directDMA=主线程逐段 `hb_bpu_memcpy`，cpu=逐段 `memcpy`，cpu+flush=cacheable 时每段 src INVALIDATE + dst CLEAN，bigDMA=等价字节单次 `s600_copy_async`）：
+
+| case | nseg×bytes | total | async | directDMA | bigDMA | cpu | cpu+flush |
+|---|---|---|---|---|---|---|---|
+| decode8h-nc | 16×2 KiB | 32 KiB | 89.5 µs | 76.4 µs | 56.1 µs | **22.7 µs** | 22.8 µs (nc) |
+| decode8h-cache | 16×2 KiB | 32 KiB | 46.5 µs | 33.8 µs | 52.8 µs | 0.6 µs | **31.4 µs** |
+| prefill8h-nc | 64×8 KiB | 512 KiB | 1820 µs | 1841 µs | **302 µs** | 353 µs | 354 µs (nc) |
+| prefill8h-cache | 64×8 KiB | 512 KiB | 1823 µs | 1850 µs | **298 µs** | 25.1 µs | 197 µs |
+| 32×4K-nc | 32×4 KiB | 128 KiB | 847 µs | 861 µs | **103.8 µs** | 89.2 µs | 89.5 µs (nc) |
+| 32×4K-cache | 32×4 KiB | 128 KiB | 854 µs | 855 µs | **103.2 µs** | 4.3 µs | 74.1 µs |
+
+结论：
+- 当前 `async` 与 `directDMA` 几乎相同，慢在 **每段 `hb_bpu_memcpy` 的固定调用/DMA 描述符开销**（4KiB/8KiB 段每段约 26–29 µs，2KiB 段约 4.8–5.6 µs）；job/worker 同步只占 ~13–20 µs/批。与 isa2 实测 73/407 µs 同量级（他们的段数/字节组合不同）。
+- **连续段合并收益最大**：512 KiB 拆 64×8 KiB 的 DMA 1820 µs → 单次 302 µs（**6×**）；128 KiB 拆 32×4 KiB 847 µs → 104 µs（**8×**）。若 isa2 的 head-major/prefill 段在 dst/src 上存在连续 run，提交时合并连续段（无需新 API）即可大幅改善；完全离散的 head 布局仍需 descriptor 批量或 CPU/内核融合。
+- **CPU fast path 有 3–9× 潜力**：non-cacheable 段可直接 CPU `memcpy`（22.7 vs 89.5 µs；353 vs 1820 µs；无 cache 维护，coherent）；cacheable 段必须 src `BPU_MEM_INVALIDATE` + dst `BPU_MEM_CLEAN`（每段 flush ~1 µs；decode 31.4 vs 46.5–89.5 µs；prefill 197 vs 1820 µs）。语义上仍放在 copy worker 的 job 内（保持 stream FIFO/BPU 顺序/失败传播），仅在段执行处替换；需要 `hb_bpu_mem_is_cacheable(ptr)` 能识别 host-mapped 指针（base 与 interior offset 需验证），并把 cacheable 的维护放在 worker 内完成 CLEAN 后再 signal；若调用方不确定一致性，可加环境变量开关（如 `S600_COPY_CPU_FAST=0/1`）。
+- 建议顺序：① 连续段合并（低风险，纯 DMA 路径）；② 非 cacheable 段 CPU fast path（无一致性风险）；③ cacheable 段 CPU fast path（带 INVALIDATE/CLEAN，需与 isa2 验证 BPU↔copy 交织）；④ 最终把 KV write 融进 hybrid/ACU-VPU kernel，彻底省掉 host copy 段（与 tae/isa2 对齐）。当前 runtime 尚未改 copy worker（只记录实测/方案）。
+
 ## 9. 限制与后续
 
 - 拷贝版 `s600_run` 仍只返回首个 OUT buffer；多 OUT 目前只在 ext 路径全部 invalidate（应由调用方直接读各 OUT buffer）。
@@ -1098,4 +1119,6 @@ PASS (failures=0)
 - **arena**：`s600_arena` 是简单 bump allocator，不支持单个子块 free（只能 reset 整块/destroy）；单块仍受 libbpu 单次映射 ~1.7GiB 上限，KV 请按层/块拆分；arena 的 flags 在创建时固定（cacheable 与否），混合 cacheable/non-cacheable 需拆多个 arena。
 - **跨核 device event（libbpu 限制）**：当前 libbpu 2.2.15 公共头文件没有设备 event/wait/跨核 doorbell API；`TASK_TYPE_GRAPH` 依赖条件不可靠（实测易永久 pending/超时）；`hb_bpu_task_set_cb` 回调线程生命周期不安全。故跨核 event 仍为 host 等待（producer 点完成）。已把设备 event 抽象在 `s600_event_sync`/`s600_stream_wait_event` 之后，未来 libbpu 提供原语时可在不改 API 的前提下替换为设备级等待。
 - **多核 helper**：`s600_graph_launch_multi`/`sync_multi` 在调用线程顺序操作各 ctx，不创建线程；真正的 4 核并行需要 4 个线程各操作一个 ctx（或由各 ctx 已有 in-flight 重叠）；`stream_wait_events` 跨核仍为 host 等待（无设备 event）。TAE/own 的 4 核 TAE batch 仍按原路径运行。
-- **文档/接口**：`s600_copy_segs_async` 与 `s600_arena_*`、多核 helper 为 7c8a10a 之后新增导出，SDK 需重新打包（符号数将进一步增加）；`S600_OPS_ABI_VERSION` 仍保持 0x000200（纯增量）。
+- **文档/接口**：`s600_copy_segs_async`、`s600_arena_*`/`s600_arena_alloc_kv_layer`、多核 helper、`s600_kernel_invalidate` 为 7c8a10a 之后新增导出，SDK 需重新打包；`S600_OPS_ABI_VERSION` 仍保持 0x000200（纯增量，`s600_kernel_invalidate` 为新增导出符号）。
+- **session 缓存内容指纹**：<=`S600_SESSION_HASH_MAX`(256KiB) 的 image 每次 session 命中做完整内容 hash（4-lane hash；graph launch 热路径不走 session lookup，不受影响）；更大 image 只校验元数据/blob/表 + 头尾采样，需保持存储稳定或显式 `s600_kernel_invalidate(ctx,k)`。若未来要求大图也无条件检测，可加唯一 kernel id/generation 字段或让调用方定义失效流程；tae compact per-weight 小图已自动覆盖。
+- **copy_segs 小段**：见 §8.14；当前未改 worker，连续段合并/CPU fast path 待按方案实现并板测后切换。

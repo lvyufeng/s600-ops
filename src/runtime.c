@@ -186,6 +186,7 @@ typedef struct s600_session {
     size_t npatches_k;
     const s600_reloc_t *reloc;
     size_t nreloc_k;
+    uint64_t kernel_hash; /* content fingerprint of the kernel (see kernel_content_hash) */
     uint32_t image_off;   /* byte offset of this kernel's image in shared arena */
     int image_legacy;     /* 1: legacy base-0 single-image path */
     uint32_t slot_idx;    /* arena slot index when !image_legacy */
@@ -796,6 +797,83 @@ static uint64_t arena_kernel_hash(const s600_kernel_t *k)
                      ((uint64_t)k->reloc[r].kind << 32);
         h = arena_mix64(h ^ e);
     }
+    return h ? h : 1u;
+}
+
+/* Fast 4-lane content hash used to validate cached sessions on a hit. */
+static uint64_t kernel_hash_bytes(uint64_t h, const void *data, size_t n)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    size_t i = 0;
+    uint64_t h1 = h ^ 0x243f6a8885a308d3ull;
+    uint64_t h2 = h ^ 0x13198a2e03707344ull;
+    uint64_t h3 = h ^ 0xa4093822299f31d0ull;
+    uint64_t h4 = h ^ 0x082efa98ec4e6c89ull;
+    for (; i + 32 <= n; i += 32) {
+        uint64_t a, b, c, d;
+        memcpy(&a, p + i, 8);
+        memcpy(&b, p + i + 8, 8);
+        memcpy(&c, p + i + 16, 8);
+        memcpy(&d, p + i + 24, 8);
+        h1 = (h1 ^ a) * 0x9e3779b97f4a7c15ull;
+        h1 ^= h1 >> 29;
+        h2 = (h2 ^ b) * 0xc2b2ae3d27d4eb4full;
+        h2 ^= h2 >> 31;
+        h3 = (h3 ^ c) * 0x165667b19e3779f9ull;
+        h3 ^= h3 >> 27;
+        h4 = (h4 ^ d) * 0x85ebca77c2b2ae63ull;
+        h4 ^= h4 >> 33;
+    }
+    uint64_t hh = h1 ^ (h2 << 1) ^ (h3 << 2) ^ (h4 << 3);
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        hh = arena_mix64(hh ^ w);
+    }
+    if (i < n) {
+        uint64_t w = 0;
+        for (size_t b = 0; i < n; ++i, ++b)
+            w |= (uint64_t)p[i] << (8u * b);
+        hh = arena_mix64(hh ^ w);
+    }
+    return arena_mix64(hh ^ (uint64_t)n);
+}
+
+/* Content fingerprint of a kernel template, used on session hits so that a
+ * caller freeing and reallocating kernel image/blob/patches/reloc at the same
+ * addresses with different content cannot accidentally reuse an old session
+ * (tae w8 per-weight compact kernels are the motivating case).  Image bytes
+ * are included up to S600_SESSION_HASH_MAX; larger images hash metadata,
+ * blob and tables plus a head/tail sample, so their image storage must remain
+ * stable while cached (documented). */
+static uint64_t kernel_content_hash(const s600_kernel_t *k)
+{
+    if (!k)
+        return 1;
+    uint64_t h = 0x6a09e667f3bcc909ull;
+    size_t ilen = k->image_len, blen = k->blob_len;
+    h = kernel_hash_bytes(h, &ilen, sizeof(ilen));
+    h = kernel_hash_bytes(h, &blen, sizeof(blen));
+    h = kernel_hash_bytes(h, &k->nbufs, sizeof(k->nbufs));
+    h = kernel_hash_bytes(h, &k->npatches, sizeof(k->npatches));
+    h = kernel_hash_bytes(h, &k->nreloc, sizeof(k->nreloc));
+    if (k->image && ilen) {
+        if (ilen <= (size_t)S600_SESSION_HASH_MAX) {
+            h = kernel_hash_bytes(h, k->image, ilen);
+        } else {
+            size_t s = ilen < 64u ? ilen : 64u;
+            h = kernel_hash_bytes(h, k->image, s);
+            h = kernel_hash_bytes(h, k->image + ilen - s, s);
+        }
+    }
+    if (k->blob && blen)
+        h = kernel_hash_bytes(h, k->blob, blen);
+    if (k->bufs && k->nbufs)
+        h = kernel_hash_bytes(h, k->bufs, k->nbufs * sizeof(*k->bufs));
+    if (k->patches && k->npatches)
+        h = kernel_hash_bytes(h, k->patches, k->npatches * sizeof(*k->patches));
+    if (k->reloc && k->nreloc)
+        h = kernel_hash_bytes(h, k->reloc, k->nreloc * sizeof(*k->reloc));
     return h ? h : 1u;
 }
 
@@ -2014,17 +2092,33 @@ static int ensure_core(s600_ctx *ctx, const char *who)
 /* session cache (bounded LRU + global task budget)                    */
 /* ------------------------------------------------------------------ */
 
+static void session_evict_specific(s600_ctx *ctx, s600_session *victim);
+
 static s600_session *session_lookup(s600_ctx *ctx, int mode,
                                     const s600_kernel_t *k, const kinfo_t *ki,
                                     int copy_slot)
 {
+    uint64_t cur_hash = 0;
+    int have_hash = 0;
     for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
         s600_session *s = ctx->sessions[i];
         if (!s)
             continue;
-        if (s->mode == mode && s->copy_slot == copy_slot &&
-            s->nbuf == ki->nbuf && same_kernel_fields(s, k))
+        if (s->mode != mode || s->copy_slot != copy_slot ||
+            s->nbuf != ki->nbuf || !same_kernel_fields(s, k))
+            continue;
+        if (!have_hash) {
+            cur_hash = kernel_content_hash(k);
+            have_hash = 1;
+        }
+        if (s->kernel_hash == cur_hash)
             return s;
+        /* Same pointer identity, different content (e.g. caller freed and
+         * reallocated image/blob/patches at the same addresses): never reuse
+         * the stale session.  Evict it when idle so repeated reuse does not
+         * accumulate dead entries; leave in-flight sessions for later. */
+        if (!session_has_inflight(s))
+            session_evict_specific(ctx, s);
     }
     return NULL;
 }
@@ -2312,6 +2406,7 @@ static s600_session *session_create(s600_ctx *ctx, const s600_kernel_t *k,
             return NULL;
         }
         s->core_index = ctx->core_index;
+        s->kernel_hash = kernel_content_hash(k);
         if (session_build_shared(s, k, ki, mode, copy_slot, place->off,
                                  place->legacy, place->slot_idx, who) != 0) {
             session_free(ctx, s);
@@ -3193,6 +3288,33 @@ int s600_purge_bindings(s600_ctx *ctx)
         session_free(ctx, s);
     }
     return rc;
+}
+
+int s600_kernel_invalidate(s600_ctx *ctx, const s600_kernel_t *k)
+{
+    if (!ctx_valid(ctx) || !k) {
+        fprintf(stderr, "s600_kernel_invalidate: invalid context or kernel\n");
+        return -1;
+    }
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        s600_session *s = ctx->sessions[i];
+        if (!s || !same_kernel_fields(s, k))
+            continue;
+        if (session_has_inflight(s)) {
+            fprintf(stderr, "s600_kernel_invalidate: kernel still has "
+                            "in-flight/pinned work; sync/destroy graphs first\n");
+            return -1;
+        }
+    }
+    int evicted = 0;
+    for (size_t i = 0; i < S600_MAX_SESSIONS; ++i) {
+        s600_session *s = ctx->sessions[i];
+        if (!s || !same_kernel_fields(s, k))
+            continue;
+        session_evict_specific(ctx, s);
+        evicted++;
+    }
+    return evicted;
 }
 
 void s600_reset(s600_ctx *ctx)
