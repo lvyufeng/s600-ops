@@ -373,3 +373,15 @@ softmax 时也不用 up/idx shuffle 做广播**；其 broadcast 一定由已出�
   prefill: q 16 rows/token -> 1 task/token instead of 2).
 - No cross-call scratch; rotate via within-call scratch swap at 0x3C00; sign mask
   0x80008000 in low 32 words from v1 bit7 (call-invariant).
+
+### bin2048 / 8-call shape experiment (negative result)
+- Idea: bin512 vs bin1024 ACU scheduler text differs only at image text offset 320
+  (`0x00000300` -> `0x00000700`) and 328 (`0x00000003` -> `0x00000007`), i.e. a count
+  field = (#512 B chunks - 1): 3 for 2048 B (4 chunks), 7 for 4096 B (8 chunks).
+  Patched bin1024's text to 0xF00 / 0xF, n=2048, buf_size=8192, same rodata (0x8000).
+- Result: **the kernel hangs** (own_run_core times out, no output) — 8 ACU calls are
+  not supported by merely bumping that count (the ACU text is a fixed scheduler /
+  ring program with other per-call state; no synthesis tool exists in the repo).
+- Consequence (final): max 4 ACU calls × 1024 B = 4096 B per s600_run. Max rows/task:
+  D=128 rmsnorm/rope/qknorm → 16 rows; D=1024 rmsnorm → 2 rows. Do not retry the
+  count-patch approach unless the ACU ISA is understood properly.
