@@ -248,6 +248,21 @@ int s600_tae_bmm_plan_exec(s600_tae_bmm_plan_t *plan, s600_ctx *ctx,
 int s600_tae_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
                      const float *a, const float *b, float *c);
 
+/* Multi-core prefill BMM (M>=2 prefill attention): same math/output as
+ * s600_tae_bmm_f32(ctxs[0], B, M, K, N, a, b, c), but splits independent
+ * key chunks / 16-row query blocks across ctxs[0..ncores-1] (2..4 cores).
+ * QK (K==128) parallelizes key chunks (or query blocks when N is small);
+ * PV (N==128) parallelizes key/query blocks and reduces partial outputs on
+ * the host.  No new kernels; each core uses its own lazy device scratch and
+ * a stream created internally per call.  Only prefill shapes (B==16,M>=2,
+ * K==128 or N==128) are split; other shapes / ncores==1 fall back to
+ * s600_tae_bmm_f32(ctxs[0],...).  Returns 0 on success, -1 unsupported,
+ * -2 bad args/runtime failure.  Not thread-safe (global prefill scratch and
+ * TAE worker pool are shared), like the other bmm entry points. */
+int s600_tae_bmm_f32_multi(s600_ctx *const *ctxs, int ncores, int B, int M,
+                           int K, int N, const float *a, const float *b,
+                           float *c);
+
 /* ---- f16 / head-major long-context decode attention (QK^T and PV) ----
  *
  * These two calls avoid the separate q/K/V casts, K^T transpose and

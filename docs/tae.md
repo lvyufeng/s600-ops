@@ -91,7 +91,7 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `src/tae/tae_mm_f16.c` | Qwen3 fp16→hi/lo、BPU 常驻权重与 `s600_tae_mm_f16*`（NEON+线程池 prepare，flag0 安全，默认 `s600_run_ext_ex`） |
 | `src/tae/tae_mm_f16_internal.h` | Qwen3 生成数据表接口 + 共享线程池内部入口 |
 | `src/tae/tae_bmm_internal.h` | bmm 生成数据表接口（内部） |
-| `src/tae/tae_bmm.c` | TAE 批矩阵乘 `s600_tae_bmm_f32`（hi/lo + batch48 单 launch，flag0 安全；长上下文分块 decode、GQA 行打包、prepared/async plan API） |
+| `src/tae/tae_bmm.c` | TAE 批矩阵乘 `s600_tae_bmm_f32`（hi/lo + batch48 单 launch，flag0 安全；长上下文分块 decode、GQA 行打包、prepared/async plan API；prefill 多核 `s600_tae_bmm_f32_multi`） |
 | `include/s600tae.h` | 对外声明 |
 | `tests/test_tae_si8.c` | 64³ si8 板上测试（vs int8 sim / fp64） |
 | `tests/test_tae_shapes.c` | 32/64/128³ si8 板上测试（vs int8 sim / fp64） |
@@ -101,6 +101,8 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `tests/test_tae_prepare_bench.c` | 模拟 torch_fl（flag0 权重/A/C）的 prepare + mm + 28 层序列基准 |
 | `tests/test_tae_bmm.c` | TAE bmm 四形状数值（host/flag0）、attention 链路误差与耗时测试 |
 | `tests/test_tae_bmm_long.c` | 长上下文 decode QK/PV（通用/GQA，kv_len 18..256）与 plan/async API 测试 |
+| `tests/test_tae_bmm_prefill.c` | prefill 任意 M/任意 kv_len（QK/PV、M=2..256、kv_len=1..2048、分块 prefill、flag0）数值与 timed wall |
+| `tests/test_tae_bmm_prefill_multi.c` | prefill 多核 QK/PV（L=16/64/128/256 prompt、分块 prefill）单核/多核 vs CPU double 数值与加速比 |
 | `tests/test_tae_long_attn.c` | 长 kv_len QK→长 softmax→PV 全链参考实现与实测（kv_len 64/256/1024/2048） |
 | `tests/test_tae_mm_batch.c` | 多核 batch 调度、rowstack、2/1-term 精度与 wall 测试 |
 | `tests/test_tae_mm_threads.c` | 普通 API 多线程并发正确性（per-thread scratch）测试 |
@@ -603,6 +605,67 @@ async 多核。
 32.1ms 相当而精度高两个数量级。混合配置（2-term 层 + 3-term lm_head/o/down）
 估算为 33.2–34.6ms，已无优势；默认采用 rowstack，2-term/1-term 仅保留
 作研究开关。精确的端到端 token 一致性仍由 torchfl 侧验证。
+
+#### 6.6.3 w8 单 term / 2-term 非默认模式探索（本轮）
+
+`S600_TAE_MM_TERMS=1|2|2b|3` 同时作用于单次
+`s600_tae_mm_f16[_f32out]` 与 `s600_tae_mm_f16_batch`；`rs`（默认，等价
+`set_terms(5)`）只在 M=1 的 rowstack 路径生效，M=16 仍展开为普通 3-term。
+本轮针对 1-term（Ahi@Bhi）和 2-term（Ahi@Bhi + Ahi@Blo，`2b` 为
+Ahi@Bhi + Alo@Bhi）补了 **Ahi-only 优化**：这两种模式只需要 Ahi，因此
+`split_activation` 在单次和 batch 非 rowstack 路径都跳过 Alo 的量化/上传
+（`tae_quant_row_hi`；rowstack/3-term/2b 仍算完整 hi/lo，逐位不变）。
+默认仍是 rowstack/3-term，行为不变。
+
+**精度（`terms_acc_probe`，固定随机 f16 A/B，单次 f32out vs CPU double；
+K/N 为 Qwen3 7 投影；下表为 q/k/o/gate/up/down 6 个投影的 relL2 范围）**：
+
+| 模式 | 单投影 relL2（6 shape） | 均值 | 相对 3-term |
+|---|---|---|---|
+| 3-term（默认参考） | 2.68–2.78e-5 | 2.74e-5 | 1× |
+| 2b（Bhi + Alo） | 3.80–4.19e-3 | 3.94e-3 | ~144× |
+| 2-term（Ahi@Bhi + Ahi@Blo） | 3.86–4.14e-3 | 3.97e-3 | ~145× |
+| 1-term（Ahi@Bhi） | 5.43–5.80e-3 | 5.58e-3 | ~204× |
+
+`test_tae_mm_batch` 在 `S600_TAE_MM_TERMS=1/2` 下 batch-vs-single 全部
+`maxdiff=0`（Ahi-only 路径与单次路径一致），CPU 采样列 rel 分别约
+1.8–9.0e-3 / 1.8–7.1e-3；与旧 Python 模拟的 5.6–6.0e-3 / 3.9–4.4e-3
+一致。`terms_acc_probe` 中 v（K=N=1024，与 k 连读同 shape）出现一次
+rel≈1.34 的异常，已单独记录待查（见下）；上表不含 v，其余 6 投影在
+3 个 term 模式下规律一致。
+
+**耗时（`m16_perf_probe`，197 jobs=28 层 QKV3/o/GU2/down 四次 batch +
+lm_head，4 核，默认 8 线程；同一把锁内顺序运行，板上负载约 10–16）**：
+
+| 模式 | M=1 197 jobs（ms，step1/2） | M=16 197 jobs（ms，step1/2） |
+|---|---|---|
+| 默认 `rs`（M=1 rowstack / M=16 3-term） | **30.72 / 30.83** | 53.85 / 53.37 |
+| `S600_TAE_MM_TERMS=3`（旧 M=1 3-term） | 44.57 / 43.85 | 53.62 / 53.32 |
+| `S600_TAE_MM_TERMS=2` | 37.64 / 37.45 | 46.23 / 45.69 |
+| `S600_TAE_MM_TERMS=1` | 31.18 / 30.50 | **38.51 / 39.31** |
+
+**结论**：
+- **M=1**：1-term 与默认 rowstack 基本持平（~30.5–31.2ms，受板上负载
+  影响 ±1ms），但 rowstack 是完整 3-term；2-term 反而慢（M=1 1/2-term
+  走普通 M=1 路径，launch 少但没有 rowstack 的 M=16 kernel 吃满）。
+  **M=1 不建议换 1-term/2-term**，默认 rowstack 不变。
+- **M=16**：1-term 把 53.4ms 降到 38.5–39.3ms（**~27–28%**），2-term
+  降到 45.7–46.2ms（**~14%**）；收益来自 launch 3→1/2 和跳过
+  Alo 量化/上传。但单投影精度从 2.7e-5 退到 ~5.6e-3 / ~4.0e-3
+  （~200× / ~145×），且量级上会对 28 层 logits/token 产生可感知影响；
+  是否可接受必须由 torchfl 用同一 prompt/固定随机做端到端 logit/token
+  对齐，不建议直接改默认。若未来要启用，建议只在 M=16 的 prefill
+  线性层用 1-term/2-term、lm_head/首末层保留 3-term，并做 per-channel
+  scale/校准（当前只有 per-row A / per-column B scale）。
+- 1-term/2-term 保留为 `S600_TAE_MM_TERMS` 和 `set_terms()` 研究开关；
+  **默认保持 rowstack/3-term**。
+
+> 待查：`terms_acc_probe` 中连续对同 shape（K=N=1024）做第三次
+> `weight_prepare + f32out + weight_free` 时结果异常，`vcheck2_probe`
+> 还触发了一次 double free（非本轮改动的默认 rowstack 路径；单次
+> `test_tae_mm_f16`/`test_tae_mm_batch`/`seq` 均 PASS）。已单独给
+> lead 提供复现，建议下一步定位 `b_cat_dev`/BPU 分配器在重复
+> alloc/free 下的复用问题。
 
 #### 6.6.1 torchfl flagos 场景的 per-call 固定开销与修正
 
@@ -1108,16 +1171,88 @@ TAE 直接支持、不再需要 VPU fallback。
   QK≈2.8ms、PV≈2.6ms），28 层≈150–180ms/chunk。
 - **GQA 配对对 prefill 不适用**：M=16 的 16 行已经全部用于 query 行，
   没有空行放另一 head（decode M=1 才有 row0/row1 的 GQA 配对）。
-- **多核可行**：QK 可按 key 块/N 列拆到 2–4 个 ctx/stream；PV 可按
-  key 块拆到多核后对部分 `O` 做 host 归约，无需新 kernel；但当前
-  `s600_tae_bmm_f32` 只接收单 ctx，需新增 multi-ctx 入口和每核
-  scratch（现有 host 量化池全局串行，多核主要重叠设备与上传），
-  预估大 N/K 可获 2–4×；**新增 kernel** 方面，若用 hbdk 再捕获
-  N=128/256 的 QK、K=128/256 的 PV，可把 launch 次数和 A 量化/上传
-  再降 2–4×，是比 16-chunk 逐块 prefill 更根本的优化。
+- **多核已实现**：新增 `s600_tae_bmm_f32_multi`（详见 §7.6.1），
+  QK 按 key 块/query 块拆到 2–4 核，PV 拆块后每核输出部分 `O`，host
+  归约；实测 L=64/128/256 prompt 的 QK/PV 加速 **1.4–2.0×**（L=16
+  走 native exact 不拆），分块 prefill M=16 加速 1.1–1.3×；受共享
+  host 量化池全局串行限制，未达到理想 2–4×，且不能与新 kernel 叠加
+  到 4× 以上；**新增 kernel** 方面，若用 hbdk 再捕获 N=128/256 的 QK、
+  K=128/256 的 PV，可把 launch 次数和 A 量化/上传再降 2–4×，仍是比
+  16-chunk 逐块 prefill 更根本的优化。
 - 因此 prefill L=256 的 16 个 16-row chunk 每层仍需 ~150ms（28 层
   不可行）；建议 chunked prefill 尽量增大 chunk、或先做 multi-ctx
   多核/新 kernel；`lm_head` 可只算 M=1（见 §6.6.2）。
+
+#### 7.6.1 prefill 多核 `s600_tae_bmm_f32_multi`（本轮）
+
+接口（`include/s600tae.h`）：
+
+```c
+int s600_tae_bmm_f32_multi(s600_ctx *const *ctxs, int ncores,
+                           int B, int M, int K, int N,
+                           const float *a, const float *b, float *c);
+```
+
+语义与 `s600_tae_bmm_f32(ctxs[0], B, M, K, N, a, b, c)` 相同，`ctxs`
+为调用方已打开的 2–4 个 ctx（与 batch 的 `ctxs` 相同即可，`ncores` ≤
+`S600_MAX_CORES`）。实现：
+
+- `ncores==1`、native exact 四 shape（M=16,N=16 / K=16 等）以及非
+  prefill 形状直接回退 `s600_tae_bmm_f32`；PV 在 `M>16 且
+  mblocks < ncores`（如 M=32）也回退单核，避免小块无收益。
+- **QK（K=128）**：`mblocks>=ncores` 时每个 key 块只量化/上传一次 B，
+  多个 query 16-row 块按核分 wave 并行（B 设备 buffer 共享只读）；
+  否则 A（同一 query 块）只量化一次，key 块按核分 wave 并行。每核
+  独立 A/B/C scratch（懒分配，约 3.5MB/4 核），每个 wave 内用主线程
+  把各核 launch 到各自 stream 后统一 sync，再并行 combine，QK 输出
+  直接写 `c` 的不相交区域。
+- **PV（N=128）**：同样 `mblocks>=ncores` 时共享同一 key 块的 B，
+  按 query 块并行；否则按 key 块并行。每个 slot 把部分 `O` 累加到
+  自己的 `accs[slot]`，全部 wave 结束后 host 按元素求和并一次 bulk
+  写回 `c`（PV 的求和顺序与单核不同，因此与单核有 ~5e-8 的浮点
+  差异；QK 与单核逐位相同）。
+- 不使用新 kernel；host 量化沿用 TAE 线程池（flat `(slot,head)` 任务，
+  默认 8 线程），因此仍受 `g_pool_call_mu` 全局串行和宿主量化耗时的
+  限制；每调用创建/销毁 ncores 个 stream（小 shape 有少量固定开销）。
+
+**数值（`tests/test_tae_bmm_prefill_multi`，4 核，CPU double 参考）**：
+全部 case 的 multi-vs-CPU relL2 为 2.6–2.8e-5（QK/PV），QK
+multi-vs-single `0.00e+00`，PV multi-vs-single ~5.3e-8；`rc=0`，
+test PASS。
+
+**耗时（单核 `s600_tae_bmm_f32` vs 4 核 `s600_tae_bmm_f32_multi`，
+单位 ms，flag0/host 随机数据，同一次运行）**：
+
+| Prompt L | QK single | QK multi | QK × | PV single | PV multi | PV × |
+|---|---|---|---|---|---|---|
+| 16 | 0.478 | 0.480 | 1.00 | 0.442 | 0.432 | 1.02 |
+| 64 | 1.950 | 1.339 | **1.46** | 1.856 | 1.324 | **1.40** |
+| 128 | 6.940 | 4.245 | **1.64** | 6.194 | 3.553 | **1.74** |
+| 256 | 25.920 | 15.068 | **1.72** | 22.745 | 11.329 | **2.01** |
+
+分块 prefill（M=16，kv_len 递增）：
+
+| 分块 | QK single | QK multi | QK × | PV single | PV multi | PV × |
+|---|---|---|---|---|---|---|
+| M=16, N/K=128 | 1.574 | 1.460 | 1.08 | 1.542 | 1.346 | 1.15 |
+| M=16, N/K=256 | 3.034 | 2.380 | **1.27** | 3.344 | 2.648 | **1.26** |
+
+**接口建议（torchfl 接入）**：
+- torchfl 已有 4 个 ctx 时，可在 prefill attention 的 QK/PV 调用处按
+  `M>=64` 调 `s600_tae_bmm_f32_multi(ctxs, ncores, 16, M, K, N, a, b, c)`；
+  `M<=16`（单 16-row chunk）保留现有 `s600_tae_bmm_f32`，避免无收益
+  的 per-call stream 开销。L=16 的 native exact 路径本身已是最快。
+- 该接口目前与其它 bmm 入口一样**非线程安全**（共享全局 prefill
+  scratch/TAE 线程池和每核 scratch），同一进程内不要与另一个
+  prefill 多核调用并发；`ctxs` 只用于创建 stream，调用返回后即可复用。
+- 若 torchfl 能缓存/复用 stream，可再省每调用约几十 µs 的
+  `s600_stream_create/destroy`；当前大 L 下不是瓶颈。若后续把 host
+  量化改成 NEON/SIMD 或移到多线程专用实现，多核还有提升空间；
+  否则 2–4× 目标的主要障碍是 host 量化/上传，而不是设备算力。
+- L=256 prompt 的 full attention 单层 QK+PV 从 48.7ms 降到 26.4ms
+  （~1.84×）；28 层 attention 仍约 0.74s（未计线性层/softmax），
+  因此大 prompt 应尽量增大 prefill chunk（M=64/128/256，直接用多核），
+  而不是 16 个 16-row chunk；chunked M=16 本次只获 1.08–1.27×。
 
 **Qwen3 bmm 形状覆盖结论**：prefill M=16/多块（含任意 prompt 长度、
 chunked prefill 的 `kv_len>q_len`）走上述 TAE prefill 路径；decode

@@ -253,6 +253,16 @@ static void tae_quant_row(const uint16_t *src, int K, float inv, int8_t *hi,
         lo[k] = (int8_t)q_i8(r);
     }
 }
+
+/* Hi-only quantization for w8 1-term / 2-term (Ahi-only) modes. */
+static void tae_quant_row_hi(const uint16_t *src, int K, float inv,
+                             int8_t *hi)
+{
+    for (int k = 0; k < K; ++k) {
+        float x = h2f(src[k]);
+        hi[k] = (int8_t)q_i8(x * inv);
+    }
+}
 #else /* !TAE_MM_HAVE_NEON */
 static float tae_max_abs_row(const uint16_t *src, int K)
 {
@@ -263,6 +273,15 @@ static void tae_quant_row(const uint16_t *src, int K, float inv, int8_t *hi,
                           int8_t *lo)
 {
     quant_row_scalar(src, K, inv, hi, lo);
+}
+
+static void tae_quant_row_hi(const uint16_t *src, int K, float inv,
+                             int8_t *hi)
+{
+    for (int k = 0; k < K; ++k) {
+        float x = h2f(src[k]);
+        hi[k] = (int8_t)q_i8(x * inv);
+    }
 }
 #endif
 
@@ -893,7 +912,7 @@ struct act_ctx {
     uint16_t *a_host;  /* host copy, M x K */
     int8_t *ahi, *alo; /* host, M x K */
     float *sa;         /* M */
-    int M, K, ntasks;
+    int M, K, ntasks, need_lo;
 };
 
 static void act_task(void *vctx, int tid)
@@ -907,13 +926,17 @@ static void act_task(void *vctx, int tid)
         float s = amax > 0.0f ? amax / S600_HILO_SMAX : 1.0f;
         float inv = 1.0f / (256.0f * s);
         c->sa[m] = s;
-        tae_quant_row(row, c->K, inv, c->ahi + (size_t)m * c->K,
-                      c->alo + (size_t)m * c->K);
+        if (c->need_lo)
+            tae_quant_row(row, c->K, inv, c->ahi + (size_t)m * c->K,
+                          c->alo + (size_t)m * c->K);
+        else
+            tae_quant_row_hi(row, c->K, inv,
+                             c->ahi + (size_t)m * c->K);
     }
 }
 
 static void split_activation(const uint16_t *a, int M, int K, uint16_t *a_host,
-                             int8_t *ahi, int8_t *alo, float *sa)
+                             int8_t *ahi, int8_t *alo, float *sa, int need_lo)
 {
     struct act_ctx c;
     int ntasks = tae_pool_threads();
@@ -929,6 +952,7 @@ static void split_activation(const uint16_t *a, int M, int K, uint16_t *a_host,
     c.M = M;
     c.K = K;
     c.ntasks = ntasks;
+    c.need_lo = need_lo;
     tae_parallel_for(&c, ntasks, act_task);
 }
 
@@ -1202,7 +1226,7 @@ static int mm_core_rowstack(s600_ctx *ctx, int K, int N,
         fprintf(stderr, "s600_tae_mm_f16: out of BPU memory for rowstack\n");
         return -1;
     }
-    split_activation(a_f16, 1, K, g_a_host, g_a_hi_host, g_a_lo_host, sa);
+    split_activation(a_f16, 1, K, g_a_host, g_a_hi_host, g_a_lo_host, sa, 1);
 
     /* g_a_hi: rows [Ahi; Alo; 0...]; g_a_lo: rows [Ahi; 0...]. */
     memset(g_a_hi, 0, a16_bytes);
@@ -1317,19 +1341,23 @@ static int mm_core(s600_ctx *ctx, int M, int K, int N, const uint16_t *a_f16,
     acc = g_acc_host;
     tmp = g_tmp_host;
 
-    split_activation(a_f16, M, K, g_a_host, g_a_hi_host, g_a_lo_host, sa);
+    int terms = mm_terms_mode();
+    int need_lo = !(terms == 1 || terms == 2);
+    split_activation(a_f16, M, K, g_a_host, g_a_hi_host, g_a_lo_host, sa,
+                     need_lo);
     if (use_ext) {
         memcpy(g_a_hi, g_a_hi_host, a_bytes);
-        memcpy(g_a_lo, g_a_lo_host, a_bytes);
+        if (need_lo)
+            memcpy(g_a_lo, g_a_lo_host, a_bytes);
         hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_a_hi,
                                (uint64_t)a_bytes, BPU_MEM_CLEAN);
-        hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_a_lo,
-                               (uint64_t)a_bytes, BPU_MEM_CLEAN);
+        if (need_lo)
+            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)g_a_lo,
+                                   (uint64_t)a_bytes, BPU_MEM_CLEAN);
     }
     b_hi = (use_ext || !w->hi_host) ? (void *)w->hi_dev : (void *)w->hi_host;
     b_lo = (use_ext || !w->lo_host) ? (void *)w->lo_dev : (void *)w->lo_host;
 
-    int terms = mm_terms_mode();
     if (terms == 5)
         terms = 3;
     if (use_ext) {
@@ -1774,7 +1802,7 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
                 struct tae_batch_abuf *ab = jb->abuf;
                 void *old_hi = ab->a_hi, *old_lo = ab->a_lo;
                 split_activation(jb->a_f16, 1, jb->K, g_a_host, g_a_hi_host,
-                                 g_a_lo_host, jb->sa);
+                                 g_a_lo_host, jb->sa, 1);
                 if (grow_bpu_buf(&ab->a_hi, &ab->a_cap_hi, a16bytes) != 0 ||
                     grow_bpu_buf(&ab->a_lo, &ab->a_cap_lo, a16bytes) != 0) {
                     fprintf(stderr, "s600_tae_mm_f16_batch: BPU A16 alloc "
@@ -1870,19 +1898,23 @@ int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
         if (jb->a_canon == i) {
             size_t abytes = (size_t)jb->M * (size_t)jb->K;
             struct tae_batch_abuf *ab = jb->abuf;
+            int need_lo = !(terms == 1 || terms == 2);
             split_activation(jb->a_f16, jb->M, jb->K, g_a_host, g_a_hi_host,
-                             g_a_lo_host, jb->sa);
+                             g_a_lo_host, jb->sa, need_lo);
             if (grow_bpu_buf(&ab->a_hi, &ab->a_cap_hi, abytes) != 0 ||
-                grow_bpu_buf(&ab->a_lo, &ab->a_cap_lo, abytes) != 0) {
+                (need_lo &&
+                 grow_bpu_buf(&ab->a_lo, &ab->a_cap_lo, abytes) != 0)) {
                 fprintf(stderr, "s600_tae_mm_f16_batch: BPU A alloc failed\n");
                 goto cleanup;
             }
             memcpy(ab->a_hi, g_a_hi_host, abytes);
-            memcpy(ab->a_lo, g_a_lo_host, abytes);
             hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ab->a_hi,
                                    (uint64_t)abytes, BPU_MEM_CLEAN);
-            hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ab->a_lo,
-                                   (uint64_t)abytes, BPU_MEM_CLEAN);
+            if (need_lo) {
+                memcpy(ab->a_lo, g_a_lo_host, abytes);
+                hb_bpu_mem_cache_flush((bpu_addr_t)(uintptr_t)ab->a_lo,
+                                       (uint64_t)abytes, BPU_MEM_CLEAN);
+            }
         }
         for (int t = 0; t < jb->nterms; ++t) {
             if (grow_bpu_buf(&jb->slot->out[t], &jb->slot->out_cap[t],
