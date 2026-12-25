@@ -1,0 +1,237 @@
+# S600 自逆向融合 VPU kernel（own toolchain）阶段报告
+
+日期: 2026-12-25 ｜ 作者: agent `isa` ｜ 工作树: `s600-ops`（HEAD `1322fd2`，只新增文件）
+
+## 0. 一句话结论
+
+- **已交付并板上闭环验证**：`silu_mul_f16`（`out = silu(gate) * up`，f16 三缓冲，
+  **单 VPU task**，覆盖 n=512…49152 全形状桶；n=3072 decode、n=49152 prefill
+  各一个 task），误差 max≈0.008–0.016 / mean≈2.3e-4（f16 1–2 ulp），
+  task 时长 ~0.17–0.20 ms（热路径）。接口：`include/s600own.h` +
+  `src/own/own_kernels.c`（自动编进 `libs600ops.a`）+ Python 生成器
+  `kernels/own/own_kernels.py`。
+- **已系统解出并验证可用的指令/模板原语**（全部来自自研发射器与板上实测，
+  无 hbdk/box64/x86）：f16x2/f32 二元 ALU、f16/f32 一元 ALU（含延迟调度）、
+  LD/ST、寄存器 MOV、f16→f32 CVT、SHUFFLE 下移（含块结构/上限/单位）、
+  模板 body 扩缩与双分支重定位、打包基础像（多 call）替换模板。
+- **未完成（诚实 blocker）**：RMSNorm / QK-Norm / RoPE / add_rmsnorm 的单核融合
+  都卡在同一个缺失原语：**把一个标量（行内归约结果）广播到寄存器所有 lane**。
+  已证明用现可用的 clamp 型 shuffle 无法构造广播（见 §5 数学说明），
+  且已排除 MOV bank/ureg/const 池等路径。VPU 的“广播/上移/index-shuffle”
+  编码尚未定位。详见 §5–§7。
+
+## 1. 交付文件
+
+| 文件 | 说明 |
+|---|---|
+| `kernels/own/own_asm.py` | 自研发射器：指令编码（ALU/unary/LD/ST/MOV/NOP）、`Skeleton` 模板生成（bin/unary 骨架，body 可扩缩、尾部和两处 BR 自动重定位）、自产 image/blob/patches/reloc、LZ4 解码、打包基础像 builder |
+| `kernels/own/own_kernels.py` | 融合核定义 + C 代码生成器（`--emit-c`）；当前：`silu_mul_f16` 5 个形状桶（512/1024/2048/4096/49152，中间 n 向上取桶） |
+| `kernels/own/own_run.c` | 开发用板端 runner：读 OWNK pack（image/blob/patches/reloc/bufs），支持 `--batch` |
+| `kernels/own/probe*.py` | 逆向探针（保留作证据：延迟/调度、CVT、shuffle、MOV、const 池等） |
+| `include/s600own.h` | 新 C API（不改现有头） |
+| `src/own/own_kernels.c` | 由 `own_kernels.py` 生成的静态表 + `s600_own_silu_mul_*` |
+| `tests/test_own_silu_mul.c` | 板端自测：全部桶 vs 双精度参考，打印 task_us |
+| `kernels/own/REPORT.md` | 本文件 |
+
+Makefile 的 `$(wildcard src/*/*.c)` 会自动把 `src/own/own_kernels.c` 编进
+`libs600ops.a`；无需改动任何现有文件。
+
+### C API（见 `include/s600own.h`）
+
+```c
+size_t s600_own_silu_mul_bufsize(int n);              /* 桶内每缓冲字节数 */
+int s600_own_silu_mul_make_n(int n, s600_kernel_t *out, uint8_t *img);
+int s600_own_silu_mul_make(s600_kernel_t *out, uint8_t *img);   /* n=3072 */
+```
+- 调用方提供 `img`（`S600_VPU_IMAGE_LEN` 字节，见 `s600vpu.h`），返回的
+  `s600_kernel_t` 的 blob/patches/reloc/bufs 指向静态表，image 指向 `img`；
+  `img` 需在 kernel 缓存/运行期间存活。
+- buffers 顺序 `[gate, up, out]`，各 `bufsize(n)` 字节（f16，256B 对齐，
+  out 不能 alias 输入；`n<=bufsize/2`，尾部 padding 也会被写）。
+- **reloc 非 NULL**（多核并发走 arena 路径已验证）；patches 非 NULL。
+- 同用户名/形状桶缓存一次即可；`s600_run()` 直接使用。
+
+## 2. 板上验证结果（`silu_mul_f16`）
+
+板子 `sunrise@192.168.100.167`，全部经 `/tmp/bpu_lock.sh` + `timeout`。
+`own_run`（probe15/16）逐包结果：
+
+| n (f16) | 桶 / 基础程序 | buffer | 实测 task_us | maxerr vs f32 ref | meanerr |
+|---:|---|---:|---:|---:|---:|
+| 512 | 自产 bin256 (1 call) | 1024 B | 482.69* | 0.0078125 | 2.07e-4 |
+| 1024 | 自产 bin512 (1 call) | 2048 B | 171.60 | 0.0078125 | 2.34e-4 |
+| 2048 | 自产 bin1024 (1 call) | 4096 B | 178.06 | 0.0078125 | 2.30e-4 |
+| 3072 | 打包 binary.mul#2048 (1 call) | 8192 B | 484.78* | 0.0078125 | 2.28e-4 |
+| 49152 | 打包 binary.mul#24576 (2 call) | 98304 B | 196.43 | 0.015625 | 2.30e-4 |
+
+`*` 为进程内第一个 kernel（含首次 open/绑定 ~3.8s wall 中的 task 计时也不稳），
+热路径看 171–196 µs。对照：现有路径 `f16.silu`(1 task) + `binary.mul`(1 task)
+= 2 tasks → 现在 1 task。
+
+`tests/test_own_silu_mul.c` 板上全量回归（2026-12-25 14:31，f16 随机
+`gate/up ∈ [-4,4]`，参考用 f64 算 `x/(1+exp(-x))*y`，`ALL OK`）：
+
+```
+OK   n=  512 buf=  1024 task_us= 483.51 maxerr=0.00974
+OK   n= 1024 buf=  2048 task_us= 184.30 maxerr=0.01108
+OK   n= 2048 buf=  4096 task_us= 171.28 maxerr=0.01085
+OK   n= 3072 buf=  8192 task_us= 180.00 maxerr=0.01174
+OK   n= 4096 buf=  8192 task_us= 173.38 maxerr=0.01255
+OK   n= 8192 buf= 98304 task_us= 178.31 maxerr=0.01428
+OK   n=49152 buf= 98304 task_us= 171.55 maxerr=0.01473
+ALL OK
+```
+（maxerr 为与 f64 参考的绝对误差，量级≈f16 1–2 ulp；任务时长分辨率受
+`/tmp/bpu_lock.sh` 与调度影响约 ±10µs。）
+
+## 3. 自研指令集知识（可复用资产）
+
+> 所有结论均有板端探针证据（probe1–16）；编码都在 `own_asm.py`。
+
+### 3.1 二元 ALU（f16x2 / f32）
+- `imm = (f16?0x20000000:0) | (Rb<<11) | Ra`（Ra/Rb: 6-bit 寄存器号，
+  f16x2 时 Ra/Rb 低位 lane 对），`op = (slot_byte<<16) | ((0x80|nib)<<8) | dst`
+  - nib: add=0, max=4, min=6, mul=8, sub=0xC；slot_byte: slot0..3 = 0x02/0x04/0x06/0x08。
+- 二元 ALU 延迟≈1（背靠背依赖可工作，probe1 逐位验证 f16x2 精确）。
+
+### 3.2 一元 ALU（f16x2 / f32）
+- f16: `imm = 0xA0113800 | src`（exp；其余 op 见 `own_asm.U16`），
+  `op = (slot_byte<<16) | 0x00028800 | dst`。f32: `imm = 0x80130000 | src`。
+- **有长延迟**：`UN` 后面紧跟 `ST`/消费会读到旧值（表现为“恒等”）。
+  实测留 8 条指令间隔（例如 4 LD + 4 NOP + 4 UN + 4 NOP + 4 ST）稳定；
+  `ST` 到寄存器写回之间要 ~7 条以上。按此调度后 f16 `exp` 误差 1e-3、`rec` 正常。
+- 之前“unary 在 bin shape 不生效/挂核”的根因是**延迟**与**错误地混用 f16un
+  config cmd**；用 bin shape 自带 cmd/config + 延迟调度后 unary 在 bin 族完全可用
+  （`silu_mul` 就用了 exp+rec）。
+
+### 3.3 访存 / 控制
+- LD: `imm=(word_off<<16)|addr_reg`，`op=(slot_byte<<24)|0x004400|dst`
+  （word_off 为 32-bit 字偏移，8-bit 有符号范围）。
+- ST: `imm=(word_off<<16)|src_reg`，`op=0x00004600|addr_reg`。
+- 模板：`text@0x1000`（ACU，固定）、`cmd@0x3000`、`template@0x3100`、
+  `rodata@0x4000`；bin 骨架 84 条（prologue 0..46, body 48..63, tail 65..83），
+  body 扩/缩 k 条时同步移动 tail 并重定位两处 BR（`build_image` 自动算）。
+- 普通 f16x2 ALU 在 bin config 下工作正常；**不要**把 f16un 的 cmd config 塞进
+  bin shape（会挂核）。
+
+### 3.4 SHUFFLE（`SHUFFLE_D16_dn` 立即数下移）
+- `imm = 0x10000000 | (delta16<<8) | src`，`op = 0x3a000e00 | dst`
+  （op 的 slot 位亦可）；结果：`out[i] = in[min(i + delta/4, 63)]`（**按 64 个
+  f16 分块、块内下移 + 末对 clamp**），`delta` 是 16-bit，单位 = 4 个 f16 槽。
+  `b1=0x2e` 的半粒度变体是 delta/8（可做 1 f16 移位：delta=0x08）。
+- 不能做环形/蝶形/上移/广播；`b1` 其他值不是 shuffle（乱值），`b3` 无作用
+  （只影响移位量高位）。`b1=0x0e`/`0x2e` 是唯一确认的两种。
+- 用 clamp 下移做**行内归约**：对 64-f16 块依次 shift+add 32,16,8,4,2,1
+  后 lane0 的权重恰好全 1（已数值模拟+板上验证可行性），但**其它 lane 是
+  “带 clamp 重复的后缀加权”**，无法直接当广播用。
+
+### 3.5 CVT / MOV / 其它
+- `CVT_FP16_FP32_RNI`: `imm=0x32800000|src`, `op=0x00000200|dst` →
+  把 256B 寄存器低 64 个 f16 转成 64 个 f32（板上验证：输出=a[0..63]）。
+  高半需另行 LD 到低半再转。
+- `CVT_FP32_FP16_RNI`: `imm=0x2b000000|src`, `op=0x00000200|dst`（未板上验证）。
+- `MOV reg←reg`：`imm=0x15400000|src`, `op=0x200|dst`（已用，probe10）。
+- `MOV imm→ureg` / `ureg→reg`：编码存在（probe 验证 imm 路径未改变值，
+  不能作为标量广播通道）；`VADD` 的 const 池操作数（imm bit21）读出恒 0。
+- 向量→ureg 的写回（`op=0x2e0`）会出错（probe11），不可用。
+- f16x2 常量 1.0：`exp(v6)`（v6 是骨架自带的 0 寄存器，probe1 已验证 v6=0）
+  稳定得到全 1.0，比依赖 rodata const 池可靠。
+
+## 4. 小形状快路径 vs 打包基础像
+
+- n ≤ 2048 f16：直接用逆向出的 shape 类（bin256/512/1024）**全新构造**
+  image（text/cmd/template/rodata 全自产），无捕获数据依赖。
+- n > 2048：自产打包器的 ACU text/cmd 是按 shape 捕获固化的（多 call / 循环
+  次数/DMA 配置随 N 变），重新生成 ACU text 不在当前范围内。做法：
+  `build_packed_kernel(base_bucket, template)`：
+  1. LZ4 解码 `vpu_progs.py` 里 `binary.mul` 桶的打包像（f32 3 缓冲程序，
+     与 f16 binary 共用 bin shape 类/模板 672）；
+  2. 从 cmd 的 `f0016000` 位置反推所有 cmd 块（`f00167f0` 等参数不动）；
+  3. 在像内空区（0x100 对齐）放新模板，改写每个 cmd 的 `PC` 两处寄存器；
+  4. 沿用捕获的 blob/patches/reloc/bufs（reloc 仍是 cmd PC 偏移，原地替换后
+     重定位语义不变）。
+  这套机制已验证 n=3072（1 call）和 n=49152（2 calls，桶 24576）。
+- 注意：`f16.binary.mul` 的大桶是用 hbdk4 直接编的，image 布局与我们不同
+  （找不到 config/模板）；`binary.mul` 才是我们解析的布局。中间桶
+  （3072/4096/6144/8192/12288/16384/32768）未逐桶验证，暂未启用。
+- 当前支持的 class：512 / 1024 / 2048 / 4096 / 49152；n 落在中间时向上取。
+- 排错记录：调试期间 `tests/test_own_silu_mul.c` 的 f16→f64 参考函数对
+  `e<15` 用了 `1u<<(e-15)`（负移位 UB），在板上得到巨大值后 `dexp` 的
+  `while(k>0)` 循环几乎无限，表现为“测试进程挂住、日志停在 s600_run 之后”。
+  这不是 BPU 挂核：s600_run 本身 rc=0；修正参考函数后 7 个 n 全部通过
+  （见 §2），已知-good 的 own_run 也一直正常。
+
+## 5. RMSNorm / QK-Norm / RoPE 的 blocker：标量广播
+
+RMSNorm 需要：行内 sum(x²) → rsqrt(mean+eps) → 把**该标量乘回行内每个
+元素**（再乘 weight）。前两步可做（shuffle 归约 + unary sqrt/rec，或用
+CVT 转 f32 累加），但最后一步要求“第 0 lane 的值 → 所有 lane”。
+
+已排除的路径：
+1. **clamp 型 shuffle 线性组合**：可证的：对任意由“下移 d 且末元素 clamp”
+   生成的非负/线性组合，末尾 lane 的系数对最后一个元素有特殊依赖，
+   不可能得到全 1 矩阵（更形式化：任何乘积/线性组合在尾部的权重向量
+   无法均匀）；实验也确认只有 lane0 是精确总和。
+2. **SHUFFLE 上移 / index / xor**：枚举了 op `b3`、`b1`（0x00..0x3f 稀疏采样）、
+   `imm` 高低字节，只找到 `0x0e`/`0x2e` 两种 down-shift；未找到 up/idx 编码。
+   `vpu_shuffle_up_*`/`vpu_shuffle_xor_*` 在 mnemonic 表里存在，说明硬件有
+   对应指令，只是编码未落入已捕获模板。
+3. **MOV/ureg/const 池**：向量→ureg 不通；const 池操作数恒 0；
+   MOV bank3 不是广播；L1 ST/LD 只能整 256B，做不出 64 份拷贝（偏移单位是
+   word=4B，且 LD 无 broadcast 模式）。
+4. **CVT**：可做 f16↔f32，但解决不了跨 lane 广播。
+
+因此本题**单核 RMSNorm 只差广播原语**；一旦找到 up-shift/index-shuffle 或
+“标量广播”编码，现有发射器 + 归约 + rsqrt + scale 就能直接拼出一个 kernel。
+备选工程方案（按代价）：(a) 2-task：task1 行归约出 `rows` 个 rsqrt 值；
+task2 若 host 能把行标量展开成 rows×D 再乘（多一个展开 task 或 host 预展开，
+仅适合权重类常量，不适合动态 rstd）；(b) 继续在捕获模板里反推
+`SHUFFLE_D16_up`/`idx` 或 f32 归约+广播的 head 模板（`p2_layernorm_f16.hbm`
+里有 1832B 的 f16 layer-norm head 模板，其 epilogue 后半段就是归约/反广播
+模式，值得下一步专门攻）。
+
+## 6. 剩余融合清单（1893 → ~300 tasks/token）
+
+按 Qwen3-0.6B 单 token（decode）粗估（现有 7-op 级）：
+- 113× RMSNorm（7 op→1）= ~790 → 113 task：需要 §5 广播。
+- 28× SiLU+Mul（当前 silu task + mul task = 2→1）：**已解决**（本交付）。
+- 28× RoPE：`q*cos + rot(q)*sin`：需要半区交换/符号（常数 mask 可由 rodata
+  给出；交换同样卡广播/上移；若允许 host 预展开 cos/sin 且把 q 的 lo/hi
+  分别放两个输入流，可用两个 3-buffer kernel 完成，但仍是 2 task）。
+- 28× qk_norm（D=128 RMSNorm）：同 §5。
+- 28× add_rmsnorm：同 §5。
+- 剩余大项是 attention/softmax/KV：不在 VPU 点/行内算子范围（TAE/其它人）。
+- 结论：在广播原语到手前，能做到的是**所有逐元素融合**（silu_mul 已做；
+  其它 elementwise 链可用同一 `Skeleton`/打包基座生成），行归约类融合
+  （rmsnorm/qk_norm/add_rmsnorm/rope 的旋转）都等 §5。
+
+## 7. Triton / LLVM 路线评估（简述）
+
+- hbdk4 是闭源后端；Triton 到 VPU 需要自写 LLVM target（指令选择/寄存器
+  分配/ACU 调度器/打包 flatbuffer 输出），工作量和维护成本远高于当前
+  表驱动发射器；本次已证明 **只要知道指令编码，用 200 行 Python 就能发
+  任意模板并替换到打包程序里**，且可精确控制 NOP 延迟。
+- 我们真正缺的不是编译器框架，而是**少数缺失指令的编码**（广播/上移/
+  index shuffle，可能还有 CVT 高半）。建议继续“捕获模板 → 差分/探针 →
+  编码入库”的路线；若后续要支持任意新 op，再考虑把 `own_asm` 的
+  Skeleton/调度器抽象成小型 IR + 线性扫描调度（延迟表已知）。
+- 当前 `own_asm` 已把指令编码、模板扩缩、分支重定位、打包基像替换做成
+  可复用层；新逐元素核（如 silu 变体、cast、add）基本只写 body。
+
+## 8. flow / 复现
+
+Host 生成：
+```bash
+python3 kernels/own/own_kernels.py --emit-c src/own/own_kernels.c
+```
+板上测试（板端需有 `~/s600-ops` 预构建）：
+```bash
+gcc -O2 -I$HOME/s600-ops/include -I. -o test_own_silu_mul \
+    test_own_silu_mul.c own_kernels.c $HOME/s600-ops/libs600ops.a \
+    -L/usr/hobot/lib -lbpu -lm -pthread -Wl,-rpath,/usr/hobot/lib
+timeout 120 /tmp/bpu_lock.sh ./test_own_silu_mul        # 全桶
+timeout 40  /tmp/bpu_lock.sh ./test_own_silu_mul 3072   # 单 n
+```
+> 板上注意：始终用 `timeout N /tmp/bpu_lock.sh ...`，不要 `kill -9`；
+> 若 timeout 杀掉进程后锁目录残留（trap 未执行），先确认无 BPU 进程再
+> `rmdir /tmp/bpu.lock`（团队已遇到并处理）。
