@@ -1785,12 +1785,11 @@ decode 23µs/层（6 倍优于 scatter）。TAE 侧新增：
   写 out 后 CLEAN；布局 `[16,M,Lpad]` 或 `[M,16,Lpad]`（`*_token_major`），
   `Lpad` 用 `s600_own_softmax_lpad(T,kv)`（T=16 时 next_pow2(max(256,kv))）。
   `tests/test_tae_bmm_tm.c` 已串起 `s600_tae_bmm_qk_gqa_tm_pad` →
-  16×`s600_own_softmax_run`（每 head `[M,Lpad]`）→
+  `s600_own_softmax_heads_run`（head-batched，`[H,T,Lpad]` 一次调用）→
   `s600_tae_bmm_pv_gqa_tm_pad`：M=16,L=16,Lpad=256 对 CPU attention
-  **relL2=3.17e-5 maxabs=1.66e-4 PASS**；其中 softmax 16 heads 共
-  **2563µs**（159µs/head）是当前 prefill attention 最大单项；QK/PV 仍是
-  host 量化（读 device 输入 + 上传 3-slot），host 0 仍需 quant/own 出
-  int8 A/B（或 head-batched softmax 降低 softmax 开销）。
+  **relL2=3.17e-5 maxabs=1.66e-4 PASS**；head-batched softmax 16 heads 共
+  **522µs/层**（原 16×159µs=2563µs 降 4.9×）；QK/PV 仍是 host 量化（读
+  device 输入 + 上传 3-slot），host 0 仍需 quant/own 出 int8 A/B。
 - **新 shape 动态注册**- **新 shape 动态注册**：`s600_tae_i8_register_shape(desc)`（线程安全/幂等/
   冲突拒绝）；`src/tae/tae_i8_newdata.c`（acu-shape 生成，4 个 N=4096/6144
   compact shape，共 569KB）通过 `s600__tae_i8_newdata_register()` 注册；

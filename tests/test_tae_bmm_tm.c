@@ -438,7 +438,9 @@ static int test_prefill_pv_tm(s600_ctx *ctx, int M, int L, int f16, int out_tm)
 
 static int test_prefill_multi(int M, int L, int Lpad)
 {
-    int Lp = s600_own_softmax_available() ? s600_own_softmax_lpad(M, L) : Lpad;
+    int Lp = s600_own_softmax_available()
+                 ? s600_own_softmax_heads_lpad(M, 16, L)
+                 : Lpad;
     if (Lp > 0)
         Lpad = Lp;
     s600_ctx *mc[2] = {0, 0};
@@ -540,7 +542,7 @@ static int test_prefill_chain(s600_ctx *ctx, int M, int L)
         printf("  chain softmax unavailable, skipped\n");
         return 0;
     }
-    int Lpad = s600_own_softmax_lpad(M, L);
+    int Lpad = s600_own_softmax_heads_lpad(M, 16, L);
     if (Lpad <= 0) {
         printf("  chain unsupported M=%d L=%d\n", M, L);
         return 0;
@@ -570,19 +572,15 @@ static int test_prefill_chain(s600_ctx *ctx, int M, int L)
         (size_t)M * 16 * 128 * 4, BPU_CACHEABLE);
     memset(scores, 0, sb);
     memset(probs, 0, sb);
-    size_t pbytes = s600_own_softmax_slice_bufsize(M, L);
+    size_t pbytes = s600_own_softmax_heads_slice_bufsize(M, 16, L);
     void *param = (void *)(uintptr_t)hb_bpu_mem_alloc(pbytes, BPU_CACHEABLE);
     float scale = 0.088388f;
     int rc = s600_tae_bmm_qk_gqa_tm_pad(ctx, M, L, Lpad, qdev, kdev, 1, 1,
                                         scale, scores, 0);
     double sm_us = 0.0;
-    for (int h = 0; h < 16 && rc == 0; ++h) {
-        double us = 0.0;
-        rc = s600_own_softmax_run(ctx, scores + (size_t)h * M * Lpad,
-                                  probs + (size_t)h * M * Lpad, param, M, L,
-                                  0, &us);
-        sm_us += us;
-    }
+    if (rc == 0)
+        rc = s600_own_softmax_heads_run(ctx, scores, probs, param, M, 16, L,
+                                        0, &sm_us);
     if (rc == 0)
         rc = s600_tae_bmm_pv_gqa_tm_pad(ctx, M, L, Lpad, probs, 0, vdev, 1,
                                         out, NULL, 1);
