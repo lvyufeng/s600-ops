@@ -78,6 +78,21 @@ at `0x0e0=buf1.bytes`, `0x138=buf0.bytes`, `0x190=N*16`, `0x1e8=buf2.bytes`,
 `0x260=ACU text bytes`; layout defaults `ro_off=0xa0bc0`,
 `acu_off=ro_off+16*N`, `image_len=max(0x150000, align_up(end,0x10000))`.
 
+### Compact layout and per-channel quantInfo scales
+
+`AcuEmitter.emit(M,K,N, scales=None, compact=False)`:
+- `scales`: optional list/array of N floats written into each channel's
+  quantInfo `q[1]` (`sumin_scale`).  The TAE kernel multiplies each raw output
+  column by it (board-verified: output = `raw_int8_dot * scales[n]` exactly).
+  Used by w8 per-channel weight scales; with `q[1] = w_scale[n] * a_scale` a
+  fixed activation scale can be folded in as well.
+- `compact=True`: puts `.rodata` at `0x1000` and ACU text right after it
+  (`acu_off = align(ro_off + 16*N, 0x100)`), shrinking `1,1024,1024` from
+  1,376,256B to 36,864B and rebuilding blob/patches with the new image deltas.
+  Board-verified relL2=0; ACU text holds no absolute image addresses (only
+  blob `IMG*` patches carry ro_off/acu_off), so compaction is safe.  Default
+  remains non-compact so `--self-test` keeps byte-exact IR comparisons.
+
 ### Validated / known limits (stage 1)
 - All 12 existing Qwen i8 shapes: image + blob **byte-identical** to the
   captured IRs (`acu_emit.py --self-test`), board probe `relL2=0`.
@@ -143,7 +158,14 @@ VPU call sequences with their command blocks/templates.
 new_block_addr)` (alias `add_vpu_call`) copies an existing command block to a
 new image address and inserts a 4-insn VPU call after ACU instruction
 `after_idx`, updating ACU text size (`blob 0x260`), `@VCMD4` and `@VTEXT*`
-reloc entries.  `add_segments(base_name, inserts, new_name)` applies several
+reloc entries.  New block addresses default past the VPU template area
+(`vpu_text_off+vpu_text_len`); pass an explicit `new_block_addr` only if it
+does not overlap.  `sync=True` on an insert appends S1
+{1,4,0x4000,0x10000} after the call (required if a following ACU/TAE phase
+depends on the VPU result).  The emitter now also pads ACU text to an even
+instruction count (16-byte multiple) with FLAG(0) before the trailing S4
+flags; odd text lengths take ~23.7ms and may corrupt results (llc-isa board
+probe).  `add_segments(base_name, inserts, new_name)` applies several
 inserts (positions refer to the original program) for a multi-phase
 ACU→VPU→ACU→VPU super-task.
 
@@ -152,12 +174,16 @@ after call1/call2/call3/call4, or call1+call3) all keep the float output
 bit-exact (`bitdiff=0/4096`) and 100-iter avg time goes from 0.159ms (base)
 to 0.163ms with **two extra VPU calls** (+~2µs/call; 20-iter runs 0.172–0.180ms).
 `mid_c1_slot0_and_c3_slot1` is the verified ACU→VPU→ACU→VPU sample.
-Inserts **after the final FIN/init tail** are unsafe: one call ran without
-visible cost, two back-to-back slot0/slot1 calls hung, and inserting the
-SYNC_REQ/SYNC_WAIT barrier triplet there stalled ~23.7ms (timeout-like).
-Do not invent sync sequences at the tail: place VPU phases between TAE
-batches and reuse the native S1/S2 context until llc-isa finalizes the
-FLAG/SYNC semantics.
+The earlier "plus2 hangs" was a **probe bug**: `test_tae_emit_probe.c` had
+`s600_reloc_t relocs[16]` and silently dropped the last 2 of 18 relocs for
+two extra calls; with `relocs[64]` the byte-identical `vpu2_none`/plus2 image
+passes at 0.234/0.237ms (`bitdiff=0/4096`).  The earlier 23.7ms barrier runs
+were partly odd text length (384 + 8 + 3 = 1411 instructions) and have been
+re-verified with pads: a barrier itself is ~0.197ms with even length.  S1
+after a VPU call is a real wait (deleting it makes results wrong), so use
+`sync=True` for dependent phases.  The exact FLAG/SYNC set semantics are
+being finalized by llc-isa in `docs/acu_isa.md`; until then reuse the native
+S1/S2 context from mm64.
 
 ### Pending hybrid work
 - ACU↔VPU sync/barrier protocol: llc-isa has identified flag groups

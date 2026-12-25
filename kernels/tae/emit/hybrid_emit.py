@@ -200,10 +200,14 @@ class HybridEmitter:
         imms = _u32s(p["acu_imms_b64"])
         toks = {int(k): list(v) for k, v in p.get("acu_tokens", {}).items()}
         blocks = [dict(b) for b in p["vpu_cmd"]]
-        max_end = max((b["addr"] + b["size"] for b in blocks), default=0xA9400)
+        lay0 = p["layout"]
+        vt_end = lay0.get("vpu_text_off", 0) + lay0.get("vpu_text_len", 0)
+        max_end = max(
+            [vt_end] + [b["addr"] + b["size"] for b in blocks])
         next_addr = (max_end + 0xFF) & ~0xFF
         # Apply highest positions first so lower original indices stay valid.
         todo = sorted(inserts, key=lambda d: -int(d["after_idx"]))
+        S1 = [0x1, 0x4, 0x4000, 0x10000]
         for spec in todo:
             src_block = int(spec.get("src_block", 3))
             pos = int(spec["after_idx"]) + 1
@@ -220,13 +224,40 @@ class HybridEmitter:
             call_ops = [0xF8C10000 | base, 0xF8C10001 | base,
                         0xF8C10003 | base, 0xF8C10040 | (base >> 4)]
             call_imms = [ctrl, encode_token(0, blk["addr"]), 1, 1]
+            add_ops = list(call_ops)
+            add_imms = list(call_imms)
+            toks_add = [(1, [0, blk["addr"]])]
+            sync = spec.get("sync")
+            if sync in (True, "S1") or spec.get("sync_after"):
+                for bit in S1:
+                    add_ops.append(0xfc000000)
+                    add_imms.append(bit)
+            nadd = len(add_ops)
             new_toks = {}
             for i, v in toks.items():
-                new_toks[i + (4 if i >= pos else 0)] = v
-            new_toks[pos + 1] = [0, blk["addr"]]
+                new_toks[i + (nadd if i >= pos else 0)] = v
+            for rel, tok in toks_add:
+                new_toks[pos + rel] = tok
             toks = new_toks
-            ops = ops[:pos] + call_ops + ops[pos:]
-            imms = imms[:pos] + call_imms + imms[pos:]
+            ops = ops[:pos] + add_ops + ops[pos:]
+            imms = imms[:pos] + add_imms + imms[pos:]
+        # The TAE hardware/runtime requires ACU text length to be a multiple
+        # of 16 bytes (i.e. an even number of 8-byte instructions).  Odd
+        # lengths take ~23.7 ms and may corrupt results (llc-isa board probe).
+        # Pad with FLAG(0) before the trailing S4 flags when needed.
+        if len(ops) & 1:
+            pad_op = 0xfc000000
+            pad_imm = 0
+            s4 = [0x400, 0x800, 0x4000000, 0x8000000]
+            at = len(ops)
+            if (len(ops) >= 4 and
+                    all(ops[-4 + k] == 0xfc000000 and
+                        imms[-4 + k] == s4[k] for k in range(4))):
+                at = len(ops) - 4
+            # shift tokens after padding point
+            toks = {i + (1 if i >= at else 0): v for i, v in toks.items()}
+            ops = ops[:at] + [pad_op] + ops[at:]
+            imms = imms[:at] + [pad_imm] + imms[at:]
         p["vpu_cmd"] = blocks
         p["acu_ops_b64"] = base64.b64encode(
             struct.pack("<%dI" % len(ops), *ops)).decode("ascii")

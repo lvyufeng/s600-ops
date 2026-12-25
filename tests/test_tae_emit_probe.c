@@ -33,7 +33,7 @@ typedef struct {
     size_t nbufs;
     s600_patch_t patches[64];
     size_t npatches;
-    s600_reloc_t relocs[16];
+    s600_reloc_t relocs[64];
     size_t nrelocs;
 } meta_t;
 
@@ -102,7 +102,7 @@ static int parse_meta(const char *path, meta_t *m)
         } else if (!strcmp(k, "reloc")) {
             unsigned off, kind;
             if (sscanf(line, "%*s %u %u", &off, &kind) == 2 &&
-                m->nrelocs < 16) {
+                m->nrelocs < 64) {
                 s600_reloc_t *r = &m->relocs[m->nrelocs++];
                 r->off = off;
                 r->kind = kind;

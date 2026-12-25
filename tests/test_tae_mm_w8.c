@@ -264,10 +264,128 @@ static int test_f16_helpers(s600_ctx *ctx)
            rel, rel < 2e-2 ? "OK" : "FAIL");
     if (!(rel < 2e-2))
         fail = 1;
+    s600_tae_mm_w8_weight_t *wsc = NULL;
+    if (s600_tae_mm_w8_weight_bind_scaled(
+            K, N, (const int8_t *)s600_tae_mm_w8_weight_dev(whd), ws,
+            &wsc) == 0 &&
+        wsc) {
+        float *sc = (float *)malloc((size_t)N * sizeof(float));
+        float *sc2 = (float *)malloc((size_t)N * sizeof(float));
+        if (s600_tae_mm_w8_f32out(ctx, 1, K, N, ai, wsc, sc, NULL) != 0)
+            fail = 1;
+        s600_tae_mm_w8_scale_f32(sc, sc2, 1, N, as, NULL);
+        double dmax = 0.0;
+        for (int n = 0; n < N; ++n) {
+            double d = fabs((double)sc2[n] - (double)out[n]);
+            if (d > dmax)
+                dmax = d;
+        }
+        printf("  bind_scaled vs prepare_f16_scaled maxdiff=%.3e %s\n", dmax,
+               dmax < 1e-4 ? "OK" : "FAIL");
+        if (dmax >= 1e-4)
+            fail = 1;
+        free(sc);
+        free(sc2);
+        s600_tae_mm_w8_weight_free(wsc);
+    } else {
+        printf("  bind_scaled failed\n");
+        fail = 1;
+    }
+    s600_tae_mm_w8_weight_t *wasc = NULL;
+    if (s600_tae_mm_w8_weight_prepare_f16_scaled_ascale(
+            K, N, wh, 0, as[0], &wasc) == 0 && wasc) {
+        float *out2 = (float *)malloc((size_t)N * sizeof(float));
+        if (s600_tae_mm_w8_f32out(ctx, 1, K, N, ai, wasc, out2, NULL) != 0)
+            fail = 1;
+        double dmax = 0.0;
+        for (int n = 0; n < N; ++n) {
+            double d = fabs((double)out2[n] - (double)out[n]);
+            if (d > dmax)
+                dmax = d;
+        }
+        printf("  scaled_ascale vs per-row+postscale maxdiff=%.3e %s\n",
+               dmax, dmax < 1e-4 ? "OK" : "FAIL");
+        if (dmax >= 1e-4)
+            fail = 1;
+        free(out2);
+        s600_tae_mm_w8_weight_free(wasc);
+    } else {
+        printf("  scaled_ascale prepare failed\n");
+        fail = 1;
+    }
     s600_tae_mm_w8_weight_free(whd);
     free(ws);
     free(a); free(w); free(ah); free(wh); free(ai); free(as);
     free(raw); free(out);
+    return fail;
+}
+
+static int test_scaled(s600_ctx *ctx)
+{
+    const int K = 1024, N = 1024;
+    size_t an = (size_t)K, bn = (size_t)K * N;
+    float *a = (float *)malloc(an * sizeof(float));
+    float *w = (float *)malloc(bn * sizeof(float));
+    uint16_t *ah = (uint16_t *)malloc(an * 2);
+    uint16_t *wh = (uint16_t *)malloc(bn * 2);
+    int8_t *ai = (int8_t *)malloc(an);
+    float *as = (float *)malloc(sizeof(float));
+    float *scaled = (float *)malloc((size_t)N * sizeof(float));
+    float *out = (float *)malloc((size_t)N * sizeof(float));
+    if (!a || !w || !ah || !wh || !ai || !as || !scaled || !out)
+        return 1;
+    uint64_t seed = 0x13579bdf2468aceull;
+    for (size_t i = 0; i < an; ++i) {
+        a[i] = urand(&seed) * 2.0f - 1.0f;
+        _Float16 h = (_Float16)a[i];
+        memcpy(&ah[i], &h, 2);
+    }
+    for (size_t i = 0; i < bn; ++i) {
+        w[i] = (urand(&seed) * 2.0f - 1.0f) * 0.1f;
+        _Float16 h = (_Float16)w[i];
+        memcpy(&wh[i], &h, 2);
+    }
+    s600_tae_mm_w8_weight_t *whd = NULL;
+    int fail = 0;
+    if (s600_tae_mm_w8_weight_prepare_f16_scaled(K, N, wh, 0, &whd) != 0 ||
+        !whd) {
+        printf("  scaled weight prepare failed\n");
+        return 1;
+    }
+    if (!s600_tae_mm_w8_output_is_scaled(whd)) {
+        printf("  output_is_scaled wrong\n");
+        fail = 1;
+    }
+    const s600_kernel_t *k1 = s600_tae_mm_w8_weight_kernel(whd, 1);
+    const s600_kernel_t *k16 = s600_tae_mm_w8_weight_kernel(whd, 16);
+    printf("  scaled compact kernels: M1 img=%zu M16 img=%zu\n",
+           k1 ? k1->image_len : 0, k16 ? k16->image_len : 0);
+    if (!k1 || !k16 || k1->image_len > 128 * 1024 ||
+        k16->image_len > 128 * 1024)
+        fail = 1;
+    if (s600_tae_mm_w8_quant_a_f16(1, K, ah, 1, ai, as) != 0)
+        fail = 1;
+    if (s600_tae_mm_w8_f32out(ctx, 1, K, N, ai, whd, scaled, NULL) != 0)
+        fail = 1;
+    /* scaled handle output already includes w_scale[n]; only a_scale[0]. */
+    s600_tae_mm_w8_scale_f32(scaled, out, 1, N, as, NULL);
+    double e = 0.0, s = 0.0;
+    for (int n = 0; n < N; ++n) {
+        double ref = 0.0;
+        for (int k = 0; k < K; ++k)
+            ref += (double)a[k] * (double)w[(size_t)k * N + n];
+        double d = (double)out[n] - ref;
+        e += d * d;
+        s += ref * ref;
+    }
+    double rel = sqrt(e / (s + 1e-300));
+    printf("  scaled compact w8 (per-channel w in rodata + row a_scale): "
+           "relL2=%.3e %s\n", rel, rel < 2e-2 ? "OK" : "FAIL");
+    if (!(rel < 2e-2))
+        fail = 1;
+    s600_tae_mm_w8_weight_free(whd);
+    free(a); free(w); free(ah); free(wh); free(ai); free(as);
+    free(scaled); free(out);
     return fail;
 }
 
@@ -416,6 +534,7 @@ int main(void)
     fail |= test_scale(ctx);
     fail |= test_quant(ctx);
     fail |= test_f16_helpers(ctx);
+    fail |= test_scaled(ctx);
     fail |= test_dev_zero_copy(ctx);
     fail |= test_graph(ctx);
     s600_close(ctx);

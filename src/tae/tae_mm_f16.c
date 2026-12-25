@@ -2229,11 +2229,139 @@ cleanup:
 /* scales afterwards: true_C[m,n] = raw_C[m,n] * a_scale[m] * w_scale[n]. */
 /* ------------------------------------------------------------------ */
 
+struct w8_scaled_kern {
+    s600_kernel_t kern;
+    uint8_t *image;
+    uint8_t *blob;
+    s600_patch_t *patches;
+    char name[64];
+};
+
 struct s600_tae_mm_w8_weight {
     int K, N;
     int8_t *b_dev;   /* K x N int8, row-major (kernel buffer 0 layout) */
     int owns_b;      /* 1: allocated by prepare(); 0: bound to caller */
+    int scaled_output; /* 1: kernel rodata q[1]=w_scale, output already
+                        * multiplied by w_scale[n]; only a_scale remains */
+    struct w8_scaled_kern *scaled_m1;
+    struct w8_scaled_kern *scaled_m16;
 };
+
+static void w8_free_scaled_kern(struct w8_scaled_kern *sk)
+{
+    if (!sk)
+        return;
+    free(sk->image);
+    free(sk->blob);
+    free(sk->patches);
+    free(sk);
+}
+
+/* Build a compact per-weight kernel image: copy the Qwen i8 kernel's ACU
+ * text and rodata into a small image (rodata @0x1000) and write per-channel
+ * scales into quantInfo q[1] (sumin_scale).  The TAE kernel then multiplies
+ * each raw output column by scales[n].  Derived from the static kernel's
+ * *_IMG patches (kinds 4/5/6 with buf < 0 give the rodata/ACU offsets). */
+static struct w8_scaled_kern *w8_build_scaled_kern(const s600_kernel_t *base,
+                                                   int M, int K, int N,
+                                                   const float *scales)
+{
+    if (!base || !base->image || !base->blob || base->blob_len < 0x264)
+        return NULL;
+    uint64_t ro = 0, acu = 0;
+    int has_ro = 0, has_acu = 0;
+    for (size_t i = 0; i < base->npatches; ++i) {
+        const s600_patch_t *p = &base->patches[i];
+        if (p->kind < S600_PATCH_IMGDEV || p->kind > S600_PATCH_IMGADDR ||
+            p->buf >= 0)
+            continue;
+        if (!has_ro) {
+            ro = p->delta;
+            has_ro = 1;
+        } else if (p->delta != ro && (!has_acu || p->delta < acu)) {
+            acu = p->delta;
+            has_acu = 1;
+        }
+    }
+    if (!has_ro || !has_acu || acu < ro)
+        return NULL;
+    if (has_ro && has_acu && acu < ro) {
+        uint64_t t = ro;
+        ro = acu;
+        acu = t;
+    }
+    if (ro > acu) {
+        uint64_t t = ro;
+        ro = acu;
+        acu = t;
+    }
+    uint32_t text_bytes = 0;
+    memcpy(&text_bytes, base->blob + 0x260, 4);
+    size_t ro_len = 16u * (size_t)N;
+    if (ro + ro_len > base->image_len ||
+        acu + (size_t)text_bytes > base->image_len || text_bytes == 0)
+        return NULL;
+    size_t new_ro = 0x1000;
+    size_t new_acu = (new_ro + ro_len + 0xFFu) & ~(size_t)0xFFu;
+    size_t new_len = (new_acu + text_bytes + 0xFFFu) & ~(size_t)0xFFFu;
+    if (new_len < 0x2000)
+        new_len = 0x2000;
+    struct w8_scaled_kern *sk = (struct w8_scaled_kern *)calloc(1, sizeof(*sk));
+    if (!sk)
+        return NULL;
+    sk->image = (uint8_t *)calloc(1, new_len);
+    sk->blob = (uint8_t *)malloc(base->blob_len);
+    sk->patches = (s600_patch_t *)malloc(
+        (base->npatches ? base->npatches : 1) * sizeof(s600_patch_t));
+    if (!sk->image || !sk->blob || !sk->patches) {
+        w8_free_scaled_kern(sk);
+        return NULL;
+    }
+    memcpy(sk->image + new_ro, base->image + ro, ro_len);
+    memcpy(sk->image + new_acu, base->image + acu, text_bytes);
+    for (int n = 0; n < N; ++n) {
+        float v = scales ? scales[n] : 1.0f;
+        memcpy(sk->image + new_ro + (size_t)n * 16 + 4, &v, 4);
+    }
+    memcpy(sk->blob, base->blob, base->blob_len);
+    for (size_t i = 0; i < base->npatches; ++i) {
+        sk->patches[i] = base->patches[i];
+        s600_patch_t *p = &sk->patches[i];
+        if (p->kind >= S600_PATCH_IMGDEV &&
+            p->kind <= S600_PATCH_IMGADDR && p->buf < 0) {
+            if (p->delta == ro)
+                p->delta = new_ro;
+            else if (p->delta == acu)
+                p->delta = new_acu;
+        }
+    }
+    sk->kern.name = sk->name;
+    sk->kern.blob = sk->blob;
+    sk->kern.blob_len = base->blob_len;
+    sk->kern.image = sk->image;
+    sk->kern.image_len = new_len;
+    sk->kern.bufs = base->bufs;
+    sk->kern.nbufs = base->nbufs;
+    sk->kern.patches = sk->patches;
+    sk->kern.npatches = base->npatches;
+    sk->kern.reloc = base->reloc;
+    sk->kern.nreloc = base->nreloc;
+    snprintf(sk->name, sizeof(sk->name), "w8s_m%d_k%d_n%d_%p", M, K, N,
+             (void *)sk);
+    return sk;
+}
+
+static const s600_kernel_t *w8_kernel_for(
+    const struct s600_tae_mm_w8_weight *ww, int M, int K, int N)
+{
+    if (M != 1 && M != 16)
+        return NULL;
+    if (ww->scaled_output) {
+        struct w8_scaled_kern *sk = M == 1 ? ww->scaled_m1 : ww->scaled_m16;
+        return sk ? &sk->kern : NULL;
+    }
+    return find_kernel(M, K, N);
+}
 
 int s600_tae_mm_w8_weight_prepare(int K, int N, const int8_t *b_i8, int b_nk,
                                   s600_tae_mm_w8_weight_t **out)
@@ -2329,6 +2457,116 @@ int s600_tae_mm_w8_weight_prepare_f16(int K, int N,
     return 0;
 }
 
+int s600_tae_mm_w8_weight_bind_scaled(int K, int N, const int8_t *b_dev,
+                                      const float *w_scale,
+                                      s600_tae_mm_w8_weight_t **out)
+{
+    if (!b_dev || !w_scale || !out || K <= 0 || N <= 0)
+        return -1;
+    struct s600_tae_mm_w8_weight *ww =
+        (struct s600_tae_mm_w8_weight *)calloc(1, sizeof(*ww));
+    if (!ww)
+        return -1;
+    ww->K = K;
+    ww->N = N;
+    ww->b_dev = (int8_t *)b_dev;
+    ww->owns_b = 0;
+    const s600_kernel_t *b1 = find_kernel(1, K, N);
+    const s600_kernel_t *b16 = find_kernel(16, K, N);
+    if (b1) {
+        ww->scaled_m1 = w8_build_scaled_kern(b1, 1, K, N, w_scale);
+        if (!ww->scaled_m1)
+            goto fail;
+    }
+    if (b16) {
+        ww->scaled_m16 = w8_build_scaled_kern(b16, 16, K, N, w_scale);
+        if (!ww->scaled_m16)
+            goto fail;
+    }
+    if (!b1 && !b16)
+        goto fail;
+    ww->scaled_output = 1;
+    *out = (s600_tae_mm_w8_weight_t *)ww;
+    return 0;
+fail:
+    w8_free_scaled_kern(ww->scaled_m1);
+    w8_free_scaled_kern(ww->scaled_m16);
+    free(ww);
+    return -1;
+}
+
+static int w8_prepare_f16_scaled_impl(int K, int N,
+                                      const uint16_t *b_f16, int b_nk,
+                                      float a_scale,
+                                      s600_tae_mm_w8_weight_t **out)
+{
+    if (!b_f16 || !out || K <= 0 || N <= 0 || !(a_scale > 0.0f))
+        return -1;
+    s600_tae_mm_w8_weight_t *w = NULL;
+    float *scales = NULL;
+    if (s600_tae_mm_w8_weight_prepare_f16(K, N, b_f16, b_nk, &w,
+                                           &scales) != 0 ||
+        !w || !scales)
+        return -1;
+    for (int n = 0; n < N; ++n)
+        scales[n] *= a_scale;
+    struct s600_tae_mm_w8_weight *ww = (struct s600_tae_mm_w8_weight *)w;
+    const s600_kernel_t *b1 = find_kernel(1, K, N);
+    const s600_kernel_t *b16 = find_kernel(16, K, N);
+    if (b1) {
+        ww->scaled_m1 = w8_build_scaled_kern(b1, 1, K, N, scales);
+        if (!ww->scaled_m1)
+            goto fail;
+    }
+    if (b16) {
+        ww->scaled_m16 = w8_build_scaled_kern(b16, 16, K, N, scales);
+        if (!ww->scaled_m16)
+            goto fail;
+    }
+    if (!b1 && !b16)
+        goto fail;
+    ww->scaled_output = 1;
+    free(scales);
+    *out = w;
+    return 0;
+fail:
+    free(scales);
+    w8_free_scaled_kern(ww->scaled_m1);
+    w8_free_scaled_kern(ww->scaled_m16);
+    s600_tae_mm_w8_weight_free(w);
+    return -1;
+}
+
+int s600_tae_mm_w8_weight_bind_scaled_ascale(
+    int K, int N, const int8_t *b_dev, const float *w_scale, float a_scale,
+    s600_tae_mm_w8_weight_t **out)
+{
+    if (!w_scale || !(a_scale > 0.0f))
+        return -1;
+    float *sc = (float *)malloc((size_t)N * sizeof(float));
+    if (!sc)
+        return -1;
+    for (int n = 0; n < N; ++n)
+        sc[n] = w_scale[n] * a_scale;
+    int rc = s600_tae_mm_w8_weight_bind_scaled(K, N, b_dev, sc, out);
+    free(sc);
+    return rc;
+}
+
+int s600_tae_mm_w8_weight_prepare_f16_scaled(int K, int N,
+                                             const uint16_t *b_f16, int b_nk,
+                                             s600_tae_mm_w8_weight_t **out)
+{
+    return w8_prepare_f16_scaled_impl(K, N, b_f16, b_nk, 1.0f, out);
+}
+
+int s600_tae_mm_w8_weight_prepare_f16_scaled_ascale(
+    int K, int N, const uint16_t *b_f16, int b_nk, float a_scale,
+    s600_tae_mm_w8_weight_t **out)
+{
+    return w8_prepare_f16_scaled_impl(K, N, b_f16, b_nk, a_scale, out);
+}
+
 int s600_tae_mm_w8_quant_a_f16(int M, int K, const uint16_t *a_f16,
                                int per_row, int8_t *a_i8, float *a_scale)
 {
@@ -2409,6 +2647,8 @@ void s600_tae_mm_w8_weight_free(s600_tae_mm_w8_weight_t *w)
         return;
     if (ww->owns_b && ww->b_dev)
         tae_bpu_free(ww->b_dev, (size_t)ww->K * (size_t)ww->N);
+    w8_free_scaled_kern(ww->scaled_m1);
+    w8_free_scaled_kern(ww->scaled_m16);
     free(ww);
 }
 
@@ -2425,7 +2665,7 @@ int s600_tae_mm_w8_f32out(s600_ctx *ctx, int M, int K, int N,
         (const struct s600_tae_mm_w8_weight *)w;
     if (K != ww->K || N != ww->N)
         return -1;
-    const s600_kernel_t *kern = find_kernel(M, K, N);
+    const s600_kernel_t *kern = w8_kernel_for(ww, M, K, N);
     if (!kern)
         return -1;
     size_t a_bytes = (size_t)M * (size_t)K;
@@ -2482,7 +2722,7 @@ int s600_tae_mm_w8_run_dev(s600_ctx *ctx, int M, int K, int N,
         (const struct s600_tae_mm_w8_weight *)w;
     if (K != ww->K || N != ww->N)
         return -1;
-    const s600_kernel_t *kern = find_kernel(M, K, N);
+    const s600_kernel_t *kern = w8_kernel_for(ww, M, K, N);
     if (!kern)
         return -1;
     void *bufs[3];
@@ -2502,11 +2742,13 @@ int s600_tae_mm_w8_graph_add_ex(s600_graph *g, int M, int K, int N,
 {
     if (!g || !w || !a_dev || !c_dev)
         return -1;
-    const s600_kernel_t *kern = find_kernel(M, K, N);
+    const struct s600_tae_mm_w8_weight *ww =
+        (const struct s600_tae_mm_w8_weight *)w;
+    const s600_kernel_t *kern = w8_kernel_for(ww, M, K, N);
     if (!kern)
         return -1;
     void *bufs[3];
-    bufs[0] = (void *)((const struct s600_tae_mm_w8_weight *)w)->b_dev;
+    bufs[0] = (void *)ww->b_dev;
     bufs[1] = (void *)a_dev;
     bufs[2] = (void *)c_dev;
     int rc = s600_graph_add_node_ex(g, kern, bufs, 3, clean_mask,
@@ -2514,6 +2756,26 @@ int s600_tae_mm_w8_graph_add_ex(s600_graph *g, int M, int K, int N,
     if (rc == 0 && node_idx)
         *node_idx = s600_graph_node_count(g) - 1;
     return rc;
+}
+
+int s600_tae_mm_w8_output_is_scaled(const s600_tae_mm_w8_weight_t *w)
+{
+    const struct s600_tae_mm_w8_weight *ww =
+        (const struct s600_tae_mm_w8_weight *)w;
+    return ww ? ww->scaled_output : 0;
+}
+
+const s600_kernel_t *s600_tae_mm_w8_weight_kernel(
+    const s600_tae_mm_w8_weight_t *w, int M)
+{
+    if (!w)
+        return NULL;
+    const struct s600_tae_mm_w8_weight *ww =
+        (const struct s600_tae_mm_w8_weight *)w;
+    if (ww->scaled_output)
+        return M == 1 ? (ww->scaled_m1 ? &ww->scaled_m1->kern : NULL)
+                      : (ww->scaled_m16 ? &ww->scaled_m16->kern : NULL);
+    return find_kernel(M, ww->K, ww->N);
 }
 
 const s600_kernel_t *s600_tae_mm_w8_kernel(int M, int K, int N)
@@ -2536,11 +2798,13 @@ int s600_tae_mm_w8_graph_add(s600_graph *g, int M, int K, int N,
 {
     if (!g || !w || !a_dev || !c_dev)
         return -1;
-    const s600_kernel_t *kern = find_kernel(M, K, N);
+    const struct s600_tae_mm_w8_weight *ww =
+        (const struct s600_tae_mm_w8_weight *)w;
+    const s600_kernel_t *kern = w8_kernel_for(ww, M, K, N);
     if (!kern)
         return -1;
     void *bufs[3];
-    bufs[0] = (void *)((const struct s600_tae_mm_w8_weight *)w)->b_dev;
+    bufs[0] = (void *)ww->b_dev;
     bufs[1] = (void *)a_dev;
     bufs[2] = (void *)c_dev;
     int rc = s600_graph_add_node(g, kern, bufs, 3, clean_mask,

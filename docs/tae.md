@@ -1663,6 +1663,53 @@ per-channel int8 合成权重（单行 K=N=1024）量化误差 `relL2=5.47e-3`�
 与既有 w8 1-term 结论（5.6–6.0e-3）一致。N=4096/6144 的 fused QKV/gate-up
 仍需 `acu-shape` 的 N tiling 模型；当前可先用现有 M=1 shape 组合。
 
+### 11.1 per-weight scaled compact kernel（w8 全 device 权重方案）
+
+板测发现 TAE 内核的 quantInfo `q[1]`（`sumin_scale`）是**逐输出通道**乘子：
+把 rodata 每通道记录改为 `[0, w_scale[n], 1, 0]`，输出精确为
+`raw_int8_dot * w_scale[n]`（`/tmp/qscale.log`，前8列 ratio 0.25/0.5/0.75/1.0/1.25…，
+relL2=0）。因此 w8 的 per-channel 权重 scale 可以完全烘进 kernel，无需 VPU
+epilogue。
+
+同时 Qwen i8 ACU-only image 的 0xa0000 低区全是零填充；`AcuEmitter.emit(...,
+compact=True)` 生成 `ro_off=0x1000`、`acu_off=align(ro_off+16*N,0x100)` 的紧凑
+image（`1,1024,1024` 从 **1,376,256B → 36,864B**，缩小 37×），并重建 blob/
+patches；板测 `relL2=0 maxabs=0 bad=0/1024 PASS`（`/tmp/compact.log`）。
+ACU text 不含 image 绝对地址，rodata/text 地址通过 blob 的 `IMG*` patch
+（kind4/5/6）传入。
+
+据此新增 w8 API（`src/tae/tae_mm_f16.c`、`include/s600tae.h`）：
+- `s600_tae_mm_w8_weight_prepare_f16_scaled(K,N,b_f16,b_nk,&w)`：
+  per-channel 对称量化（单 K*N int8 slab）+ 为 M=1/M=16 各生成一个
+  per-weight compact kernel（rodata q[1]=w_scale[n]；K=N=1024 时 image
+  36,864B）。kernel 输出已乘 w_scale：
+  `out[m,n] = (A_i8 @ B_i8)[m,n] * w_scale[n]`；只剩 per-row `a_scale[m]`
+  （M=1 一个标量；lm_head argmax 免疫，其他投影可折进后续 norm/残差）。
+- `s600_tae_mm_w8_output_is_scaled(w)`、`s600_tae_mm_w8_weight_kernel(w,M)`；
+  `w8_f32out`/`w8_run_dev`/`w8_graph_add(_ex)` 自动使用对应 scaled kernel。
+- 板测 `/tmp/next.log`：scaled compact M1/M16 image 各 36,864B，合成
+  per-channel 量化 **relL2=5.794e-3**；旧 raw API 全部 PASS。
+- 固定激活尺度 variant（全真值输出，无 a_scale 后处理）：
+  `s600_tae_mm_w8_weight_prepare_f16_scaled_ascale(K,N,b_f16,b_nk,a_scale,&w)`
+  把 `w_scale[n]*a_scale` 烘进 rodata q[1]；调用方用固定 `a_scale` 量化 A
+  （`A_i8=clamp(round(A/a_scale),-127,127)`），kernel 输出即真值
+  `(A_i8@B_i8)*w_scale[n]*a_scale`。M=1 decode 时 per-tensor 即该行 amax/127；
+  M>1 精度取决于固定 scale 覆盖；per-row 仍需先乘 a_scale[m]。
+  `s600_tae_mm_w8_weight_bind_scaled_ascale(...)` 为零拷贝外部 int8 slab 版本。
+- 仍缺：f16→int8 **激活量化**（device VPU），见 §11.2。
+
+### 11.2 多段/ACU 对齐注意事项（板测）
+
+- **ACU text 字节数必须是 16 的倍数**（偶数条 8B 指令）；奇数长度会出现
+  ~23.7ms 甚至结果错误（llc-isa 探针）。`HybridEmitter.add_segments()` 自动在
+  末尾 S4 前补 `FLAG(0)` 对齐。
+- **VPU 调用后需要 wait**：S1{1,4,0x4000,0x10000} 是 wait 类序列；删除 VPU
+  call 后的 S1 会“快但结果错”。无依赖的连续 VPU call 可背靠背；有依赖时
+  在 call 后加 S1（`add_segments(..., sync=True)`）。
+- 之前 `plus2`/bar 23.7ms 的根因之一是我们的探针把 `relocs[16]` 截断（plus2
+  有18条 relocs）；探针已改为 `relocs[64]`，同一 image 在 HEAD runtime 上
+  `plus2/two_none` 均 `bitdiff=0/4096 PASS`（avg 0.234/0.237ms）。
+
 ## 12. 8-head 紧凑 KV cache
 
 - **decode f16 已支持**：`s600_tae_bmm_f16_qk/pv` 的 `n_kv_heads=8` 按

@@ -240,6 +240,55 @@ int s600_tae_mm_w8_weight_prepare_f16(int K, int N,
                                       const uint16_t *b_f16, int b_nk,
                                       s600_tae_mm_w8_weight_t **out,
                                       float **scale_out);
+/* Per-weight scaled variant: same per-channel quantization as
+ * weight_prepare_f16(), but also builds a compact per-weight kernel image
+ * (ACU text + rodata, ~36-60 KB for K,N<=3072) whose quantInfo q[1]
+ * (sumin_scale) holds w_scale[n].  The TAE kernel then outputs
+ *     raw_scaled[m,n] = sum_k A_i8[m,k]*B_i8[k,n] * w_scale[n]
+ * directly, so no VPU weight-scale epilogue is needed; only the per-row
+ * activation scale remains:
+ *     true_C[m,n] = raw_scaled[m,n] * a_scale[m]
+ * (apply a_scale[m] in the following VPU/norm, or s600_tae_mm_w8_scale_f32
+ * with w_scale=NULL; lm_head argmax is invariant to positive a_scale).
+ * Both M=1 and M=16 compact kernels are built when those shapes exist.
+ * Weight memory is still one K*N int8 slab; image overhead is ~36-60 KB per
+ * weight (~2.6 MB for lm_head N=151936). */
+int s600_tae_mm_w8_weight_prepare_f16_scaled(int K, int N,
+                                             const uint16_t *b_f16, int b_nk,
+                                             s600_tae_mm_w8_weight_t **out);
+/* Zero-copy bind of an already-quantized K*N int8 BPU slab (B[k*N+n])
+ * plus its host per-channel w_scale[N]; builds the same per-weight compact
+ * scaled kernels as weight_prepare_f16_scaled().  The slab and scale array
+ * are only read during this call (scales are baked into the images); the
+ * caller keeps the slab alive until weight_free(). */
+int s600_tae_mm_w8_weight_bind_scaled(int K, int N, const int8_t *b_dev,
+                                      const float *w_scale,
+                                      s600_tae_mm_w8_weight_t **out);
+/* Fixed-activation-scale variant for a full true-output w8 projection node:
+ * caller quantizes A with a FIXED per-tensor/per-layer `a_scale`:
+ *     A_i8[m,k] = clamp(round(A[m,k] / a_scale), -127, 127)
+ * and the compact kernel rodata q[1] gets `w_scale[n] * a_scale`, so the
+ * kernel output is already the true scaled result:
+ *     out[m,n] = (A_i8 @ B_i8)[m,n] * w_scale[n] * a_scale
+ * No per-row a_scale post-step is needed.  For M=1 decode this is exact
+ * per-tensor quantization (oracle a_scale = max|A|/127 for one row); for
+ * M>1 accuracy depends on how well the fixed a_scale covers all rows.
+ * For per-row activation scales use weight_prepare_f16_scaled() instead
+ * (out*w_scale, only a_scale[m] remains).  bind_scaled_ascale() is the
+ * zero-copy external-int8-slab equivalent. */
+int s600_tae_mm_w8_weight_prepare_f16_scaled_ascale(
+    int K, int N, const uint16_t *b_f16, int b_nk, float a_scale,
+    s600_tae_mm_w8_weight_t **out);
+int s600_tae_mm_w8_weight_bind_scaled_ascale(
+    int K, int N, const int8_t *b_dev, const float *w_scale, float a_scale,
+    s600_tae_mm_w8_weight_t **out);
+int s600_tae_mm_w8_output_is_scaled(const s600_tae_mm_w8_weight_t *w);
+/* Returns the per-weight compact kernel (scaled handles) or the base
+ * s600_kernel_t for (M,K,N) (raw handles); use with weight_dev() for
+ * custom s600_graph_add_node_ex/retarget nodes. */
+const s600_kernel_t *s600_tae_mm_w8_weight_kernel(
+    const s600_tae_mm_w8_weight_t *w, int M);
+
 int s600_tae_mm_w8_quant_a_f16(int M, int K, const uint16_t *a_f16,
                                int per_row, int8_t *a_i8, float *a_scale);
 
