@@ -198,7 +198,7 @@ imm=0x0001000f op=0xf8c10000 -> engine=15(CTL) reg=0x8c sub=1 arg=0  -> VPU_SIZE
 | 4 | `11.0` | F2 | 常 1 |
 | 5 | `12.0` | F3 | `arg` 常 `0x7f`/`0x1f`/`0x0f` |
 | 6 | `13.0` | F4 | 常 0 |
-| 7 | `18.0` | F5 | `arg` 常 2/4/5/6 |
+| 7 | `18.0` | F5 | **GPR 号（memspace 基址选择）**：A=2、B=4、rodata=5、C=6，见 §8.1 |
 | 8 | `21.0` | F6 | 常 0 |
 | 9 | `55.0` | CMD | `arg` 常 `0x22`（`0x55.4` 出现在 fin 组） |
 
@@ -238,6 +238,10 @@ CMD(50.4)`。
 若紧跟一份 bank1（`reg|0x80`，即 `84.0 85.5 90.0 94.0 91.0 92.0 93.0 98.0 d5.4`）
 则是 18 条（`ir_qwen/*` 用 18 条；`mm64` 的 bank1 中间夹了 init run，
 所以只有 9 条组 + 后续 init）。`CMD=0x55.4`（`arg` 常见 `0x4022`/`0x2`）。
+
+- fin 组同样带 **`18.0`（F5）= GPR 号**，在全部 19 个 IR 里恒为 `6`（= C 的写回；
+  见 §8.1）。`05.5` 的 `imm` 是本地 SRAM 地址（= 被写回的那块 C 本地 buffer）。
+- `CMD` 的 `arg`：setup 用 `0x22`（`55.0`），fin 用 `0x4022`（`55.4`，bit14 置位）。
 
 ### 4.5 CTL：START / FLAG / SYNC
 
@@ -359,6 +363,11 @@ type-9 重定位位点一致（`+0x1000`：`0x1b70/0x2200/0x2598/0x29f0`）。
    `VPU_GO = 1`、`VPU_COMMIT = 1`，`sub=1`，`arg` = `base|{0,1,3,0x40}`。
 3. **同步**：VPU call 之后在依赖它的下一步之前放 `S1`（4 条 `FLAG`：
    `0x1,0x4,0x4000,0x10000`）；无依赖的连续 VPU call 可以连发（§6.3）。
+
+**多 memspace**：容器/固件原生支持 >5 个 memspace：VPU 6-memspace 的 `pow/mod`
+kernel 用 `regs=[7,6,5,4,2,3]`（多一个 reg7，顺序=memspace 顺序）。ACU 侧消费
+这些 GPR 的字段是 setup/FIN 的 `F5`（§8.1）；ACU 段与 VPU 段共用同一套 memspace
+表/GPR 绑定，因此一个 hybrid task 的 memspace 数 = 所有段用到的 buffer 并集。
    `SYNC` 三元组可省。
 4. **ACU text 补到 16B 对齐**（偶条指令；`blob 0x260 = len(text)`）——
    否则奇长度每次 run 慢 ~23.7 ms，`%4==1` 时输出全错（§1.5）。
@@ -569,6 +578,49 @@ ACU 指令里的“大数” imm 是**本地 SRAM（TAE/VPU 可见）地址**，
   只要自己分配（不重叠、按 tile 步长对齐）即可，不必复现 hbdk 的分配。
 - 复现 hbdk 字节级输出时才需要 allocator 模型（`tae` 的
   `qwen_i8_model.json` 已经把 Qwen 家族的地址做成表/仿射）。
+
+### 8.1 DDR 基址：**setup/FIN 的 `F5`（reg 0x18, sub=0 的 `arg`）= GPR 号**
+
+ACU text 里的“大数” imm 全是**本地 SRAM** 地址；DDR 基址不进 ACU text，而是经
+blob 的 memspace 表 → 固件写 GPR → **setup 组（CFG 引擎 `4`/`0xc`）和 fin 组
+（引擎 `5`/`0xd`）里的 `18.0` 字段**带进每条 DMA 传输：
+
+- setup：`op = 0x41800000 | gpr`（eng4）/ `0xc1800000 | gpr`（eng `0xc`），`imm=0`；
+- fin  ：`op = 0x51800000 | gpr`（eng5）/ `0xd1800000 | gpr`（eng `0xd`），`imm=0`；
+- 即 `arg`（低 16 位）= **GPR 寄存器号**，不是 memspace 序号。
+
+**memspace → GPR 映射**（blob `TaskDetail.funccall.GprDesc`，`regs=[6,5,4,2,3] ←
+values=[1,2,3,4,0xffff]`，qwen i8；memspace 顺序 `[text, C, rodata, B, A]`）：
+
+| GPR | memspace | 谁用（`F5`） | 证据 |
+|---:|---|---|---|
+| 2 | A（`buf1`） | setup `F5=2` | setup ADDR `0x1f0080` == TAE `00400003` 的 ADDR_B；`0x41800002` |
+| 4 | B（`buf0`） | setup `F5=4` | setup ADDR `0x1fff800` == TAE `00011000` 的 ADDR_B；`0x41800004` |
+| 5 | rodata | setup `F5=5` | `0x41800005`（读 `.rodata`/quantInfo） |
+| 6 | C（`buf2`） | **fin `F5=6`** | fin ADDR `0x1fff00/0x1fff80` == TAE `12400003` 的 ADDR_A/B；`0x51800006` |
+| 3 | image（`0xffff`） | 未见 ACU 消费 | GprDesc 末项 `(3, 2, 0xffff)` |
+
+- **19 个 IR 统计**（`ir_qwen/*` ×12、`ir_bmm/*` ×4、`ir_mm{32,64,128}_8`）：
+  setup `F5 ∈ {2,4,5}`，fin `F5` **恒 6**。F5 不是 memspace 序号（A/B/rodata/C 的
+  ms 序号是 4/3/2/1，对不上 2/4/5/6）⇒ 只能是 GPR 号。
+- **`sub ∈ {1,3,5,7}` 不是 GPR 选择位**：它是本地地址的**模式/类型位**（TAE 用
+  `(1,5)`；setup/ptr 用 `{5,7}`；同 sub 跨 buffer 混用，只随 K/N 排布变；
+  `m1↔m16` 无变化）。`151936` 里的 `0x3ff37f00` 是本地 SRAM allocator 输出。
+- **ptr 组（引擎 2/3/0xa）没有 GPR 选择**：其 `18.0`(F5) 的 `arg` 恒 0；字段是
+  本地地址/常量游标。`sub` 同理。
+- **ACU 无写 GPR 指令**：ACU 里所有“写寄存器”都是各引擎自己的寄存器（INIT 等，
+  `reg` 编号到 `0xbf`）；GPR 只被 `F5` 读。⇒ 一个 task 内**不能重载** DDR 基址；
+  换基址只能换/加 **memspace + GprDesc**。
+- **能同 task 用多个基址**：`F5` 是每个描述符自带的（ACU 自己写引擎寄存器
+  `0x18`），所以同一 task 的不同段可以让各自 setup/fin 指向不同 GPR —— 前提是
+  那些 GPR 在 blob 里被绑定到不同 memspace。
+- **GPR 数量规律**：n 个 memspace → GPR 用 **2..n+1**（n=4→`[2..5]`（2-buffer
+  `[5,4,2,3]`）、n=5→`[2..6]`、n=6→`[2..7]`（VPU 6-memspace `pow/mod` 用
+  `regs=[7,6,5,4,2,3]`，多 reg7））。GprDesc 的 `reg` 是 u16、`F5.arg` 是
+  16-bit，编码无上限；硬件 GPR 文件上限待板测（GPR7 已验证存在；GPR8/9 未测）。
+- **没有 DDR 偏移字段**：多 tile 描述符（如 `n151936` 的 150 个 B-setup）除本地
+  `ADDR` 外字段完全相同（F0/F3/F4 是 shape/tile 描述）⇒ DDR 读指针由 DMA
+  自增/硬件维护，不能靠改字段做“同基址+偏移”的两段。
 
 ---
 
