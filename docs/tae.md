@@ -91,7 +91,7 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `src/tae/tae_mm_f16.c` | Qwen3 fp16→hi/lo、BPU 常驻权重与 `s600_tae_mm_f16*`（NEON+线程池 prepare，flag0 安全，默认 `s600_run_ext_ex`） |
 | `src/tae/tae_mm_f16_internal.h` | Qwen3 生成数据表接口 + 共享线程池内部入口 |
 | `src/tae/tae_bmm_internal.h` | bmm 生成数据表接口（内部） |
-| `src/tae/tae_bmm.c` | TAE 批矩阵乘 `s600_tae_bmm_f32`（hi/lo + batch48 单 launch，flag0 安全） |
+| `src/tae/tae_bmm.c` | TAE 批矩阵乘 `s600_tae_bmm_f32`（hi/lo + batch48 单 launch，flag0 安全；长上下文分块 decode、GQA 行打包、prepared/async plan API） |
 | `include/s600tae.h` | 对外声明 |
 | `tests/test_tae_si8.c` | 64³ si8 板上测试（vs int8 sim / fp64） |
 | `tests/test_tae_shapes.c` | 32/64/128³ si8 板上测试（vs int8 sim / fp64） |
@@ -100,6 +100,9 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `tests/test_tae_mm_f16_seq.c` | Qwen3 7 投影 ×28 层混合序列 + lm_head 板端基准（含 shape 切换） |
 | `tests/test_tae_prepare_bench.c` | 模拟 torch_fl（flag0 权重/A/C）的 prepare + mm + 28 层序列基准 |
 | `tests/test_tae_bmm.c` | TAE bmm 四形状数值（host/flag0）、attention 链路误差与耗时测试 |
+| `tests/test_tae_bmm_long.c` | 长上下文 decode QK/PV（通用/GQA，kv_len 18..256）与 plan/async API 测试 |
+| `tests/test_tae_mm_batch.c` | 多核 batch 调度、rowstack、2/1-term 精度与 wall 测试 |
+| `tests/test_tae_mm_threads.c` | 普通 API 多线程并发正确性（per-thread scratch）测试 |
 | `tests/test_tae_reloc.c` | TAE image reloc 完备性测试（19 个 kernel，+0x100000/+0x180000 重定位） |
 | `docs/tae_acu_ir.md` | 逆向细节：image/blob/指令流/字段 |
 
@@ -511,6 +514,91 @@ ext 在 5-handle 场景下比 auto 快约 2 倍（小 shape 不再每次拷 3 �
   pthread 线程池做 prepare 并行和 mm 的 host combine/finalize 并行）。
 
 
+### 6.6 多核 batch 调度、线程安全与 M=16 行堆叠（rowstack）
+
+> 说明：本节数字均在 runtime `cb07727` 基础上、未改 runtime/vpu、未新增
+> 任何 kernel（仍为 12 mm + 4 bmm + base）测得；共享板负载高，wall 有
+> 10–30% 波动。测试程序 `tests/test_tae_mm_batch.c`。
+
+#### API 与实现
+
+- `s600_tae_mm_f16_job_t` + `s600_tae_mm_f16_batch(ctxs, ncores, n_jobs,
+  jobs, &time_us)`：一次调用把多个独立 GEMM 的所有任务按权重字节 LPT
+  贪心分到 1..4 个 core 的 `s600_stream`，`s600_run_ext_async()` 入队，
+  全部 `s600_stream_sync()` 后 host 合并；支持 `M=1/16`、f16/f32 输出。
+  `S600_TAE_BATCH_SYNC=1` 走同步直发（不重叠，仅基准）。
+- `s600_tae_mm_f16_set_terms(1/2/3/4/5/0)` 运行时切 mixed 配置模式。
+  `S600_TAE_MM_TERMS=3|2|2b|1|rs`。
+- **M=16 行堆叠（rowstack，term=5，当前 M=1 默认路径）**：用现有 M=16
+  kernel，A16 的 row0=Ahi、row1=Alo、其余清零；launch1 B=Bhi →
+  row0=o1, row1=o3；launch2 B=Blo → row0=o2；`C=65536*o1+256*(o2+o3)`。
+  保持完整 3-term 精度，但每 mm 只 2 次 launch、读 2 B/weight。
+  k/v（K=1024,N=1024）在 `weight_prepare` 时额外存一份 K×2N 的
+  `[Bhi_row|Blo_row]`（`b_cat_dev`，2MB/权重），用现有 M=16 1024×2048
+  kernel **1 次 launch** 同时得 o1/o2/o3；其余 q/gate/up/o/down/lm_head
+  为 2 launch。输出只拷 BPU 的 row0/row1，不读其余 14 行。
+  旧 M=1 3-term 基线可用 `S600_TAE_MM_TERMS=3`（或 `set_terms(3)`）显式选择。
+- **线程安全**：host/BPU scratch 全部 `__thread`（`g_a_host`、`g_a_hi/lo_host`、
+  `g_acc_host`、`g_tmp_host`、`g_out16_host`、`g_a_hi/lo`、`g_out` 及容量、
+  批处理 `g_batch_slots[]`、term mode）；共享线程池用 `g_pool_init_mu`
+  保护初始化、`g_pool_call_mu` 串行化单次 host 并行区。多个线程可用不同
+  ctx 并发调用普通 `s600_tae_mm_f16*()`（host 并行区串行，但设备任务可
+  并行）；同一进程内 batch API 的一个调用内部跨 core 并行。
+  `tests/test_tae_mm_threads.c` 实测 4 线程并发调用普通
+  `s600_tae_mm_f16_f32out`（共享只读权重）输出与串行逐位一致
+  （maxdiff=0），4 线程单次 wall 0.38–0.41ms（串行 0.35ms），无崩溃/
+  串数据；普通同步调用不保证线性加速（每次调用内部仍要等设备完成），
+  性能并行请用 batch API。
+
+#### 单核实测（M=1，rowstack vs 旧 3-term，`test_tae_mm_f16`）
+
+| (K,N) | rowstack wall/dev (ms) | 旧 3-term dev (ms) | f32 relL2 |
+|---|---|---|---|
+| 1024×1024 (k/v) | 0.183 / 0.168 | 0.497 | 3.040e-05 |
+| 1024×2048 (q) | 0.362 / 0.339 | 0.494 | 2.909e-05 |
+| 1024×3072 (gate/up) | 0.404 / 0.375 | 0.548 | 2.778e-05 |
+| 2048×1024 (o) | 0.356 / 0.334 | 0.501 | 2.808e-05 |
+| 3072×1024 (down) | 0.388 / 0.360 | 0.533 | 2.746e-05 |
+| 1024×151936 (lm_head) | 3.889 / 3.113* | 4.495 | 2.743e-05 |
+
+\* 单独 3 iters；全量测试/不同板端状态下 lm_head rowstack 约 3.1–4.6ms dev
+（仍不高于旧 3-term 的 4.5ms dev）。单核每层 dev 2.113ms（旧 3.618ms），
+×28+lm_head 约 62–68ms（旧 105.8ms）。
+
+#### 多核 batch 实测（`test_tae_mm_batch`，单位 ms）
+
+3-term **旧 M=1 路径**（`S600_TAE_MM_TERMS=3`）：
+- 1 core: QKV 1.113 / gate+up 0.812 / o 0.401 / down 0.442；layer 2.768×28=77.49；lm_head 4.845
+- 2 core: layer 1.784×28=49.97；lm_head 4.088
+- 3 core: layer 1.311×28=36.70；lm_head 3.625；**token≈40.33ms（2.62×）**
+- 4 core: layer 1.346×28=37.69；lm_head 3.637（4 核不减少波数，无收益）
+同步模式 `S600_TAE_BATCH_SYNC=1`：layer≈3.83ms×28≈107ms，证明收益来自
+async 多核。
+
+**rowstack（默认，完整 3-term 精度）**：
+- 1 core: layer 1.696×28=47.48；full layer 1.711×28=47.92；lm_head 3.918
+- 2 core: layer 1.237×28=34.63；lm_head 3.266
+- 3 core: layer 1.152×28=32.27；lm_head 3.269
+- 4 core: QKV 0.300–0.303 / gate+up 0.312–0.317 / o 0.204–0.210 / down 0.223–0.229；
+  layer 1.039–1.058×28=29.1–29.6；full layer 1.019–1.021×28=28.5–28.6；
+  lm_head 3.27–3.50（2/3/4 核）
+  → **token wall≈29.1–29.6 + 3.3–3.5 ≈ 32.4–33.1ms（完整 3-term relL2 2.7e-5）**
+- batch vs 单核输出 maxdiff=0；CPU double 采样列 rel 2e-5~5e-5。
+
+其他 term 模式（4 核 batch）：
+| 模式 | layer wall (ms) | lm_head | token wall | 精度 relL2 |
+|---|---|---|---|---|
+| rowstack（默认） | 1.039×28=29.10 | 3.266 | **32.4** | 2.7e-5 |
+| 3-term 旧 M=1 | 1.346×28=37.69 (3c:36.70) | 3.625 | 40.3 | 2.7–3.0e-5 |
+| 2-term Ahi only | 1.057×28=29.61 | 2.525 | 32.1 | **3.9–4.4e-3** |
+| 1-term | 0.817×28=22.87 (3c) | 1.81 | 24.7 | 5.6–6.0e-3 |
+
+**结论**：rowstack 用与 2-term 相同的 2B/weight、2 launch 成本，达到完整
+3-term 精度（relL2 高 ~130×）；多核 4 核 token 32.4ms 与全 2-term 的
+32.1ms 相当而精度高两个数量级。混合配置（2-term 层 + 3-term lm_head/o/down）
+估算为 33.2–34.6ms，已无优势；默认采用 rowstack，2-term/1-term 仅保留
+作研究开关。精确的端到端 token 一致性仍由 torchfl 侧验证。
+
 ## 7. Qwen3 attention 批矩阵乘（bmm）：TAE 矩阵单元
 
 用户明确要求 bmm 必须走矩阵单元（TAE），不能再用 VPU 的 `mul + red.sum`
@@ -606,12 +694,21 @@ attention 整条链路（QK→softmax→PV，vs double 参考）：
 
 耗时（端到端 wall，含 host 拷贝/量化/合并，同一 kernel 稳态）：
 
-| 形状 | host 操作数 | flag0 操作数 |
+| 形状 | host 操作数（优化前→优化后） | flag0 操作数（优化后） |
 |---|---|---|
-| prefill QK^T | 0.509 ms | 0.513 ms |
-| prefill PV | 0.482 ms | 0.483 ms |
-| decode QK^T | 0.428 ms | 0.432 ms |
-| decode PV | 0.433 ms | 0.437 ms |
+| prefill QK^T | 0.509 → **0.484 ms** | 0.500 ms |
+| prefill PV | 0.482 → **0.429 ms** | 0.445 ms |
+| decode QK^T | 0.428 → **0.354 ms** | 0.356 ms |
+| decode PV | 0.433 → **0.332 ms** | 0.337 ms |
+
+优化点（`tae_bmm.c`）：每个形状独立 host+BPU buffer，padding 只在首次
+init 清零一次，去掉每次调用的 padding 清零写；PV 只拷贝有效 K 行；
+combine 只拷有效 N 列；combine 改 caller 线程串行（decode combine 仅
+2–5µs，原线程池唤醒约 90µs）；量化仍 16-head 并行（4 线程/18 线程
+在负载下约 0.07–0.10ms）。profile（优化前 dec QK）：quant 0.086 / copy
+0.044 / run 0.169 / combine 0.093 / out 0.000 ms，合计 0.391ms；优化后
+combine 降到 ~0.002–0.005ms，copy/quant 也下降。交替 decode pair 估算从
+0.87ms 降到约 0.69ms；28 层 decode bmm 从 24.3ms 降到约 19ms。
 
 交替序列（flag0，QK↔PV）：arena reloc 前（每次切换整图拷贝）prefill
 1.228 ms/pair、decode 1.099 ms/pair；采用 §8 的 reloc/arena 后（当前
@@ -624,15 +721,107 @@ bmm 约 0.49 ms/形状（28 层 decode 约 24.3 ms、prefill 约 27.9 ms），�
 
 ### 7.5 限制与后续
 
-- 仅支持 `B=16` 和上述 4 个 Qwen3 attention 形状；其它 B/shape 返回 -1，
-  由调用方回退到 VPU bmm。若需支持其它 B，可按同样方式为对应 batch 编译
-  batched kernel（kernel 的 batch 是编译期常量，不能直接换 B）。
+- 仅支持 `B=16`；4 个原生形状走单 launch 快速路径，decode QK^T
+  (M=1,K=128,任意 N) 与 decode PV (M=1,任意 K,N=128) 走复用 prefill
+  kernel 的分块路径（kv_len 任意，GQA 配对检测后 128 keys/launch；不配对
+  则 64 keys/launch）。其它 B/形状仍返回 -1。
 - 每次调用会量化和搬运 A/B（不做权重缓存），这是 bmm 的语义；已在两个
   并行阶段内融合拷贝+量化/拷贝+合并，并复用线程池。
 - 单次调用非线程安全（进程级 scratch/线程池）；`s600_tae_bmm_f32` 不暴露
   `time_us`；QK/PV 交替的 image 切换开销已由 §8 的 arena/reloc 消除。
 - 其余限制同 §6.5；真实 Qwen3 上的 token 一致性（`[13,576,11652,374]`）由
   torchfl 接入 `s600_reduce.cc` 后验证，本仓库只验证到 attention 链路数值。
+
+
+### 7.6 长上下文 decode（kv_len 任意）与 prepared/async 接口
+
+**问题与实测确认**：`s600_tae_bmm_f32` 的 4 个原生形状只覆盖
+kv_len=17（decode QK N=17 / PV K=17）。任何 kv_len≠17 都返回 -1，调用方
+（torchfl `s600_reduce.cc`）会回退到 `s600_vpu_bmm_f32`。在
+`test_replay.py`（prompt=16，2 个 warm decode 后测量）中，测量 token 的
+kv_len = 19，因此记录的 56 次 bmm **全部**走了 VPU 回退，`ms_tae_bmm≈64ms`
+是回退路径耗时（replay 按记录 op 类型归类，仍写在 tae_bmm 名下）。
+实测 VPU bmm（host 时间，同板负载）：
+
+| kv_len | VPU QK (ms) | VPU PV (ms) | 单层 QK+PV (ms) |
+|---|---|---|---|
+| 18 | 0.682 | 0.557 | 1.239 |
+| 19 | 0.685 | 0.556 | 1.241 |
+| 24 | 0.701 | 0.581 | 1.282 |
+| 64 | 1.367 | 0.597 | 1.964 |
+| 128 | 1.059 | 1.056 | 2.115 |
+| 256 | 2.813 | 15.99 | 18.80 |
+
+**新方案（不新增 kernel）**：4 个 bmm kernel 都是固定 48-slot int8 batched
+matmul，padded K/N 是真实硬件维度，可以填满：
+- prefill QK kernel `bmm48_m16_k128_n64`：M=16,K=128,N=64；
+- prefill PV kernel `bmm48_m16_k64_n128`：M=16,K=64,N=128。
+Decode 时 M 只用了 row0（或 GQA 的 row0/1），但 N=64 / K=64 可以全部用于
+keys：
+- **QK^T**：把 key 轴按 64 分块，每 slot 计算 64 个 key 的分数；48 slots =
+  16 heads×3 terms → 1 launch 覆盖 64 keys。
+- **PV**：把 key 轴按 64 分块，每 slot 计算 64 keys 的 partial O（128 维），
+  host 跨块累加；同样 1 launch 64 keys。
+- **GQA 行打包**：Qwen3 的 16 个 Q head 由 8 个 KV head 经相邻重复展开
+  （head 2g 与 2g+1 的 K/V 逐位相同，HF repeat_kv 布局）。用一次 `memcmp`
+  确认后，把 g 组两个 Q head 放进同一 slot 的 row0/row1，共享同一份 K/V，
+  于是 48 slots 可放 **2 个 64-key 块 = 128 keys/launch**；不满足配对时自动
+  走通用 16-head 打包（仍 64 keys/launch），保证任意 B=16 输入正确。
+- 3-term hi/lo、per-row/per-column scale 与原生 bmm 相同；PV partial 按
+  `65536*o1+256*(o2+o3)` 合并后再乘 `sa*sb` 并跨块累加，精度保持 ~2.7e-5。
+
+`tests/test_tae_bmm_long.c` 与探针实测（TAE 长路径，host wall）：
+
+| kv_len | 通用 QK / PV (ms) | GQA QK / PV (ms) | 说明 |
+|---|---|---|---|
+| 18 | 0.406 / 0.393 | 0.425 / 0.330 | 1 launch |
+| 19 | 0.411 / 0.389 | 0.424 / 0.339 | 1 launch；GQA ≤128 均 1 launch |
+| 24 | 0.432 / 0.424 | 0.447 / 0.348 | 1 launch |
+| 32 | 0.480 / 0.466 | 0.470 / 0.384 | 1 launch |
+| 64 | 0.685 / 0.670 | 0.591 / 0.497 | 1 launch |
+| 65 | 0.994 / 1.002 | 0.606 / 0.507 | 通用 2 launches，GQA 1 |
+| 128 | 1.047 / 1.048 | 0.655 / 0.610 | 通用 2，GQA 1 |
+| 129 | 1.398 / 1.388 | 0.947 / 0.863 | 通用 3，GQA 2 |
+| 256 | 2.163 / 2.107 | 1.181 / 1.084 | 通用 4，GQA 2 |
+| 1024 | 8.441 / 8.332 | 4.343 / 4.339 | 通用 16，GQA 8 |
+| 2048 | — | 8.667 / 8.753 | GQA 16 |
+
+所有 kv_len 的 relL2 2.0e-5–3.0e-5（与原生 4 shape 同级）。相对 VPU：
+kv_len=19 时 TAE 单层 0.76ms vs VPU 1.24ms（28 层 21.4 vs 34.7ms）；
+kv_len=64 时 1.09 vs 1.96ms（30.5 vs 55ms）；kv_len=128 时 GQA 1.27ms vs
+VPU 2.12ms（35.4 vs 59ms）；kv_len=256 时 2.27ms vs 18.8ms（63 vs 526ms）。
+`test_replay` 中 kv_len=19 的 56 次 bmm 从 VPU 回退 ~64ms 降到 TAE GQA
+约 28 层×0.76ms≈21.4ms（按 56 次算约 22–25ms）。
+
+**Prepared/async plan API**（`include/s600tae.h`）：
+```c
+typedef struct s600_tae_bmm_plan s600_tae_bmm_plan_t;
+int s600_tae_bmm_plan_create(int B,int M,int K,int N, s600_tae_bmm_plan_t **p);
+int s600_tae_bmm_plan_submit(s600_tae_bmm_plan_t *p, s600_ctx *ctx,
+                             s600_stream *stream, const float *a, const float *b);
+int s600_tae_bmm_plan_finish(s600_tae_bmm_plan_t *p, float *c);
+int s600_tae_bmm_plan_exec(s600_tae_bmm_plan_t *p, s600_ctx *ctx,
+                           const float *a, const float *b, float *c);
+void s600_tae_bmm_plan_destroy(s600_tae_bmm_plan_t *p);
+```
+- `submit` 做 host 量化/pack/上传，然后对单 launch 形状（4 个原生形状、
+  GQA kv_len≤128）直接 `s600_run_ext_async(stream,...)` 入队并立即返回，
+  不再在提交时等待设备；`finish` 才 `s600_stream_sync` + host combine。
+  多 launch 的长形状在 submit 内按块同步执行并缓存结果，finish 只拷贝。
+- 所有 scratch 固定地址、零分配；适合 plan 回放时反复调用。配套
+  `tests/test_tae_bmm_long.c` 验证了 plan 与普通 API 输出逐位/数值一致。
+- **host 优化**（原生 4 形状）：去掉了每次调用的 padding 清零写（每个
+  shape 独立 host+BPU buffer，padding 只在首次 init 清零一次）、PV 只
+  拷贝有效 K 行、combine 只拷有效 N 列、combine 改为 caller 线程串行
+  （decode combine 仅 2–5µs，池唤醒约 90µs）、量化保持 16-head 并行。
+  优化前 dec QK/PV 端到端 0.391ms（quant 0.086 / copy 0.044 / device
+  0.169 / combine 0.093 / out 0.000）；优化后 `test_tae_bmm` 实测：
+  decode QK host/flag0 **0.354/0.356ms**、decode PV **0.332/0.337ms**、
+  prefill QK **0.484/0.500ms**、prefill PV **0.429/0.445ms**（优化前
+  decode QK/PV 0.428/0.433ms）。plan API 实测（与普通 API 输出
+  bit-identical，rel=0）：exact QK17 0.335ms、exact PV17 0.310ms、
+  GQA QK19 0.448ms、GQA PV19 0.356ms、GQA QK128 0.661ms、GQA PV128
+  0.661ms（由 `tests/test_tae_bmm_long.c` 覆盖）。
 
 
 ## 8. Image 重定位元数据（reloc 表）
@@ -713,3 +902,39 @@ ACU-only（`i8`/`bmm`）image 的代码通过 blob 的 `IMGDEV/IMGHOST/IMGADDR`
   没有其他绝对字。
 - 旧 `reloc == NULL` 的 kernel（例如 VPU 侧尚未加表的 kernel）仍走 legacy
   base-0 路径，与 arena kernel 可共存；TAE kernel 现在全部走 arena。
+
+## 9. 无 hbdk 字段级 patch 现有 ACU 程序的可行性结论
+
+约束：不能再用 hbdk 交叉编译新 kernel，只能复用仓库现有 12 mm + 4 bmm +
+base kernel。对现有 ACU IR 的调研（`docs/tae_acu_ir.md`、`REVERSE_S600_BPU.md`
+§25–44、`kernels/tae/ir_bmm/*.ir`、板端旧 batch16 捕获对比）结论：
+
+1. **bmm batch48 → batch12/24 头切分：字段级 patch 不可行；截断派生仅能改
+   “算前几个 slot”，且 device 时间无收益，不建议做。**
+   - bmm48 ACU 程序是按 batch tile **完全展开**的：对比旧 batch16 prefill QK
+     （`bmm_pre_qk_pad`，2208 条 ACU 指令，仅作逆向 oracle，不入库/不再用
+     hbdk）与仓库 `bmm48_m16_k128_n64`（3088 条）：前者 = prefix + 1 个
+     440-instr tile block + final；后者 = prefix + 3 个 440-instr tile block
+     + final，差 2×440=880 条。batch16 用 4 tile×4 slot、batch48 用 6 tile×8
+     slot，tiling 策略随总 batch 改变，字段（0x0f/0x1f/0x3f/0x7f、stride、
+     SRAM/DDR 偏移、指针 patch）都随 batch 变化，不存在单一的“batch 计数”
+     配置字。
+   - 现有 bmm48 的 device 时间约 **0.16–0.17ms/次**（batch16 也约 0.162ms），
+     单次 launch 的固定开销占主导；即使能拆成 4 核 batch12 并发，单次
+     device 也压不到 ~0.04ms，4 核 head 切分能省的只是 host 侧约 0.2ms
+     （量化/拷贝/合并）的一小部分，且需要自研完整 ACU codegen（见下），
+     投入产出不成立。已由 lead 决定**先不做**。
+2. **mm 的 N 合并 / 3-term 批处理：字段级 patch 不可行。**
+   - `docs/tae_acu_ir.md` §10.7 明确：目前只打通 `M=N=64, K=128n` 家族
+     （`mm64k.py`）的完整 `(M,N,K)→image`；一般 shape 的 schedule/tiling、
+     SRAM allocator、控制码、low class 均未复现，Qwen i8 IR 是完整指令字
+     而非 shape 公式。
+   - 要生成新的 N/批处理程序，必须逆向 hbdk 的 ACU ISA/控制流、schedule/
+     tiling 选择、SRAM/DDR allocator 以及 VPU/ACU 协同模板；这是完整自研
+     ACU 工具链级别的工程，不是字段级 patch。
+3. **可行且已落地的替代路线（均不新增 kernel）**：
+   - M=16 行堆叠（§6.6）：Ahi/Alo 放 M 行，权重读 2 次而保留 3-term 精度；
+     k/v 利用已有 N=2048 kernel 的 K×2N 拼接，1 launch/mm。
+   - 长上下文 bmm（§7.6）：把现有 prefill kernel 的 padded N=64/K=64 填满，
+     并用 GQA 行打包做到 128 keys/launch；kv_len 任意，无需新 kernel。
+   - 多核 async batch（§6.6）：用现有 4 核 + 现有 kernel 并行投影/term。

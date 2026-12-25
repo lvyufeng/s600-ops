@@ -149,16 +149,61 @@ int s600_tae_mm_f16_oneshot(s600_ctx *ctx, int M, int K, int N,
                             const uint16_t *a_f16, const uint16_t *b_f16,
                             int b_nk, uint16_t *c_f16, double *time_us);
 
+/* Multi-core batch of independent GEMMs (e.g. QKV or gate+up projections).
+ * Each job is one logical M=1/M=16 matmul with an already-prepared weight
+ * handle.  TAE splits each activation on the host, schedules all hi/lo
+ * predictor terms of all jobs onto the core-bound contexts' asynchronous
+ * streams (greedy largest-weight-first load balance), syncs, and combines
+ * each job into c_f32 and/or c_f16.
+ *
+ * ctxs[0..ncores-1] must be distinct core-bound contexts (s600_open_multi/
+ * s600_open_on_core); ncores is 1..S600_MAX_CORES.  The term count follows
+ * S600_TAE_MM_TERMS (default 3; 2/2b/1 for accuracy experiments).  The
+ * function requires the ext path; with S600_TAE_MM_MODE=copy the jobs fall
+ * back to serial execution on ctxs[0].  Set S600_TAE_BATCH_SYNC=1 to submit
+ * synchronously (no overlap, for benchmarking).  *time_us, if non-NULL,
+ * receives the wall time of the whole batch call in microseconds.  Returns 0
+ * on success. */
+typedef struct s600_tae_mm_f16_job {
+    int M, K, N;
+    const uint16_t *a_f16;
+    const s600_tae_mm_f16_weight_t *w;
+    uint16_t *c_f16; /* optional if c_f32 is set */
+    float *c_f32;    /* optional if c_f16 is set */
+} s600_tae_mm_f16_job_t;
+
+int s600_tae_mm_f16_batch(s600_ctx *const *ctxs, int ncores, int n_jobs,
+                          const s600_tae_mm_f16_job_t *jobs, double *time_us);
+
+/* Force the hi/lo term count for subsequent s600_tae_mm_f16()/batch calls.
+ * terms: 3 = full 3-term old M=1/16 path (reference),
+ *        2 = asymmetric Ahi-only (Ahi*Bhi + Ahi*Blo, 2 B/weight),
+ *        4 = Bhi-only 2-term (Ahi*Bhi + Alo*Bhi, Bhi read twice),
+ *        1 = single term Ahi*Bhi (1 B/weight),
+ *        5 = M=16 row-stacked full 3-term path (default for M=1),
+ *        0 = reset to S600_TAE_MM_TERMS / default 5 (rowstack).
+ * This exists so a model can mix modes (e.g. 2-term projections with
+ * 3-term lm_head); accuracy data is in docs/tae.md. */
+void s600_tae_mm_f16_set_terms(int terms);
+
 /* ---- Qwen3 attention batched fp32 matmul (TAE matrix unit) ----
  *
  * C[b] = A[b] @ B[b] for b in [0,B), all row-major f32:
  *   a: (B, M, K), b: (B, K, N), c: (B, M, N)
  *
  * Supported shapes (B == 16, Qwen3 attention heads):
- *   prefill QK^T: M=16, K=128, N=16
- *   prefill PV  : M=16, K=16,  N=128
- *   decode  QK^T: M=1,  K=128, N=17
- *   decode  PV  : M=1,  K=17,  N=128
+ *   prefill QK^T: M=16, K=128, N=16      (1 launch, existing fast path)
+ *   prefill PV  : M=16, K=16,  N=128     (1 launch, existing fast path)
+ *   decode  QK^T: M=1,  K=128, N=17      (1 launch, existing fast path)
+ *   decode  PV  : M=1,  K=17,  N=128     (1 launch, existing fast path)
+ *   decode  QK^T long: M=1, K=128, any N >= 1   (chunked path)
+ *   decode  PV   long: M=1, any K >= 1, N=128   (chunked path)
+ * The long-context decode paths reuse the captured prefill kernels at their
+ * full 64-column / 64-row padded dimensions, so one launch covers 64 keys
+ * (generic 16-head packing) or 128 keys when heads are GQA-paired (Qwen3
+ * repeated KV layout: heads 2g and 2g+1 identical, detected by memcmp and
+ * packed into rows 0/1 of the same slot).  PV partial outputs are summed on
+ * the host.  Full 3-term hi/lo accuracy is preserved for all kv_len.
  * Returns 0 on success, -1 for an unsupported (B,M,K,N), -2 on allocation/
  * runtime failure (or NULL argument).
  *
@@ -175,6 +220,30 @@ int s600_tae_mm_f16_oneshot(s600_ctx *ctx, int M, int K, int N,
  * the call is not thread-safe; callers should serialize it.  Requires a
  * runtime with s600_run_ext_ex(); the kernel image/session is cached by the
  * runtime and reused on later calls.  Build with -pthread. */
+/* Prepared / async bmm plan (same shape support as s600_tae_bmm_f32, plus
+ * arbitrary kv_len for decode QK^T/PV).
+ *
+ * s600_tae_bmm_plan_submit() quantizes/packs A and B on the host, uploads
+ * them to the fixed BPU scratch and, for single-launch shapes (the four
+ * original Qwen3 shapes and GQA decode shapes with kv_len <= 128), enqueues
+ * the kernel asynchronously on `stream` (or runs it synchronously if
+ * stream == NULL) and returns immediately.  s600_tae_bmm_plan_finish()
+ * waits for the stream, invalidates the output and performs the host
+ * combine into c.  Longer chunked shapes execute synchronously inside
+ * submit() (result buffered in shared scratch) and finish() just copies it.
+ * One plan has at most one pending submit; the buffers are process-global
+ * so plans are not thread-safe.  Returns 0 on success. */
+typedef struct s600_tae_bmm_plan s600_tae_bmm_plan_t;
+int s600_tae_bmm_plan_create(int B, int M, int K, int N,
+                             s600_tae_bmm_plan_t **plan);
+void s600_tae_bmm_plan_destroy(s600_tae_bmm_plan_t *plan);
+int s600_tae_bmm_plan_submit(s600_tae_bmm_plan_t *plan, s600_ctx *ctx,
+                             s600_stream *stream, const float *a,
+                             const float *b);
+int s600_tae_bmm_plan_finish(s600_tae_bmm_plan_t *plan, float *c);
+int s600_tae_bmm_plan_exec(s600_tae_bmm_plan_t *plan, s600_ctx *ctx,
+                           const float *a, const float *b, float *c);
+
 int s600_tae_bmm_f32(s600_ctx *ctx, int B, int M, int K, int N,
                      const float *a, const float *b, float *c);
 
