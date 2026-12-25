@@ -485,34 +485,104 @@ static int ensure_mm_host(size_t a_elems, size_t out_elems)
 static __thread void *g_a_hi, *g_a_lo, *g_out;
 static __thread size_t g_a_cap, g_out_cap;
 
+/* ------------------------------------------------------------------ */
+/* Recycled BPU allocations                                           */
+/*                                                                     */
+/* The runtime caches EXT sessions/bindings per (kernel, exact buffer    */
+/* pointer set).  A cached binding records the device IOVA of each      */
+/* buffer; it is only re-patched when the pointer set changes.  If we   */
+/* hb_bpu_mem_free() a weight/scratch block and a later allocation      */
+/* receives the same CPU VA with a different IOVA, the cached binding   */
+/* keeps pointing at the old (now stale/freed) device memory, which     */
+/* shows up as wrong/zero outputs on the 3rd+ prepare/free cycle and    */
+/* can corrupt memory (observed on 1024x1024 k/v weights).              */
+/*                                                                     */
+/* Keep TAE-owned BPU blocks alive and recycle them by exact byte size  */
+/* instead of returning them to hb_bpu_mem_free(): a recycled block     */
+/* keeps the same VA and IOVA for the lifetime of the process, so every */
+/* cached runtime binding that references it remains valid.  The set of */
+/* sizes used by TAE is small and bounded by the supported shapes, so   */
+/* the retained pool is bounded by the per-size peak concurrent TAE     */
+/* allocations.                                                         */
+/* ------------------------------------------------------------------ */
+
+struct tae_bpu_pool_node {
+    void *ptr;
+    size_t size;
+    struct tae_bpu_pool_node *next;
+};
+
+static pthread_mutex_t g_bpu_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct tae_bpu_pool_node *g_bpu_pool;
+
+static bpu_addr_t tae_bpu_alloc(size_t bytes)
+{
+    if (bytes == 0)
+        bytes = 1;
+    void *reuse = NULL;
+    pthread_mutex_lock(&g_bpu_pool_mu);
+    struct tae_bpu_pool_node **pp = &g_bpu_pool;
+    while (*pp) {
+        if ((*pp)->size == bytes) {
+            struct tae_bpu_pool_node *n = *pp;
+            *pp = n->next;
+            reuse = n->ptr;
+            pthread_mutex_unlock(&g_bpu_pool_mu);
+            free(n);
+            return (bpu_addr_t)(uintptr_t)reuse;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&g_bpu_pool_mu);
+    return hb_bpu_mem_alloc((uint64_t)bytes, BPU_CACHEABLE);
+}
+
+static void tae_bpu_free(void *ptr, size_t bytes)
+{
+    if (!ptr)
+        return;
+    if (bytes == 0)
+        bytes = 1;
+    struct tae_bpu_pool_node *n =
+        (struct tae_bpu_pool_node *)malloc(sizeof(*n));
+    if (!n)
+        return; /* leak one block rather than return a stale-IOVA block */
+    n->ptr = ptr;
+    n->size = bytes;
+    pthread_mutex_lock(&g_bpu_pool_mu);
+    n->next = g_bpu_pool;
+    g_bpu_pool = n;
+    pthread_mutex_unlock(&g_bpu_pool_mu);
+}
+
 static int ensure_scratch(size_t a_bytes, size_t out_bytes)
 {
     if (a_bytes > g_a_cap) {
         size_t cap = a_bytes < 65536u ? 65536u : a_bytes;
-        bpu_addr_t hi = hb_bpu_mem_alloc((uint64_t)cap, BPU_CACHEABLE);
-        bpu_addr_t lo = hb_bpu_mem_alloc((uint64_t)cap, BPU_CACHEABLE);
+        bpu_addr_t hi = tae_bpu_alloc(cap);
+        bpu_addr_t lo = tae_bpu_alloc(cap);
         if (!hi || !lo) {
             if (hi)
-                hb_bpu_mem_free(hi);
+                tae_bpu_free((void *)(uintptr_t)hi, cap);
             if (lo)
-                hb_bpu_mem_free(lo);
+                tae_bpu_free((void *)(uintptr_t)lo, cap);
             return -1;
         }
         if (g_a_hi)
-            hb_bpu_mem_free((bpu_addr_t)(uintptr_t)g_a_hi);
+            tae_bpu_free(g_a_hi, g_a_cap);
         if (g_a_lo)
-            hb_bpu_mem_free((bpu_addr_t)(uintptr_t)g_a_lo);
+            tae_bpu_free(g_a_lo, g_a_cap);
         g_a_hi = (void *)(uintptr_t)hi;
         g_a_lo = (void *)(uintptr_t)lo;
         g_a_cap = cap;
     }
     if (out_bytes > g_out_cap) {
         size_t cap = out_bytes;
-        bpu_addr_t addr = hb_bpu_mem_alloc((uint64_t)cap, BPU_CACHEABLE);
+        bpu_addr_t addr = tae_bpu_alloc(cap);
         if (!addr)
             return -1;
         if (g_out)
-            hb_bpu_mem_free((bpu_addr_t)(uintptr_t)g_out);
+            tae_bpu_free(g_out, g_out_cap);
         g_out = (void *)(uintptr_t)addr;
         g_out_cap = cap;
     }
@@ -716,10 +786,11 @@ static void free_weight(struct s600_tae_mm_f16_weight *w)
 {
     if (!w)
         return;
+    size_t elems = (size_t)w->K * (size_t)w->N;
     if (w->b_dev)
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)w->b_dev);
+        tae_bpu_free(w->b_dev, (size_t)2 * elems);
     if (w->b_cat_dev)
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)w->b_cat_dev);
+        tae_bpu_free(w->b_cat_dev, (size_t)2 * elems);
     free(w->hi_host);
     free(w->lo_host);
     free(w->scale);
@@ -774,11 +845,10 @@ int s600_tae_mm_f16_weight_prepare(int K, int N, const uint16_t *b_f16,
     w->N = N;
     w->scale = (float *)malloc((size_t)N * sizeof(float));
     {
-        bpu_addr_t b = hb_bpu_mem_alloc((uint64_t)2 * (uint64_t)elems,
-                                        BPU_CACHEABLE);
+        bpu_addr_t b = tae_bpu_alloc((size_t)2 * elems);
         if (!b || !w->scale) {
             if (b)
-                hb_bpu_mem_free(b);
+                tae_bpu_free((void *)(uintptr_t)b, (size_t)2 * elems);
             free_weight(w);
             return -1;
         }
@@ -880,8 +950,7 @@ int s600_tae_mm_f16_weight_prepare(int K, int N, const uint16_t *b_f16,
      * N=1024 -> kernel 1024x2048), keep a row-interleaved K x 2N copy
      * [Bhi_row | Blo_row] so one M=16 launch computes o1/o2/o3 at once. */
     if (find_kernel(16, K, 2 * N)) {
-        bpu_addr_t bc = hb_bpu_mem_alloc((uint64_t)2 * (uint64_t)elems,
-                                         BPU_CACHEABLE);
+        bpu_addr_t bc = tae_bpu_alloc((size_t)2 * elems);
         if (bc) {
             int8_t *dst = (int8_t *)(uintptr_t)bc;
             for (int k = 0; k < K; ++k) {
@@ -1501,11 +1570,11 @@ static int grow_bpu_buf(void **p, size_t *cap, size_t need)
     if (need <= *cap)
         return 0;
     size_t ncap = need < 65536u ? 65536u : need;
-    bpu_addr_t addr = hb_bpu_mem_alloc((uint64_t)ncap, BPU_CACHEABLE);
+    bpu_addr_t addr = tae_bpu_alloc(ncap);
     if (!addr)
         return -1;
     if (*p)
-        hb_bpu_mem_free((bpu_addr_t)(uintptr_t)*p);
+        tae_bpu_free(*p, *cap);
     *p = (void *)(uintptr_t)addr;
     *cap = ncap;
     return 0;

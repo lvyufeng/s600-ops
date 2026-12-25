@@ -105,6 +105,7 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `tests/test_tae_bmm_prefill_multi.c` | prefill 多核 QK/PV（L=16/64/128/256 prompt、分块 prefill）单核/多核 vs CPU double 数值与加速比 |
 | `tests/test_tae_long_attn.c` | 长 kv_len QK→长 softmax→PV 全链参考实现与实测（kv_len 64/256/1024/2048） |
 | `tests/test_tae_mm_batch.c` | 多核 batch 调度、rowstack、2/1-term 精度与 wall 测试 |
+| `tests/test_tae_mm_f16_reuse.c` | 权重重复 prepare→run→free 回归（1024x1024 30 次、混合 shape、M=16、batch、4 线程） |
 | `tests/test_tae_mm_threads.c` | 普通 API 多线程并发正确性（per-thread scratch）测试 |
 | `tests/test_tae_reloc.c` | TAE image reloc 完备性测试（19 个 kernel，+0x100000/+0x180000 重定位） |
 | `docs/tae_acu_ir.md` | 逆向细节：image/blob/指令流/字段 |
@@ -630,9 +631,9 @@ K/N 为 Qwen3 7 投影；下表为 q/k/o/gate/up/down 6 个投影的 relL2 范�
 `test_tae_mm_batch` 在 `S600_TAE_MM_TERMS=1/2` 下 batch-vs-single 全部
 `maxdiff=0`（Ahi-only 路径与单次路径一致），CPU 采样列 rel 分别约
 1.8–9.0e-3 / 1.8–7.1e-3；与旧 Python 模拟的 5.6–6.0e-3 / 3.9–4.4e-3
-一致。`terms_acc_probe` 中 v（K=N=1024，与 k 连读同 shape）出现一次
-rel≈1.34 的异常，已单独记录待查（见下）；上表不含 v，其余 6 投影在
-3 个 term 模式下规律一致。
+一致。`terms_acc_probe` 中 v（K=N=1024，与 k 连读同 shape）最初出现
+rel≈1.34 的异常，已定位为 BPU 权重块 free/reuse 的 runtime binding
+stale IOVA（见下）；修复后 v 恢复 2.87e-5，7 个投影全部正常。
 
 **耗时（`m16_perf_probe`，197 jobs=28 层 QKV3/o/GU2/down 四次 batch +
 lm_head，4 核，默认 8 线程；同一把锁内顺序运行，板上负载约 10–16）**：
@@ -660,12 +661,28 @@ lm_head，4 核，默认 8 线程；同一把锁内顺序运行，板上负载�
 - 1-term/2-term 保留为 `S600_TAE_MM_TERMS` 和 `set_terms()` 研究开关；
   **默认保持 rowstack/3-term**。
 
-> 待查：`terms_acc_probe` 中连续对同 shape（K=N=1024）做第三次
-> `weight_prepare + f32out + weight_free` 时结果异常，`vcheck2_probe`
-> 还触发了一次 double free（非本轮改动的默认 rowstack 路径；单次
-> `test_tae_mm_f16`/`test_tae_mm_batch`/`seq` 均 PASS）。已单独给
-> lead 提供复现，建议下一步定位 `b_cat_dev`/BPU 分配器在重复
-> alloc/free 下的复用问题。
+> **已修复（f3fae7a 之后，高危 pre-existing）**：重复
+> `weight_prepare → f32out → weight_free` 同 shape（K=N=1024）第 3 次起
+> 出现错值/0；`vcheck2_probe` 的 "double free" 实际是探针 M=16 输出
+> buffer 只按 `N*4` 分配导致的探针越界，修正后不再崩溃。根因是
+> **runtime 的 EXT session/binding 缓存按 (kernel, 精确 buffer 指针集)
+> 复用，并缓存了各 buffer 的 device IOVA**：旧 `weight_free` 直接
+> `hb_bpu_mem_free` 权重/scratch，BPU 分配器随后把同一 CPU VA 分给
+> 新权重但 IOVA 可能变化，runtime 命中旧 binding 后仍读写旧 device
+> 地址。验证：权重全部保留不 free 时 6 次全对；每次 prepare 后
+> `s600_reset(ctx)` 强制重建 binding 也全对；free/reuse 则错值。
+>
+> 修复（`src/tae/tae_mm_f16.c`）：增加 TAE 内部 BPU 块回收池
+> `tae_bpu_alloc/tae_bpu_free`，按**精确字节数**回收复用，不再把 TAE
+> 块还给 `hb_bpu_mem_free`，保证块 VA/IOVA 在进程生命周期内稳定；
+> 覆盖权重 `b_dev`/`b_cat_dev`、`ensure_scratch` 的 `g_a_hi/g_a_lo/g_out`
+> 及 batch `grow_bpu_buf`。新增 `tests/test_tae_mm_f16_reuse.c`：
+> 1024x1024 M=1 30 次（10 次固定数据 + 20 次随机数据）、5 shape 混合
+> 10 轮、M=16 10 次、batch 10 次、4 线程各 8 次；全部
+> `fixed_maxdiff=0`、`worst_rel≤2.91e-5`、PASS；`test_tae_mm_f16` 等
+> 全套回归保持 PASS。该池只覆盖 `tae_mm_f16` 的 BPU 分配；其它模块
+> （如 VPU）若也在 runtime 缓存 binding 后 free/realloc BPU 内存，
+> 需按同一原则审计。
 
 #### 6.6.1 torchfl flagos 场景的 per-call 固定开销与修正
 
