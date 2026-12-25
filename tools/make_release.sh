@@ -281,7 +281,7 @@ SDK 只发布 stripped \`libs600ops.so\`、\`ABI.txt\`、\`VERSION\`、\`README.
 - 启用方式：\`S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh\`。
 - 做法：构建期在 \`.rodata\` 定位内嵌 kernel 数据段并原地 XOR，同时在库内链接一个
   高优先级构造函数，在加载时用 64 KiB 页对齐 mprotect + xorshift64* 还原。
-- 覆盖（本次）：3019 段 / 6,834,021 字节（含新增 own 核）；普通版 tarball 约
+- 覆盖（本次）：3124 段 / 7,886,237 字节（含新增 own 核）；普通版 tarball 约
   ${NORMAL_SIZE} B，混淆版约 ${OBF_SIZE:-—} B（高熵数据使压缩率下降）。
 - 局限：种子与算法在二进制内，root/调试器可直接 dump 解密后的内存；只能提高
   静态提取门槛，不能替代私有仓隔离与访问控制。

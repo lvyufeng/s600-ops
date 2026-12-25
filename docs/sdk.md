@@ -32,15 +32,20 @@ tarball 内目录：
 ```
 s600ops-sdk-0.2.0-aarch64/
   libs600ops.so    stripped shared library（依赖 /usr/hobot/lib/libbpu.so）
-  ABI.txt          335 个导出符号（277 个函数 + 58 个 const 内核数据表）
+  ABI.txt          342 个导出符号（284 个函数 + 58 个 const 内核数据表）
   VERSION          0.2.0
   README.txt       简短使用说明
 ```
 
-当前 SDK 版本 **0.2.0**，ABI **0x000200**。相对上一版（203 符号）新增 **132 个
-函数符号、无移除**，共 **335 符号**（277 函数 + 58 `const s600_kernel_*` 数据表）：
-新增来自 runtime 43 个（graph/event/arena/mem/copy/gather/`s600_purge_bindings`）、
-TAE 32 个（token-major bmm、GQA、w8、`s600_tae_i8_register_shape`）和 own 57 个
+当前 SDK 版本 **0.2.0**，ABI **0x000200**，最终 HEAD `d0f9215`。相对上一版
+（`dffb72d` 的 339 符号）新增 **3 个函数符号、无移除**，共 **342 符号**
+（284 函数 + 58 `const s600_kernel_*` 数据表）：
+
+- `s600_own_quant_f16_mr`、`s600_own_quant_mr_in_bytes`、
+  `s600_own_quant_mr_supported`（multi-row disjoint fixed-scale quant，M%16==0）。
+
+自 203 版以来的累计新增：runtime（graph/event/arena/mem/copy/gather/
+`s600_purge_bindings`）、TAE（token-major bmm、GQA、w8、decode device）、own
 （causal/head-batched softmax、f16 argmax、f16→int8 quant、embedding lookup、
 KV write、causal mask、qknorm_compact、separate add_rmsnorm 等）。
 
@@ -49,8 +54,8 @@ KV write、causal mask、qknorm_compact、separate add_rmsnorm 等）。
 `s600ops.h`、`s600vpu.h`、`s600tae.h`、`s600own.h`、`s600own_multiadd.h`、
 `s600own_qknorm_big.h`、`s600own_embed.h`、`s600own_mask.h`、`s600own_kvwrite.h`、
 `s600own_qknorm_compact.h`、`s600own_add_rmsnorm.h`、`s600own_softmax.h`、
-`s600own_argmax.h`、`s600own_quant.h`（及被 `s600vpu.h` 包含的
-`s600vpu_kernels.inc`）。
+`s600own_argmax.h`、`s600own_quant.h`、`s600own_quant_mr.h`（及被 `s600vpu.h`
+包含的 `s600vpu_kernels.inc`）。
 
 **SDK 不直接携带 `include/*.h`。** 现有 `include/s600*.h` 带有大量面向内部开发的
 布局/逆向说明注释，不适合原样发布。SDK 消费者可以：
@@ -139,26 +144,22 @@ S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh    # 混淆版 -> 覆盖 dist/
 `s600own_multiadd.h`、`s600own_qknorm_big.h`、`s600own_embed.h`、
 `s600own_mask.h`、`s600own_kvwrite.h`、`s600own_qknorm_compact.h`、
 `s600own_add_rmsnorm.h`、`s600own_softmax.h`、`s600own_argmax.h`、
-`s600own_quant.h`（`s600vpu.h` 递归包含 `s600vpu_kernels.inc`）。
+`s600own_quant.h`、`s600own_quant_mr.h`（`s600vpu.h` 递归包含
+`s600vpu_kernels.inc`）。
 
-当前为 **335 个符号**（277 个函数 + 58 个 `const s600_kernel_*` 数据表）。
-相对上一版（203）新增 132 个函数符号、无移除，按模块：
+当前为 **342 个符号**（284 个函数 + 58 个 `const s600_kernel_*` 数据表）。
+相对上一版（`dffb72d` 的 339）新增 3 个函数、无移除：
 
-- runtime（43）：`s600_graph_*`（graph create/add/capture/launch/sync 等）、
-  `s600_event_*` / `s600_stream_wait_event*`、`s600_arena_*`、`s600_mem_*`、
-  `s600_copy*` / `s600_gather_rows*`、`s600_ctx_sync_multi`、
-  `s600_kernel_invalidate`、`s600_purge_bindings` 等；
-- TAE（32）：`s600_tae_bmm_*_tm`（token-major QK/PV）、`s600_tae_bmm_*_gqa*`
-  （GQA 及 multi/pad 变体）、`s600_tae_mm_w8_*`（w8 单投影/权重/scale/graph）、
-  `s600_tae_i8_register_shape`；
-- own（57）：`s600_own_softmax_*`（含 `_heads_*`）、`s600_own_argmax_*`、
-  `s600_own_quant_*`、`s600_own_embed_*`、`s600_own_kv_write_*`、
-  `s600_own_causal_mask_*` / `s600_own_mask_tri_*`、
-  `s600_own_qknorm_compact_*`、`s600_own_qknorm_cs_make_rows`、
-  `s600_own_add_rmsnorm_sep_*`。
+- `s600_own_quant_f16_mr`、`s600_own_quant_mr_in_bytes`、
+  `s600_own_quant_mr_supported`。
 
-历史：192 →（202：+12/-2，own add/qknorm_big + tae bmm multi）→（203：+1，
-`s600_purge_bindings`）→（335：+132，本版）。数据表数量保持 58（55 VPU + 3 TAE）。
+自 203 版以来的新增分组（累计 +139 函数）：runtime（43，graph/event/arena/mem/
+copy/gather/`s600_purge_bindings` 等）、TAE（35，token-major/GQA/w8/decode device/
+`register_shape`）、own（61，softmax/heads/argmax/quant/quant_mr/embed/kvwrite/
+mask/qknorm_compact/add_rmsnorm_sep/qknorm_cs）。数据表数量保持 58（55 VPU + 3 TAE）。
+
+历史：192 →（202：+12/-2）→（203：+1）→（335：+132）→（339：+4）→（342：+3，
+最终 `d0f9215`）。
 
 旧的仅按正则提取函数名的原型会漏掉宏生成的 `s600_vpu_<op>_make*`、内核数据表，
 并会把 `static inline` 辅助函数算进来；`static inline` 函数体会先被剥除（含各
@@ -180,7 +181,7 @@ strings -a dist/libs600ops.so | grep -E '/home/|/Users/|/root/|/tmp/|devbox|drob
 - 无 `.debug*` / `.symtab` / `.comment` 节；无 `NT_GNU_BUILD_ID`；
 - 上述路径/用户名/主机名/编译器标识 `strings` 检查为空；
 - 动态导出只有 `T`（函数）和 `D`（`const` 数据表）：普通版与混淆版均为
-  `277 T + 58 D = 335`；
+  `284 T + 58 D = 342`；
 - 仍会保留的字符串是：公开 API 的错误信息（`s600_...: ...`）以及
   `vpu_add`、`tae_bmm48_...` 等内核表调试名（它们在数据表 `.name` 字段里，
   属于运行时数据结构的一部分）。这些不含 ISA 编码/生成器/路径信息，当前接受；
@@ -213,26 +214,24 @@ gcc -O2 -Wall -Wextra /tmp/smoke_sdk.c -o /tmp/smoke_sdk -ldl
 - `ABI.txt` 中每个符号均可 `dlsym`；
 - 真实执行一次 `s600_open()` + `s600_close()`。
 
-本次 0.2.0（HEAD `4196971`）发布包实测（普通版与混淆版都跑）：
+本次 0.2.0（HEAD `d0f9215`，342 符号）发布包实测（普通版与混淆版都跑）：
 
-- `smoke_sdk`：`ABI.txt symbols resolved: 335/335`、`s600_open()/s600_close() OK`、
-  `smoke SDK: PASS`；
-- 直接链接发布包 `libs600ops.so` 的功能测试（全部 `~/bpu_lock.sh` 串行）：
-  - `tests/test_own_softmax.c`：`ALL OK`（T=16/1、kv_len 16..2048，relL2 ~5e-8～1.4e-7；
-    高层面 `s600_own_softmax_f32` sum=16.000000）
-  - `tests/test_own_softmax_heads.c`（普通版）：`ALL OK`（T=16/1、H=16、kv 16..2048，
-    relL2 ~4e-8～7e-8）
-  - `tests/test_own_quant.c`：`ALL OK`（M×K 组合，fixed/dyn 两模式，`max_scale_err=0`，
-    fixed `maxdiff=1`，dyn `diff=0`）
-  - `tests/test_own_argmax.c`：`ALL OK`（vocab 17/1000/151936，≤7 VPU tasks/call，
-    vocab=151936 wall ≈1.0 ms）
+- `smoke_sdk`：`ABI.txt symbols resolved: 342/342`、`s600_open()/s600_close() OK`、
+  `smoke SDK: PASS`（普通/混淆均 PASS）；
+- 直接链接发布包 `libs600ops.so` 的功能测试（全部 `~/bpu_lock.sh` 串行，普通/混淆均通过）：
+  - `tests/test_own_softmax_heads.c`：`ALL OK`（T=16/1，H=16，kv 16..2048，
+    relL2 ~4e-8～7.5e-8）
+  - `tests/test_own_quant.c`：`ALL OK`（M×K 组合含扩展 24-K，fixed/dyn，
+    `max_scale_err=0`，fixed `maxdiff=1`，dyn `diff=0`）
+  - `tests/test_own_quant_mr.c`：`ALL OK`（M=16，K=1024/2048，task_us≈175/309 µs）
+  - `tests/test_own_argmax.c`：`ALL OK`（vocab 17/1000/151936，vocab=151936 ≈1.0 ms）
+  - `tests/test_tae_bmm_tm.c`：`PASS`（token-major decode/prefill、decode device
+    chain、GQA、新 shape 注册与 w8 scaled 全部 OK）
   - `tests/test_tae_w8_proj_quant.c`（TAE w8 + own_quant 端到端）：`PASS`
-    （fixed q=492 µs/kernel 0.192 ms/relL2=5.431e-3；dyn q=276 µs/kernel 0.175 ms/
-    relL2=5.431e-3）
-  - `tests/test_tae_mm_f16_reuse.c`：`PASS`（repeat-1024 30 轮、mixed-rounds 5 形状×10 轮、
-    M=16 10 轮、batch-reuse、4 线程并发均 OK，worst_rel≈2.9e-5）
-- Torch-FL `sdk_loader.py` 用 `S600OPS_SDK_URL=file://…/s600ops-sdk-0.2.0-aarch64.tar.gz`
-  + `S600OPS_SDK_SHA256=73737915…` 实测：下载→sha256 校验→解压到缓存→ABI/版本校验通过。
+    （relL2=5.431e-3，fixed/dyn 均 OK；混淆版同量级）
+- 审计：普通/混淆均无 `.comment`/debug/`.symtab`/build-id；`strings` 无路径/用户名/
+  工具链标识；`nm -D` 为 `284 T + 58 D = 342`，与 `gen_symmap.py --list` 双向 MATCH
+  （普通、混淆均校验）。
 
 **BPU 纪律**：任何会打开 BPU 的测试（包括 smoke 的 open/close）都必须通过
 `~/bpu_lock.sh <cmd>` 串行执行；不要删除不属于自己的 `/tmp/bpu.lock`，
@@ -271,18 +270,18 @@ bash tools/make_release.sh \
 `README.md`（可附 `RELEASE_NOTES.md`）；不要上传源码、`ABI.txt` 以外的内部文件
 或私有仓历史。**
 
-本次 0.2.0 发布实测（HEAD `4196971`，板端 clean HEAD 构建 `make_release.sh`）：
+本次 0.2.0 发布实测（HEAD `d0f9215`，板端 clean HEAD 构建 `make_release.sh`）：
 
-- 普通版 tarball：`dist/release/s600ops-sdk-0.2.0-aarch64.tar.gz`，**1,049,636 B**，
-  sha256 `737379157a623963cd741584dc7014a18f227a5367de8853a3149914ac1af224`；
-  tarball 内 `libs600ops.so` 7,276,888 B；
-- 混淆版 tarball：`dist/release/s600ops-sdk-0.2.0-aarch64-obf.tar.gz`，**7,037,146 B**，
-  sha256 `e1e28085cbb2dce9887b4719b505d9bc1d6d686c5e325933ed7adf9adada93f8`；
-  tarball 内 `libs600ops.so` 7,342,424 B；
-- 两者 `ABI.txt` 与 `nm -D` 导出数均为 **335**，`s600_abi_version()==0x000200`、
-  `s600_version()=="0.2.0"`。
+- 普通版 tarball：`dist/release/s600ops-sdk-0.2.0-aarch64.tar.gz`，**1,116,180 B**，
+  sha256 `f7b1e3b3d2509080648b7fb945688f410cb2ee0f67e38969166891cbcd2c384f`；
+  tarball 内 `libs600ops.so` 8,456,536 B；
+- 混淆版 tarball：`dist/release/s600ops-sdk-0.2.0-aarch64-obf.tar.gz`，**8,099,742 B**，
+  sha256 `979f7df42005a5f4dc66592829016f51fbeb18629aa364e0e7ddeacd38bdc7c4`；
+  tarball 内 `libs600ops.so` 8,522,072 B；
+- 两者 `ABI.txt` 与 `nm -D` 导出数均为 **342**（`284 T + 58 D`），
+  `s600_abi_version()==0x000200`、`s600_version()=="0.2.0"`。
 
-> 说明：以上 sha256/大小是 clean `4196971` 板端构建并固化到本次 `dist/release/`
+> 说明：以上 sha256/大小是 clean `d0f9215` 板端构建并固化到本次 `dist/release/`
 > 的结果。重新构建会因 tar/gzip 时间戳产生不同的 tarball sha256（`--normal/--obf`
 > 复用旧 tarball 时保持不变）；正式发布一律以 `dist/release/*.sha256` 为准，并同步
 > 更新 Torch-FL 的 `DEFAULT_SDK_SHA256`。若基于更新后的 HEAD 发布（例如后续运行时
@@ -385,7 +384,7 @@ Torch-FL 的加载器 `torch_fl/accelerator/bpu/sdk_loader.py`（不在本仓范
 
 - 加载后若库导出 `s600_abi_version` / `s600_version`，要求
   `s600_abi_version() == 0x000200` 且 `s600_version() == 期望版本`（默认 `"0.2.0"`）；
-  旧私有库没有这两个符号时跳过检查。当前 335 符号 SDK 两者都存在，会严格校验。
+  旧私有库没有这两个符号时跳过检查。当前 342 符号 SDK 两者都存在，会严格校验。
 - 解包只接受常规文件/目录，拒绝绝对路径、`..`、symlink；在 tarball 内查找
   `libs600ops.so`，把其同目录的常规文件（`ABI.txt`、`VERSION`、`README.txt`）一起
   拷入 `<cache>/<ver>/`。本 SDK tarball 的目录结构满足要求。
@@ -400,7 +399,7 @@ Torch-FL 的加载器 `torch_fl/accelerator/bpu/sdk_loader.py`（不在本仓范
 
 ```bash
 URL='https://<release-host>/s600ops-sdk-0.2.0-aarch64.tar.gz' \
-SHA='737379157a623963cd741584dc7014a18f227a5367de8853a3149914ac1af224' \
+SHA='f7b1e3b3d2509080648b7fb945688f410cb2ee0f67e38969166891cbcd2c384f' \
 python3 - <<'PY'
 import os, re, pathlib
 p = pathlib.Path("torch_fl/accelerator/bpu/sdk_loader.py")
@@ -450,10 +449,10 @@ ABI/版本检查。
 
 1. 读取未 strip 的 `dist/build/libs600ops.stage.so`，用 `nm -S -P` 找出
    `.rodata` 中的内核数据符号（`own_*`、`blob_*`、`high_*`、`bufs_*`、
-   `patches_*`、`reloc_*`、`s600__*`、`shared_*`），当前命中 **3019 段、
-   6,834,021 字节**（含新增 own 核的 `own_softmax_*`/`own_quant_*`/`own_argmax_*`/
-   `own_embed_*`/`own_mask_*`/`own_kvwrite_*` 等；普通版 `.rodata` 中仅剩 540 B
-   的 9 个小型内部表未覆盖）。
+   `patches_*`、`reloc_*`、`s600__*`、`shared_*`），当前命中 **3124 段、
+   7,886,237 字节**（含新增 own 核的 `own_softmax_*`/`own_quant_*`/`own_argmax_*`/
+   `own_embed_*`/`own_mask_*`/`own_kvwrite_*` 等，`own_*` 数据符号 531 个；
+   普通版 `.rodata` 中仅剩 540 B 的 9 个小型内部表未覆盖）。
 2. `--emit-c` 生成 `dist/build/sdk_unmask.c`：包含每段的文件偏移/长度/种子、
    按 ELF `PT_LOAD` 的 `p_align`（本板 64 KiB 页！）对齐的 mprotect 页表，
    以及一个 `__attribute__((constructor(101)))` 构造器。
@@ -468,19 +467,18 @@ ABI/版本检查。
 
 - **没有修改任何 `src/` 源码**；只增加了一个发布期生成并链接的构造器对象。
   默认 `make dist` 不启用，库行为与未混淆版本一致。
-- 实测（板端，HEAD `4196971`）：混淆后的 `dist/libs600ops.so` 通过 smoke
-  （335 符号全部 `dlsym`、open/close、ABI/版本），以及直接链接该 `.so` 的测试：
-  `tests/test_own_softmax`、`tests/test_own_quant`、`tests/test_own_argmax`、
-  `tests/test_tae_w8_proj_quant`（TAE w8 + own_quant）、
-  `tests/test_tae_mm_f16_reuse` 均通过；普通版与混淆版结果一致（详见 2.4/发布记录）；
-  task 耗时同一量级（例如 softmax T=16 kv=2048：普通 1411 µs / 混淆 1273 µs；
-  argmax vocab=151936：普通 1008 µs / 混淆 1023 µs；板端有并发负载抖动）。
-  混淆只在加载期一次性 XOR 约 6.83 MB，运行期无逐次开销。
+- 实测（板端，HEAD `d0f9215`）：混淆后的 `dist/libs600ops.so` 通过 smoke
+  （342 符号全部 `dlsym`、open/close、ABI/版本），以及直接链接该 `.so` 的测试：
+  `tests/test_own_softmax_heads`、`tests/test_own_quant`、`tests/test_own_argmax`、
+  `tests/test_tae_bmm_tm`（含 decode device chain）、`tests/test_tae_w8_proj_quant`、
+  `tests/test_own_quant_mr` 等均通过；普通版与混淆版结果一致（详见 2.4/发布记录）；
+  task 耗时同一量级。
+  混淆只在加载期一次性 XOR 约 7.89 MB，运行期无逐次开销。
 - 明文检查：在未混淆 `.so` 中 `blob_mm32_si8` 的 32 字节片段，在混淆后 `.so` 中
   已不存在。
 - **代价**：混淆后大量原本为 0 的 image padding 变成高熵数据，tarball 从约
-  1.00 MB 涨到约 6.71 MB（普通版 1,049,636 B / `.so` 7,276,888 B；混淆版
-  7,037,146 B / `.so` 7,342,424 B；本次 0.2.0/4196971 构建）。如果发布体积敏感，
+  1.06 MB 涨到约 7.72 MB（普通版 1,116,180 B / `.so` 8,456,536 B；混淆版
+  8,099,742 B / `.so` 8,522,072 B；本次 0.2.0/d0f9215 构建）。如果发布体积敏感，
   可只混淆非零/已压缩的 blob 段，或保持默认关闭。
 - 构造器在加载时临时把包含 `.text` 的页（本板第一个 `PT_LOAD` 是 `R E` 整体）
   改为 RW，随后恢复 `R|X`；加载期单线程，构造器自身代码位于另一页，实测安全。
