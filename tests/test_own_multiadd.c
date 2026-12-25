@@ -139,7 +139,7 @@ static int test_add_rmsnorm(s600_ctx *ctx, int rows, uint8_t *img)
     size_t bs = s600_own_add_rmsnorm_rows_bufsize(rows);
     uint8_t *in, *wb, *out, *in0, *w0;
     const void *ins[2];
-    uint16_t x[2 * D], r[2 * D], w[D];
+    uint16_t *x, *r, w[D];
     int rc, i, rr, nin = 0, hbad = 0, touched = 0;
     double maxerr = 0.0, maxulp = 0.0, sumulp = 0.0, us = 0.0;
 
@@ -148,6 +148,9 @@ static int test_add_rmsnorm(s600_ctx *ctx, int rows, uint8_t *img)
         printf("FAIL add_rmsnorm rows=%d make/bufsize bs=%zu\n", rows, bs);
         return 1;
     }
+    x = malloc((size_t)rows * D * sizeof(uint16_t));
+    r = malloc((size_t)rows * D * sizeof(uint16_t));
+    if (!x || !r) { fprintf(stderr, "alloc failed\n"); exit(1); }
     for (i = 0; i < rows * D; ++i) {
         x[i] = f32_to_f16((float)urand() * 2.0);
         r[i] = f32_to_f16((float)urand() * 2.0);
@@ -172,6 +175,7 @@ static int test_add_rmsnorm(s600_ctx *ctx, int rows, uint8_t *img)
     s600_reset(ctx);
     if (rc != 0) {
         printf("FAIL add_rmsnorm s600_run rc=%d\n", rc);
+        free(x); free(r);
         free(in); free(wb); free(out); free(in0); free(w0);
         return 1;
     }
@@ -205,6 +209,7 @@ static int test_add_rmsnorm(s600_ctx *ctx, int rows, uint8_t *img)
            rows, bs, us, hbad, maxerr, maxulp, sumulp / (double)(rows * D),
            touched ? " INPUT_MODIFIED" : "");
     if (hbad != 0 || maxulp > 1.0 || touched) ++g_fail;
+    free(x); free(r);
     free(in); free(wb); free(out); free(in0); free(w0);
     return 0;
 }
@@ -225,15 +230,19 @@ int main(void)
         printf("FAIL invalid-rows validation\n");
         ++g_fail;
     }
-    if (s600_own_add_rmsnorm_rows_bufsize(4) != 0 ||
-        s600_own_add_rmsnorm_make_rows(4, NULL, img) == 0) {
+    if (s600_own_add_rmsnorm_rows_bufsize(3) != 0 ||
+        s600_own_add_rmsnorm_rows_bufsize(32) != 0 ||
+        s600_own_add_rmsnorm_make_rows(3, NULL, img) == 0) {
         printf("FAIL invalid-rows validation (add_rmsnorm)\n");
         ++g_fail;
     }
     for (i = 0; i < sizeof(rows_list) / sizeof(rows_list[0]); ++i)
         test_add_rows(ctx, rows_list[i], img);
-    test_add_rmsnorm(ctx, 1, img);
-    test_add_rmsnorm(ctx, 2, img);
+    {
+        static const int arm_rows[] = { 1, 2, 4, 8, 16 };
+        for (i = 0; i < sizeof(arm_rows) / sizeof(arm_rows[0]); ++i)
+            test_add_rmsnorm(ctx, arm_rows[i], img);
+    }
     s600_close(ctx);
     free(img);
     printf("%s\n", g_fail ? "SOME FAILED" : "ALL OK");

@@ -36,6 +36,7 @@ IADD, IMAX, IMIN, IMUL, ISUB, IAND, IOR, IXOR, IASHR, ISHL, ISHR = (
 U_ZERO, U_S7, U_S3F, U_S2, U_M1, U_S80 = 0, 1, 2, 3, 11, 12
 U_S1 = 7
 U_S4000 = 10
+U_0F00 = 4
 
 
 def I(code, dst, ra, rb, slot=0):
@@ -256,24 +257,25 @@ def build_add_rows_kernel(rows, spec):
 
 
 # ===========================================================================
-# 2. fused add + RMSNorm (rows=1, D=1024) -- self-contained per call
+# 2. fused add + RMSNorm (rows=1/2/4/8/16, D=1024) -- self-contained per call
 # ===========================================================================
-# Layout (all 3 buffers 4096 B, shape bin1024 = 4 ACU calls):
-#   buf0 = [ x (1024 f16 = 2048 B) | residual (1024 f16 = 2048 B) ]
-#   buf1 = [ w0 | w1 | w0 | w1 ]  (w duplicated twice; B stream base
-#          advances 0x400 B per call, so call 0/2 read w0, call 1/3 read w1)
-#   buf2 = [ h0 | h1 | y0 | y1 ]  (h 1024 f16, then y 1024 f16)
-# with x0/r0/x1/r1 = 512-f16 halves at buf0 chunks 0/2/1/3.
+# Per-row layout (4096 B per row; buffers are rows*4096 B):
+#   buf0: per row [ x (1024 f16 = 2048 B) | residual (1024 f16 = 2048 B) ]
+#   buf1: w (2048 B) repeated 2*rows times (w_lo, w_hi alternating)
+#   buf2: per row [ h (1024 f16 = 2048 B) | y (1024 f16 = 2048 B) ]
+# rows=1: bin1024 (4 calls); rows=2/4/8/16: packed binary.mul buckets
+# 2048/4096/8192/16384.  Buffers >16 KB are processed in 16 KB passes
+# (16 chunks = 4 rows) by the ACU; within each pass v1 resets to 0 and v5
+# to 0x4000 (A base=0, B base=0x4000).
 #
 # Each ACU call recomputes the WHOLE row: it reads all four input chunks
-# from absolute L1 addresses (base 0) and h0 = x0+r0, h1 = x1+r1, so there
-# is NO cross-call L1 handoff at all (the hardware quirk isa hit with
-# multi-word cross-call scratch is avoided completely).  Call k writes its
-# own A chunk (offset 0):
-#   k=0 (even, phase h): h0       k=1 (odd, phase h): h1
-#   k=2 (even, phase y): y0       k=3 (odd, phase y): y1
-# where the target h/w half is selected by call parity, and the stored
-# value is h vs y selected by call>=2.
+# from absolute L1 addresses (row base + 0/0x100/0x200/0x300 words) and
+# computes h0=x0+r0, h1=x1+r1, so there is NO cross-call L1 handoff at all.
+# Call k writes its own A chunk (offset 0):
+#   k%4=0 (even, phase h): h_lo   k%4=1 (odd, phase h): h_hi
+#   k%4=2 (even, phase y): y_lo   k%4=3 (odd, phase y): y_hi
+# where the target half is selected by call parity (v1 bit10), h vs y by
+# call%4>=2 (v1 bit11), and the row inside the 16 KB pass by v1&0xF000.
 def build_kernel_custom(shape, tpl, ro_off=0x9000, img_len=0xC000):
     sh = A.T.SHAPES[shape]
     assert A.TPL_OFF + len(tpl) <= ro_off, (hex(A.TPL_OFF + len(tpl)), hex(ro_off))
@@ -310,10 +312,11 @@ def build_kernel_custom(shape, tpl, ro_off=0x9000, img_len=0xC000):
 
 def build_packed_kernel_ext(base_bucket, tpl, base_op="binary.mul"):
     """Append the template after the captured image (extend image_len).
-    Used for the rows=2 fused add_rmsnorm (bucket 2048 has only ~1.5 KB
-    of free space inside its 20 KB image, less than the 15 KB template).
-    All captured text/cmd/blob offsets stay valid; cmd template-PC fields
-    are repointed to the new template offset."""
+    Used for the rows=2/4/8/16 fused add_rmsnorm: the captured images of
+    buckets 2048/4096/8192/16384 have only ~1.5-3.8 KB of free space,
+    less than the 15.3 KB template.  All captured text/cmd/blob offsets
+    stay valid; cmd template-PC fields are repointed to the new template
+    offset."""
     import vpu_progs as P
     b = P.PROGS[base_op]
     v = b["buckets"][base_bucket]
@@ -337,8 +340,19 @@ def build_packed_kernel_ext(base_bucket, tpl, base_op="binary.mul"):
                 n=base_bucket * 2)
 
 
-def gen_body_add_rmsnorm(rows=1):
-    assert rows in (1, 2)
+def gen_body_add_rmsnorm():
+    """One body for rows=1/2/4/8/16 (D=1024).
+
+    Large packed buckets (buffer > 16 KB) are processed by the ACU in
+    16 KB passes / 16 chunks each; within every pass the A stream base v1
+    resets to 0 and the B stream base v5 resets to 0x4000 (L1 A base = 0,
+    B base = 0x4000; verified by L1 probe).  A pass therefore holds exactly
+    4 rows (4 * 4096 B) at L1 0..0x3FFF, so the row offset inside the row
+    is always `v1_base & 0xF000` (0, 0x1000, 0x2000, 0x3000) regardless of
+    the global row / pass index.  This body does not need to know the pass
+    index at all: absolute L1 reads use row_offset, and output stores use
+    v1 call-relative (the ACU drains each pass to its own slice of buf2).
+    """
     e = B()
     # v26 = 1/1024 f32, v27 = eps f32; v20 = 0
     f32_consts(e, 1024)
@@ -346,29 +360,24 @@ def gen_body_add_rmsnorm(rows=1):
     # broadcast v1 word0 with the shuffle trick then subtract from v1.
     # Broadcast scratch offsets relative to v1 (call-relative).  The low
     # address range 0x2000..0x3FFF turned out to be unsafe (a board run with
-    # SCRV=0x800/WB=0x880 produced wrong rstd), so use the proven high L1
-    # area.  Per-call slots are disjoint and stay below 0xE000 for rows=1
-    # (calls 0..3) and rows=2 (calls 0..7, max call base 0x1C00):
-    #   rows=1: call k ~ 0xE800 + 0x400*k
-    #   rows=2: call k ~ 0xC000 + 0x400*k  (< 0xDE00)
-    SCRV = 0x3A00 if rows == 1 else 0x3000
+    # SCRV=0x800/WB=0x880 produced wrong rstd), so use high L1.  For every
+    # pass, call base is 0..0x3C00 (16 chunks), B occupies 0x4000..0x7FFF;
+    # SCRV slots are call_base+0xC000 (0xC000..0xFDF8, disjoint per chunk)
+    # and WB slots are row*0x1000 + 0xC200..0xC3F8 (rows 0..3), no overlap.
+    SCRV = 0x3000
     e.em(ST(0, 1, 1, SCRV + 63), 16)
     e.em(LD(0, 29, 1, SCRV), 8)
     e.em(SH(30, 29, 0x80, 1), 6)
     e.em(SH(30, 30, 0x80, 1), 8)
     e.em(I(ISUB, 17, 1, 30), 6)              # v17[j] = 4j
-    if rows == 2:
-        # v17 += 0x1000 if call >= 4 (bit 12 of v1 base 0x400*k) so the same
-        # body reads row0 chunks (abs 0x000..0x0FFF) or row1 (0x1000..0x1FFF).
-        e.em(IC(ISHL, 20, 1, U_S7), 4)
-        e.em(IC(ISHL, 20, 20, U_S7), 4)
-        e.em(IC(ISHL, 20, 20, U_S2), 4)
-        e.em(IC(ISHL, 20, 20, U_S2), 4)
-        e.em(IC(ISHL, 20, 20, U_S1), 4)      # << 19
-        e.em(IC(IASHR, 20, 20, U_S3F), 4)
-        e.em(IC(IAND, 20, 20, U_S4000), 4)   # 0 or 0x4000
-        e.em(IC(ISHR, 20, 20, U_S2), 4)      # 0 or 0x1000
-        e.em(I(IADD, 17, 17, 20), 6)
+    # Row offset inside the 4-row (16 KB) pass = v30 & 0xF000:
+    #   v20 = 0; v20 += 0xf00; <<2; <<2 -> 0xF000; & v30; v17 += v20
+    e.em(I(ISUB, 20, 2, 2), 4)               # v20 = 0
+    e.em(IC(IADD, 20, 20, U_0F00), 4)        # 0xf00
+    e.em(IC(ISHL, 20, 20, U_S2), 4)          # 0x3c00
+    e.em(IC(ISHL, 20, 20, U_S2), 4)          # 0xf000
+    e.em(I(IAND, 20, 30, 20), 4)             # 0/0x1000/0x2000/0x3000
+    e.em(I(IADD, 17, 17, 20), 6)             # v17 = row_base_addr + 4j
     # phase mask v10 = (call>=2) ? -1 : 0  (bit 11 of v1 word0 = 0x400*call)
     e.em(IC(ISHL, 10, 1, U_S7), 4)
     e.em(IC(ISHL, 10, 10, U_S7), 4)
@@ -427,8 +436,8 @@ def gen_body_add_rmsnorm(rows=1):
     f32op(e, 'add', 28, 28, 27)              # + eps
     f32un(e, 'sqrt', 28, 28, 16)
     f32un(e, 'rec', 28, 28, 16)
-    # broadcast word0 -> v30 using absolute scratch 0x3A80 words
-    WB = 0x3A80 if rows == 1 else 0x3080
+    # broadcast word0 -> v30 using absolute scratch (row_base + 0xC200)
+    WB = 0x3080
     e.em(ST(0, 17, 28, WB + 63), 16)
     e.em(LD(0, 29, 17, WB), 8)
     e.em(SH(30, 29, 0x80, 1), 6)
@@ -464,15 +473,18 @@ def gen_body_add_rmsnorm(rows=1):
     return e.b
 
 
+_ARM_BUCKET = {1: None, 2: 2048, 4: 4096, 8: 8192, 16: 16384}
+
+
 def build_add_rmsnorm_kernel(rows):
-    assert rows in (1, 2)
+    assert rows in _ARM_BUCKET
     sk = A.Skeleton('bin')
-    body = gen_body_add_rmsnorm(rows)
+    body = gen_body_add_rmsnorm()
     tpl = sk.words(sk.assemble(body))
     if rows == 1:
         k = build_kernel_custom("bin1024", tpl, ro_off=0x9000, img_len=0xC000)
     else:
-        k = build_packed_kernel_ext(2048, tpl)
+        k = build_packed_kernel_ext(_ARM_BUCKET[rows], tpl)
     k["rows"] = rows
     k["d"] = 1024
     k["name"] = "own.add_rmsnorm.r%d" % rows
@@ -518,7 +530,7 @@ def emit_c(path):
         k["tag"] = "r%d" % rows
         add_progs.append(k)
     arm_progs = []
-    for r in (1, 2):
+    for r in (1, 2, 4, 8, 16):
         arm = build_add_rmsnorm_kernel(r)
         arm["tag"] = "r%d" % r
         arm_progs.append(arm)
