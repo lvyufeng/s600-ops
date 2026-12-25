@@ -88,6 +88,21 @@ int s600_own_kv_write_f16_headmajor_async(s600_stream *st, void *kv_k,
                                           int layer, int pos, int t, int H,
                                           int S, int D);
 
+/* Token-major cache variant (8-head native, n_rep==1):
+ *   cache: kv_k/kv_v f16 `[L, S, nkv, D]` (token-major, no head padding);
+ *   k/v  : f16 `[t, nkv, D]` token-major (raw qknorm / v_proj output).
+ * Each of K and V is one contiguous `t*nkv*D*2` byte copy, so a write is
+ * just two segments in one copy job; prefill needs no transpose/scatter.
+ * This is the layout proposed to TAE for a `token_stride` GQA path. */
+int s600_own_kv_write_f16_tm(void *kv_k, void *kv_v,
+                             const void *k, const void *v,
+                             int layer, int pos, int t,
+                             int S, int nkv, int D);
+int s600_own_kv_write_f16_tm_async(s600_stream *st, void *kv_k, void *kv_v,
+                                   const void *k, const void *v,
+                                   int layer, int pos, int t,
+                                   int S, int nkv, int D);
+
 /* Wait for all copies previously submitted on the internal sync stream. */
 int s600_own_kv_sync(s600_stream *st);
 

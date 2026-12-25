@@ -312,6 +312,37 @@ reference + future path. To make it a win, one of:
   offsets) and pass `n_kv_heads=8, head_stride=S*128`; delete the physical
   `0::2` slice+contiguous copies.
 
+### 3.5 Token-major KV cache (proposed unified layout)
+
+Measurements above show the head-major cache still costs 407-447 us/layer
+for prefill (16/32 segments) and 72 us/layer for decode (16 segments),
+because each segment is a separate `hb_bpu_memcpy`.  If the cache is
+**token-major** `[L, S, nkv, D]` (for `nkv=8`), then:
+
+* `s600_own_kv_write_f16_tm(kv_k, kv_v, k, v, layer, pos, t, S, nkv, D)`
+  writes K and V each as **one contiguous `t*nkv*D*2` byte copy** (two
+  segments in one `s600_copy_segs_async` job).  The source is the raw
+  token-major qknorm / v_proj output; no transpose or scatter anywhere.
+* TAE side (agreed with `tae`): add token-major variants
+  `s600_tae_bmm_f16_qk_tm/_pv_tm/_pv_f32_tm` for decode (a `token_stride`
+  of `nkv*128` in place of the fixed 128) and
+  `s600_tae_bmm_f32_gqa_tm/_multi_gqa_tm` for prefill, where the host
+  quantizer reads `K[(pos+n)*nkv*128 + g*128 + d]` directly into the
+  `[g][k][n]` int8 tile (transpose for free) and V token-major rows for
+  PV.  The old head-major APIs stay intact.
+
+Board result on `61e48e8` (4 correctness cases, all `mismatch=0`):
+
+| case | token-major write | head-major write | host memcpy |
+|---|---:|---:|---:|
+| decode t=1, 8-head | **23.2 us/层** (28层 0.65 ms) | 72.1 us/层 | 2.8 us/层 |
+| prefill t=16, 8-head | **95.2 us/层** (28层 2.67 ms) | 447.2 us/层 | 42.9 us/层 |
+
+That is 4.7x faster than head-major for prefill and 3.1x for decode, and it
+removes all q/k/v transpose/scatter.  Host memcpy is still faster; a
+runtime copy fast path (Section 3.3) or fusion into the hybrid task
+(Section 7) closes the remaining gap.
+
 ---
 
 ## 4. Device tables: audit and compact shared-cos/sin design
@@ -506,45 +537,136 @@ the interface both should use.
 5. Keep the old expanded tables only as fallback until the compact path is
    validated on the full Qwen3 prefill/decode run.
 
+### 4.5 FD (Torch-FL) buffer/stride contract for the shared-cs kernel
+
+`s600_own_qknorm_cs_make_rows(rows, heads, &k, img)`:
+
+* Supported now: `(rows=16, heads=16)` for decode q, `(rows=8, heads=8)`
+  for decode k.  `s600_own_qknorm_compact_bufsize(rows)` = `rows*256`
+  (4096 B / 2048 B) is the ACU shape buffer size for x, B and out.
+* **B block** (only the first 1024 B of B are read):
+  `[ cos(128 f16) | sin(128 f16) | wq(128 f16) | wk(128 f16) ]`
+  at offsets 0 / 256 / 512 / 768 bytes.  The kernel reads cos at +0, sin
+  at +256, wq at +512 (q) or wk at +768 (k).  The remaining B buffer
+  bytes are ACU-shape padding and are ignored.
+* **Persistent device tables** (the memory win):
+  - `cs`: f16 `[max_seq, 256]` = `[cos(128) | sin(128)]` per token,
+    512 B/token, **shared by all 28 layers** (built on device; no
+    `.cpu()` / host `cat` / H2D);
+  - `wq`, `wk`: f16 `[28, 128]` each (256 B/layer), device copies of the
+    q_norm/k_norm weights.
+* **Per-layer per-token block assembly** (one 1 KiB block for both q and
+  k of a layer/token):
+  1. copy `cs[pos]` (512 B) to `block + 0`;
+  2. copy `wq[layer]` (256 B) to `block + 512`;
+  3. copy `wk[layer]` (256 B) to `block + 768`.
+  These are 3 segments of one `s600_copy_segs_async` job (or a small loop
+  with `s600_copy_async`).  For decode (one token) build 28 blocks per
+  step if the copy engine is used for all layers; for prefill build per
+  layer/chunk.  `cs` can be copied once per token and shared if an
+  assembler kernel is used later.
+* **Call** (decode, per layer):
+  - q: A = `x_q` (rows=16, rows*256 = 4096 B), B = `q_block` (4096 B
+    buffer with the 1 KiB block at offset 0), out = `y_q` (4096 B); use
+    only the first `16*256 = 4096 B` (all of it).
+  - k: A = `x_k` (rows=8, 2048 B), B = the **same** `q_block` pointer
+    (the kernel reads cos/sin/wk), out = `y_k` (2048 B).
+* Memory if FD stores the assembled 1 KiB blocks per token/layer instead
+  of assembling: 1024 B/token/layer = 28 KiB/token for 28 layers (6x
+  less than the current 168 KiB/token q+k).  If FD assembles from shared
+  `cs`+`w`, persistent memory is 512 B/token + 14 KiB total.
+* Prefill: the same 1 KiB/token block layout is the intended interface,
+  but the current kernels only cover rows=8/16 (one token per call).
+  Using them per token in prefill would be 16 tasks/layer and is not
+  recommended; prefill needs either the pass-aware compact kernel or the
+  fused attention super-task (Section 5/7).
+
 ---
 
-## 5. Cast / transpose / scale glue plan (next, not yet implemented)
+## 5. Cast / transpose / scale glue: analysis and recommended path
 
-These are the remaining host/ATen passes in prefill. They should become
-device kernels (own VPU or TAE-adjacent), ideally fused with existing
-kernels rather than added as extra tasks (fixed own task cost ~110-170 us).
+The remaining prefill glue is `attn_q_prep` (20.6-22.7 ms), `attn_kv_copy_cast`
+(11.4-12.2 ms), `attn_mask_add` (10.4 ms), softmax (8.2 ms) and
+`attn_out_copy` (2.9 ms) in the L16 profile.  We investigated putting the
+q/k/v casts and transposes into own VPU kernels; the hardware/TAE shape
+makes that unattractive, and the right fix is on the TAE input side.
 
-Priority order (by measured cost):
+### 5.1 Why an own VPU f16->f32 / transpose kernel does not pay off
 
-1. **Fused Q transpose+cast+scale** (part of `attn_q_prep` 20.6-22.7 ms):
-   input token-major f16 `[T,H,128]` (qknorm output), output f32
-   `[H,T,128]` already scaled by `qk_scale`. One device pass replaces
-   `transpose(0,1).contiguous()` (host StridedCopy) + `.to(f32)` +
-   `*scale` + another `.contiguous()`.
-2. **Fused KV cast+transpose for prefill f32 BMM** (`attn_kv_copy_cast`
-   11.4-12.2 ms; `kf`/`kf_t`): read the compact 8-head f16 cache and write
-   f32 `kf_t` `[8,128,L]` (and `v` `[8,L,128]`) with GQA mapping; or
-   directly feed TAE `s600_tae_bmm_f32_gqa` with a compact f16->f32
-   conversion so no intermediate 16-head f32 materialisation is needed.
-   With TAE GQA, the output layout is already `[H,...]`.
-3. **Fused PV f32->f16 + output transpose** (`pv.to(f16)` +
-   `attn.permute(1,0,2).reshape(T,q_dim).contiguous()`, 2.9 ms + cast):
-   write `[T,H*128]` f16 directly from the PV output, or have TAE's PV
-   produce token-major f16 (fusing cast+transpose).
-4. **Masked softmax / fused mask add** (`attn_mask_add` 10.4 ms +
-   softmax 8.2 ms): our `s600_own_causal_mask_f32` removes mask
-   construction; the next step is a masked softmax kernel that takes the
-   compact mask (or generates the triangle on the fly from row/col) and
-   applies `-inf` in the same pass as softmax, eliminating the
-   `sc + mask` full-score read/write. That requires the score matrix's
-   column padding/size to be compatible with the VPU softmax buckets
-   (current softmax supports cols 1..2048); the mask is compact `[T,kv_len]`.
-5. **KV write fusion** (Section 7): qknorm(k) output -> 8-head compact KV
-   directly in the super-task, eliminating both transpose and copy.
+1. **16 KiB per-pass slicing.**  Every captured bin shape is at most 4 KiB
+   (4 ACU calls), and packed shapes (`binary.mul` buckets 2048..32768)
+   loop in **16 KiB passes** with A, B and out buffers all the same size.
+   The ACU loads A `[16p,16p+16K)` and B `[16p,16p+16K)` into L1 for pass
+   `p`.  For f16->f32 the output is 2x the input, so output pass `p`
+   needs input bytes `[8p,8p+8K)`; for `p=1` that is in the *previous* B
+   slice, not the current one.  A single packed task therefore cannot do a
+   large contiguous cast without the host pre-padding the input to 2x
+   size (which is itself a host copy).  The same argument is much worse
+   for a transpose: a 16 KiB output pass may need rows spread over the
+   entire input buffer, which is not in L1.
+2. **Per-task fixed cost.**  Own VPU tasks cost ~170-200 us each even for
+   small buffers (see REPORT.md / REPORT_MULTIADD.md); a 64 KiB own add
+   task is ~180 us.  A per-layer Q cast/transpose would need either one
+   large task (impossible above) or 8-16 small tasks (1.4-3 ms/layer),
+   far slower than the current host path (~80 us/layer for q_prep and
+   ~45 us/layer for kv_copy_cast).
+3. **TAE's f32 prefill BMM still reads A/B on the host.**  `bmm_prefill_qk`
+   / `bmm_prefill_pv` (`src/tae/tae_bmm.c`) take `const float *a/b` and
+   run `bmm_quant_head` / `mc_*_quant` host loops to quantize them into
+   int8 tiles.  Even if a device kernel wrote f32 `kf_t`/`qf`, TAE would
+   read that f32 on the host again.  Host traffic would only move around,
+   not disappear.  (TAE's decode f16 path also quantizes in host loops,
+   just from f16 rows.)
 
-We did not implement these yet; they should be scheduled after the
-mask/KV/table interfaces settle, and the first two alone account for
-~32 ms of the L16 prefill glue.
+### 5.2 Recommended path: TAE accepts token-major (and f16) inputs
+
+The cheapest and most effective changes are on the TAE input contract
+(coordinated with `tae`):
+
+1. **Token-major KV** (agreed, TAE implementing `_tm` APIs): cache
+   `[L,S,8,128]`; our `s600_own_kv_write_f16_tm` writes it with two
+   contiguous segments (95 us/layer prefill, 23 us/layer decode), and TAE
+   reads it directly.  This removes the KV transpose/cast (`kf`, `kf_t`,
+   `vf`) and the copy scatter.
+2. **Token-major Q**: `qknorm` already produces token-major f16
+   `[T,16,128]`.  TAE's host quantizer can read per-head rows at
+   `a[(m*16+h)*128 + d]` just as easily as the head-major `[16,T,128]`
+   layout (it is just an index change in `bmm_quant_head`/`mc_qk_quant`).
+   Removing the Q transpose deletes `q.transpose(0,1).contiguous()` and
+   the head-major `qf` materialisation.
+3. **f16 inputs** (next TAE step): read `q_f16`/`k_f16`/`v_f16` in the
+   host quantizer (`bmm_h2f`) instead of f32.  This halves host read
+   traffic and lets Torch-FL delete `q.to(f32)*scale`, `kv.to(f32)`
+   entirely; scale can be folded into the quantizer (as decode f16 QK
+   already does).  TAE said this is feasible; we recommend prioritizing
+   it right after `_tm`.
+4. **PV output**: TAE's PV combine can write the `[T,16*128]` token-major
+   f16 output directly (or f32 token-major) so `pv.to(f16)` +
+   `attn.permute(1,0,2).reshape(...).contiguous()` (2.9 ms) disappears.
+5. **Mask + softmax**: `s600_own_causal_mask_f32` removes the Python
+   mask construction and gives a compact `[T,kv_len]` -inf mask.  The
+   remaining `sc = sc + mask` (10.4 ms) is an ATen elementwise pass; the
+   best fusion is inside `s600_vpu_row_softmax_f32`'s host staging
+   (`stage_softmax_in` / `row_softmax_long_f32` in `src/vpu/vpu_reduce.c`)
+   or a new `s600_vpu_row_softmax_masked_f32(ctx, rows, cols, x, mask, y)`
+   that adds the mask while staging the rows for the VPU (saving one full
+   score read+write).  That file is owned by vpu-sched/isa; we can supply
+   the mask interface/implementation if they prefer a separate own
+   kernel, but note the existing softmax is a multi-task chain and a
+   from-scratch own masked softmax would likely be slower than extending
+   it.
+
+### 5.3 What we can still deliver on device without TAE changes
+
+- `s600_own_kv_write_f16_tm` (done/board-tested) — token-major cache write.
+- `s600_own_causal_mask_f32` (done/board-tested) — mask build.
+- If the lead wants a measured prototype of the own Q cast+transpose
+  anyway (for comparison or for a future TAE path), the only viable shape
+  is a small-tile kernel (<=16 KiB output per task, e.g. one head or a
+  half head); we can add it, but the report's recommendation is to spend
+  the effort on TAE token-major/f16 input instead.
+- `out_copy`/PV cast: best fused into TAE PV (item 4); a standalone own
+  task (~180 us/layer) would exceed the 2.9 ms total current cost.
 
 ---
 

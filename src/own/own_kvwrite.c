@@ -288,3 +288,75 @@ int s600_own_kv_write_f16_headmajor(void *kv_k, void *kv_v,
     pthread_mutex_unlock(&g_kv_mu);
     return rc == 0 ? 0 : -1;
 }
+
+/* ------------------------------------------------------------------ */
+/* Token-major cache: K/V each one contiguous segment.                 */
+/* ------------------------------------------------------------------ */
+static int own_kv_tm_validate(const void *kv_k, const void *kv_v,
+                              const void *k, const void *v, int layer, int pos,
+                              int t, int S, int nkv, int D)
+{
+    if (!kv_k || !kv_v || !k || !v) return -1;
+    if (layer < 0 || pos < 0 || t < 1 || S < 1 || nkv < 1 || D < 1) return -1;
+    if (pos > S - t) return -1;
+    return 0;
+}
+
+static int own_kv_tm_submit(s600_stream *st, void *kv_k, void *kv_v,
+                            const void *k, const void *v, int layer, int pos,
+                            int t, int S, int nkv, int D)
+{
+    const size_t elems = (size_t)t * (size_t)nkv * (size_t)D;
+    const size_t bytes = elems * sizeof(uint16_t);
+    const size_t off = ((size_t)layer * (size_t)S + (size_t)pos) *
+                       (size_t)nkv * (size_t)D;
+    uint16_t *dk = (uint16_t *)kv_k + off;
+    uint16_t *dv = (uint16_t *)kv_v + off;
+    if (s600_copy_segs_async) {
+        s600_copy_seg_t segs[2];
+        segs[0].dst = dk; segs[0].src = k; segs[0].bytes = bytes;
+        segs[1].dst = dv; segs[1].src = v; segs[1].bytes = bytes;
+        return s600_copy_segs_async(st, segs, 2) == 0 ? 0 : -1;
+    }
+    if (s600_copy_async(st, dk, k, bytes) != 0) return -1;
+    if (s600_copy_async(st, dv, v, bytes) != 0) return -1;
+    return 0;
+}
+
+int s600_own_kv_write_f16_tm_async(s600_stream *st, void *kv_k, void *kv_v,
+                                   const void *k, const void *v,
+                                   int layer, int pos, int t,
+                                   int S, int nkv, int D)
+{
+    if (!st) return -1;
+    if (own_kv_tm_validate(kv_k, kv_v, k, v, layer, pos, t, S, nkv, D) != 0)
+        return -1;
+    return own_kv_tm_submit(st, kv_k, kv_v, k, v, layer, pos, t, S, nkv, D);
+}
+
+int s600_own_kv_write_f16_tm(void *kv_k, void *kv_v,
+                             const void *k, const void *v,
+                             int layer, int pos, int t,
+                             int S, int nkv, int D)
+{
+    int rc;
+    pthread_mutex_lock(&g_kv_mu);
+    if (!g_kv.st) {
+        g_kv.ctx = s600_open();
+        if (g_kv.ctx)
+            g_kv.st = s600_stream_create(g_kv.ctx);
+    }
+    if (!g_kv.st ||
+        own_kv_tm_validate(kv_k, kv_v, k, v, layer, pos, t, S, nkv, D) != 0) {
+        pthread_mutex_unlock(&g_kv_mu);
+        return -1;
+    }
+    rc = own_kv_tm_submit(g_kv.st, kv_k, kv_v, k, v, layer, pos, t, S, nkv,
+                          D);
+    if (rc == 0)
+        rc = s600_stream_sync(g_kv.st);
+    else
+        (void)s600_stream_sync(g_kv.st);
+    pthread_mutex_unlock(&g_kv_mu);
+    return rc == 0 ? 0 : -1;
+}

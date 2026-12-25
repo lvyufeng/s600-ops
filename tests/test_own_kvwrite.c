@@ -95,6 +95,37 @@ static void host_ref_write(uint16_t *kv_k, uint16_t *kv_v, const uint16_t *k,
         }
 }
 
+static int verify_tm(uint16_t *kv_k, uint16_t *kv_v, const uint16_t *k,
+                     const uint16_t *v, int layer, int pos, int t, int S,
+                     int nkv, int D)
+{
+    int bad = 0;
+    for (int n = 0; n < t; ++n)
+        for (int g = 0; g < nkv; ++g)
+            for (int d = 0; d < D; ++d) {
+                size_t dst = (((size_t)layer * S + (pos + n)) * nkv + g) *
+                                 (size_t)D + d;
+                size_t src = ((size_t)n * nkv + g) * (size_t)D + d;
+                if (kv_k[dst] != k[src] || kv_v[dst] != v[src]) {
+                    if (bad < 4)
+                        printf("  tm mismatch lay=%d pos=%d g=%d d=%d\n", layer,
+                               pos + n, g, d);
+                    ++bad;
+                }
+            }
+    return bad;
+}
+
+static void host_ref_write_tm(uint16_t *kv_k, uint16_t *kv_v, const uint16_t *k,
+                              const uint16_t *v, int layer, int pos, int t,
+                              int S, int nkv, int D)
+{
+    size_t off = ((size_t)layer * S + pos) * nkv * D;
+    size_t bytes = (size_t)t * nkv * D * 2;
+    memcpy(kv_k + off, k, bytes);
+    memcpy(kv_v + off, v, bytes);
+}
+
 int main(void)
 {
     const int L = 4, S = 512, D = 128, Hmax = 16;
@@ -202,6 +233,26 @@ int main(void)
         bad = verify(kv_k, kv_v, k, v, n_rep, layer, pos, t, H, S, D, 1);
         printf("%s kvwrite_hm n_rep=%d H=%2d lay=%d pos=%3d t=%2d mismatch=%d\n",
                bad ? "FAIL" : "OK  ", n_rep, H, layer, pos, t, bad);
+        if (bad) ++fails;
+    }
+
+    /* token-major cache [L,S,8,D] (K/V each one contiguous segment) */
+    for (int ci = 0; ci < 4; ++ci) {
+        int t = (ci & 1) ? 16 : 1, layer = ci % 4, pos = (ci & 1) ? 32 : 511;
+        int nkv = 8, bad;
+        if (t == 16 && pos + t > S) pos = 0;
+        memset(kv_k, 0, kv_elems * 2);
+        memset(kv_v, 0, kv_elems * 2);
+        fill_src(k, v, t, nkv, D, 31 + ci);
+        if (s600_own_kv_write_f16_tm(kv_k, kv_v, k, v, layer, pos, t, S, nkv,
+                                     D) != 0) {
+            printf("FAIL tm call case %d\n", ci);
+            ++fails;
+            continue;
+        }
+        bad = verify_tm(kv_k, kv_v, k, v, layer, pos, t, S, nkv, D);
+        printf("%s kvwrite_tm nkv=%d lay=%d pos=%3d t=%2d mismatch=%d\n",
+               bad ? "FAIL" : "OK  ", nkv, layer, pos, t, bad);
         if (bad) ++fails;
     }
 
@@ -317,6 +368,68 @@ int main(void)
         printf("TIMING prefill-chunk head-major (layer0, t=16, 16-head expanded) "
                "sync=%.2f us host_memcpy=%.2f us  28 layers x sync=%.2f us\n",
                us_sync, us_host, us_sync * 28.0);
+    }
+    {
+        const int iters = 50;
+        double t0, t1, us_sync, us_async, us_host;
+        fill_src(k, v, 1, 8, D, 8);
+        (void)s600_own_kv_write_f16_tm(kv_k, kv_v, k, v, 0, 0, 1, S, 8, D);
+        t0 = now_us();
+        for (int i = 0; i < iters; ++i)
+            s600_own_kv_write_f16_tm(kv_k, kv_v, k, v, 0, 0, 1, S, 8, D);
+        t1 = now_us();
+        us_sync = (t1 - t0) / iters;
+        ctx = s600_open();
+        st = s600_stream_create(ctx);
+        t0 = now_us();
+        for (int i = 0; i < iters; ++i) {
+            s600_own_kv_write_f16_tm_async(st, kv_k, kv_v, k, v, 0, 0, 1, S, 8,
+                                           D);
+            s600_own_kv_sync(st);
+        }
+        t1 = now_us();
+        us_async = (t1 - t0) / iters;
+        s600_stream_destroy(st);
+        s600_close(ctx);
+        t0 = now_us();
+        for (int i = 0; i < iters; ++i)
+            host_ref_write_tm(kv_k, kv_v, k, v, 0, 0, 1, S, 8, D);
+        t1 = now_us();
+        us_host = (t1 - t0) / iters;
+        printf("TIMING decode-token token-major cache (t=1, 8-head) sync=%.2f us "
+               "async+sync=%.2f us host_memcpy=%.2f us  28 layers x sync=%.2f us\n",
+               us_sync, us_async, us_host, us_sync * 28.0);
+    }
+    {
+        const int iters = 20;
+        double t0, t1, us_sync, us_async, us_host;
+        fill_src(k, v, 16, 8, D, 9);
+        (void)s600_own_kv_write_f16_tm(kv_k, kv_v, k, v, 0, 0, 16, S, 8, D);
+        t0 = now_us();
+        for (int i = 0; i < iters; ++i)
+            s600_own_kv_write_f16_tm(kv_k, kv_v, k, v, 0, 0, 16, S, 8, D);
+        t1 = now_us();
+        us_sync = (t1 - t0) / iters;
+        ctx = s600_open();
+        st = s600_stream_create(ctx);
+        t0 = now_us();
+        for (int i = 0; i < iters; ++i) {
+            s600_own_kv_write_f16_tm_async(st, kv_k, kv_v, k, v, 0, 0, 16, S,
+                                           8, D);
+            s600_own_kv_sync(st);
+        }
+        t1 = now_us();
+        us_async = (t1 - t0) / iters;
+        s600_stream_destroy(st);
+        s600_close(ctx);
+        t0 = now_us();
+        for (int i = 0; i < iters; ++i)
+            host_ref_write_tm(kv_k, kv_v, k, v, 0, 0, 16, S, 8, D);
+        t1 = now_us();
+        us_host = (t1 - t0) / iters;
+        printf("TIMING prefill-chunk token-major cache (t=16, 8-head) sync=%.2f us "
+               "async+sync=%.2f us host_memcpy=%.2f us  28 layers x sync=%.2f us\n",
+               us_sync, us_async, us_host, us_sync * 28.0);
     }
     s600_mem_free(kv_k);
     s600_mem_free(kv_v);
