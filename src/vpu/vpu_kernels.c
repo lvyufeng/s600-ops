@@ -454,11 +454,13 @@ int s600_vpu_kernel_make_n(const char *kind, int n,
     out->blob = s->blob;
     out->blob_len = s->blob_len;
     out->image = img;
-    out->image_len = S600_VPU_IMAGE_LEN;
+    out->image_len = S600_VPU_BASE_IMAGE_LEN;
     out->bufs = s->bufs;
     out->nbufs = s->nbuf;
     out->patches = s600__vpu_kind_patches[k][s->nbuf - 2];
     out->npatches = s->npatches;
+    out->reloc = s->reloc;
+    out->nreloc = s->nreloc;
     return 0;
 }
 
@@ -672,6 +674,8 @@ static int op_make_n_ex(const char *name, int n,
     out->nbufs = pr->nbuf;
     out->patches = pr->patches;
     out->npatches = pr->npatches;
+    out->reloc = pr->reloc;
+    out->nreloc = pr->nreloc;
     return 0;
 }
 

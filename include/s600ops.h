@@ -30,12 +30,28 @@ extern "C" {
 #ifndef S600_MAX_TASKS
 #define S600_MAX_TASKS 900
 #endif
-/* Process-wide shared BPU image allocation.  All sessions/tasks must point at
- * one image address (the firmware effectively latches the first task's image
- * mapping), so the active kernel's image is copied in before each run.  The
- * largest kernel image in this tree is ~4 MiB; keep headroom. */
+/* Process-wide shared BPU image arena.  The firmware latches the image
+ * mapping base of the process, and image code is position-dependent, so each
+ * kernel image is placed in a fixed slot inside this one allocation and its
+ * relocation entries are applied for that slot offset.  All tasks therefore
+ * point at the same image base and different kernels can be queued back-to-
+ * back without draining/copying on every switch.  Kernels with reloc == NULL
+ * use the legacy single-image path (drain, copy to base 0, invalidate arena
+ * slots).  Default 64 MiB covers VPU (~19 MiB) + TAE mm/bmm/base (~30 MiB);
+ * allocation falls back to 32/16/8/4 MiB if 64 MiB is unavailable. */
 #ifndef S600_SHARED_IMAGE_SIZE
-#define S600_SHARED_IMAGE_SIZE (8u * 1024u * 1024u)
+#define S600_SHARED_IMAGE_SIZE (64u * 1024u * 1024u)
+#endif
+/* Non-zero first arena slot offset (byte offset inside the shared image).
+ * Keeping it non-zero means relocated kernels always run at S != 0, which
+ * exercises their relocation tables even when the arena holds only one
+ * kernel. */
+#ifndef S600_ARENA_START
+#define S600_ARENA_START 0x1000u
+#endif
+/* Slot alignment inside the arena (bytes). */
+#ifndef S600_ARENA_ALIGN
+#define S600_ARENA_ALIGN 0x1000u
 #endif
 /* Maximum number of async submissions kept in flight in one ctx.  The BPU
  * driver accepted >=128 queued TRIG_TASKs in board tests; 256 leaves headroom
@@ -82,9 +98,22 @@ typedef struct {
     uint64_t delta;    /* image offset for *_IMG* */
 } s600_patch_t;
 
-/* A kernel template: blob + image + buffer table + patch table.
-   Only bytes -- no hbdk/hbm dependency.  The library never reads files and
-   never takes ownership of these pointers; it copies the blob internally. */
+/* Image relocation: when a kernel image is placed at byte offset S inside
+   the shared image arena, each reloc entry names a 32-bit word (image byte
+   offset .off) that encodes an image-relative address; the runtime adds S:
+     kind 0: word = 0x1??????? | (addr >> 4)   (28-bit << 4)
+     kind 1: word = 0x01?????? | (addr >> 8)   (24-bit << 8)
+     kind 2: word = addr (raw image byte offset, u32)
+   Keep the original high bits: new = (word & mask_hi) | ((addr + S) >> shift). */
+typedef struct {
+    uint32_t off;  /* byte offset inside image of the 32-bit word to rewrite */
+    uint32_t kind; /* 0, 1 or 2 (see above) */
+} s600_reloc_t;
+
+/* A kernel template: blob + image + buffer table + patch table, plus the
+   image relocation table used when the image is placed in the shared arena
+   at a non-zero slot offset.  Kernels with reloc == NULL use the legacy
+   base-0 single-image path (drain + copy on image switch). */
 typedef struct {
     const char            *name;
     const uint8_t         *blob;
@@ -95,6 +124,8 @@ typedef struct {
     size_t                 nbufs;
     const s600_patch_t    *patches;
     size_t                 npatches;
+    const s600_reloc_t    *reloc;
+    size_t                 nreloc;
 } s600_kernel_t;
 
 typedef struct s600_ctx s600_ctx;
@@ -117,19 +148,22 @@ typedef struct {
 /* Create/destroy a runtime context.  The BPU core and a bounded LRU cache of
  * prepared sessions (task/blob/buffers, keyed by mode + kernel identity) are
  * kept in the context; core_open is expensive (seconds on the board).
- * All contexts in a process share one BPU image allocation
- * (S600_SHARED_IMAGE_SIZE, allocated on first run and kept until process
- * exit); the active kernel's image bytes are copied into it before each run.
- * s600_close() releases the sessions and the core (the shared image stays for
- * address stability). */
+ * All contexts in a process share one BPU image arena (S600_SHARED_IMAGE_SIZE,
+ * allocated on first run and kept until process exit).  Kernels with a reloc
+ * table are copied into a fixed arena slot (default offset >= 0x1000) with
+ * their relocations applied and then stay resident, so different kernels can
+ * be queued back-to-back without draining; kernels with reloc == NULL use
+ * the legacy base-0 single-image path.  s600_close() releases the sessions
+ * and the core (the arena stays for address stability). */
 s600_ctx *s600_open(void);
 void      s600_close(s600_ctx *ctx);
 
 /* Drop all cached sessions in ctx (the open BPU core and the process-wide
- * shared image are kept; statistics are not cleared).  Also forces the next
- * run to re-copy the kernel image.  Call this after mutating a kernel's
- * blob/image/tables in place or to release session BPU buffers/tasks early;
- * the next run rebuilds the session. */
+ * image arena are kept; statistics are not cleared).  Arena slots stay
+ * resident; the next session miss re-validates the image content fingerprint
+ * and refreshes the slot in place if the bytes changed.  Call this after
+ * mutating a kernel's blob/image/tables/reloc in place or to release session
+ * BPU buffers/tasks early; the next run rebuilds the session. */
 void      s600_reset(s600_ctx *ctx);
 
 /* Read cache hit/miss/eviction/rebind counters.  Returns 0 on success. */

@@ -18,6 +18,10 @@
 #define S600_VPU_IMG_RODATA_OFF 0x4000u
 #define S600_VPU_IMG_RODATA_MAX 0x8000u
 #define S600_VPU_IMG_LEN        S600_VPU_IMAGE_LEN
+/* Actual extent of a legacy base image (text/cmd/template/rodata); the
+ * generated BSS buffer is still S600_VPU_IMAGE_LEN bytes, but kernels only
+ * need this prefix copied/mapped (avoids wasting shared-arena slots). */
+#define S600_VPU_BASE_IMAGE_LEN 0xC000u
 
 /* kernel kinds (must match gen_vpu_self.py KIND_ID) */
 enum {
@@ -53,6 +57,8 @@ typedef struct {
     uint32_t              ro_words;      /* ACU rodata length in 32-bit words */
     uint32_t              ro_fill;       /* fill word */
     uint8_t               ro_zero_groups;/* 4-word groups zeroed at the tail */
+    const s600_reloc_t   *reloc;         /* image relocation entries */
+    uint32_t              nreloc;
 } vpu_shape_t;
 
 extern const vpu_shape_t s600__vpu_shapes[];
@@ -81,6 +87,8 @@ typedef struct {
     uint32_t               npatches;
     const uint32_t        *params;   /* image offsets of patched float slots */
     uint8_t                nparams;
+    const s600_reloc_t    *reloc;    /* image relocation entries */
+    uint32_t               nreloc;
 } vpu_prog_t;
 
 typedef struct {

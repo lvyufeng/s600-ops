@@ -11,8 +11,8 @@ Usage:
     python3 kernels/tae/gen_tae.py [--ir DIR] [--out FILE]
 
 Output:
-    src/tae/tae_data.c   LZ4 compressed image chunks + blob/buf/patch tables
-                         + const s600_kernel_t definitions + static init
+    src/tae/tae_data.c   LZ4 compressed image chunks + blob/buf/patch/reloc
+                         tables + const s600_kernel_t definitions + static init
 """
 import argparse
 import glob
@@ -227,6 +227,44 @@ def resolve(tok, ir):
     return int(tok, 16)
 
 
+def relocs_from_ir(ir):
+    """Return [(image_word_off, kind)] for every image-relative symbol token.
+
+    extract_ir.py symbolizes the image-relative pointers it recognizes as
+    @VCMD4/@VTEXT4/@VTEXT8 tokens:
+      * @VCMD4(a)  / @VTEXT4(a) : word = 0x10000000 | (a >> 4)  -> kind 0
+      * @VTEXT8(a)              : word = 0x01000000 | (a >> 8)  -> kind 1
+    These occur in ACU text immediates (32-bit word at acu_addr + ins*8) and
+    in VPU task-command pairs (the value word at block_addr + off + 4).
+    Plain raw image byte offsets would be kind 2, but no current TAE IR
+    contains one; the shifted-image test (tests/test_tae_reloc.c) checks
+    completeness for every kernel.
+    """
+    rel = []
+    for i, (imm, op) in enumerate(ir['acu_text']['ins']):
+        if isinstance(imm, str) and imm.startswith('@'):
+            if imm.startswith('@VTEXT8('):
+                kind = 1
+            elif imm.startswith('@VCMD4(') or imm.startswith('@VTEXT4('):
+                kind = 0
+            else:
+                raise SystemExit('%s: unknown token %s' % (ir['name'], imm))
+            rel.append((ir['acu_text']['addr'] + i * 8, kind))
+    for blk in ir['vpu_cmd']['blocks']:
+        for o, reg, val in blk['pairs']:
+            if isinstance(val, str) and val.startswith('@'):
+                if val.startswith('@VTEXT8('):
+                    kind = 1
+                elif val.startswith('@VCMD4(') or val.startswith('@VTEXT4('):
+                    kind = 0
+                else:
+                    raise SystemExit('%s: unknown token %s'
+                                     % (ir['name'], val))
+                rel.append((blk['addr'] + o + 4, kind))
+    rel.sort()
+    return rel
+
+
 def build_image(ir, shared_low):
     n = ir['image_len']
     img = bytearray(n)
@@ -376,13 +414,27 @@ def main():
         for kind, off, buf, delta in ir['patches']:
             w('    { %d, %d, %d, %d },' % (kind, off, buf, delta))
         w('};')
+        # Relocation table: all @VCMD4/@VTEXT4/@VTEXT8 tokens in the image.
+        # A non-NULL table with nreloc==0 means "safe to place at a non-zero
+        # arena slot, no image words need rewriting"; the runtime treats
+        # reloc==NULL as the legacy base-0 path, so always emit an array.
+        relocs = relocs_from_ir(ir)
+        w('const s600_reloc_t reloc_%s[] = {' % nm)
+        if relocs:
+            for off, kind in relocs:
+                w('    { 0x%xu, %du },' % (off, kind))
+        else:
+            w('    { 0x0u, 0u }, /* placeholder; nreloc == 0 */')
+        w('};')
         w('uint8_t s600__tae_img_%s[%d];' % (nm, len(img)))
         w('const s600_kernel_t s600_kernel_%s = {' % ir['name'])
         w('    "%s",' % ir['name'])
         w('    blob_%s, sizeof(blob_%s),' % (nm, nm))
         w('    s600__tae_img_%s, %d,' % (nm, len(img)))
         w('    bufs_%s, sizeof(bufs_%s) / sizeof(bufs_%s[0]),' % (nm, nm, nm))
-        w('    patches_%s, sizeof(patches_%s) / sizeof(patches_%s[0])' % (nm, nm, nm))
+        w('    patches_%s, sizeof(patches_%s) / sizeof(patches_%s[0]),'
+          % (nm, nm, nm))
+        w('    reloc_%s, %d' % (nm, len(relocs)))
         w('};')
         w('')
         if args.check_image:

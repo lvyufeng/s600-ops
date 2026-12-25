@@ -424,8 +424,11 @@ f16 binary 的 4096/6144/12288/24576、f16 unary 的其余大桶、f16
   `unary560.exp`、`unary528.neg`、`f16.binary.mul`、`f16.unary560.sqrt`）
   查桶/缓冲大小；直接 op 名（如 `rsqrt`、`f16.silu`）则查自身。
 - `s600_kernel_t.image_len` 对打包程序使用实际桶 `img_len`（静态 kernel 用
-  默认桶；默认桶固定取 1024，与 `*_make()` 默认一致），`s600_run` 按
-  `image_len` 分配/拷贝 image；调用方仍提供 `S600_VPU_IMAGE_LEN` 缓冲。
+  默认桶；默认桶固定取 1024，与 `*_make()` 默认一致）；旧 family 静态/动态
+  kernel 使用实际 extent `S600_VPU_BASE_IMAGE_LEN=0xC000`（text+cmd+template+
+  rodata 最大范围，BSS 缓冲仍是 `S600_VPU_IMAGE_LEN`，调用方也仍提供
+  `S600_VPU_IMAGE_LEN` 缓冲）。`s600_run`/arena 按 `image_len` 拷贝，因此旧
+  kernel 只占 arena 48KB 而不是 160KB。
 
 ### 9.4 f16 silu 的 hbdk lowering 结论
 
@@ -601,3 +604,37 @@ f16 binary 的 4096/6144/12288/24576、f16 unary 的其余大桶、f16
 - 非 `R==B*M*N` 形状自动走 `bmm_merged()` 的 host-staged copy 路径；
   合并条件不满足时保留原 per-batch 路径；`K` 仍要求 1..1024 且能匹配已
   捕获的 `red.sum` 行桶。
+
+### 10.6 重定位（reloc）元数据
+
+VPU image 是位置相关的：text 里 call 指令的目标和 command 里的模板引用都
+编码为 image 内绝对偏移。为支持把多个 kernel 放进同一共享 image arena
+的不同偏移 slot，每个 kernel 带一张 reloc 表（`s600_reloc_t { uint32_t off;
+uint32_t kind; }`，`s600_kernel_t.reloc/nreloc`）：
+
+- `kind=0`：`0x1???????` 字，低 28 位是 `addr>>4`；`off` 指向该 32 位字。
+  在 text 区对应 call 指令的**第一个字**（`TEXT_OFF + toff`）；在 command
+  区对应 `reg == 0xF0003048` 的指令**后一个字**（`+4`）。
+- `kind=1`：`0x01??????` 字，低 24 位是 `addr>>8`；`off` 指向
+  `reg == 0xF000401C` 的指令后一个字（`+4`）。
+- runtime 放到偏移 `S` 时：先按 `w` 解码出 `addr`，再写回
+  `(w & mask_hi) | ((addr + S) >> shift)`；blob 的 `IMG*` patch delta 同时
+  `+S`。`kind=2`（raw u32）由 TAE/runtime 预留，VPU 目前不产生。
+- `build_progs.py` 在 **pack 完成后扫描最终 image** 生成 reloc（text call、
+  command 模板引用），并把 text/command 区其它 image-range 立即数（解码后
+  落在 `[TEXT_OFF, img_len)`）当错误报出；`gen_vpu_self.py` 输出
+  `s600__prog_<op>_<n>_reloc[]`、`s600__base_reloc_<shape>[]`，并填进
+  `vpu_prog_t.reloc/nreloc`、`vpu_shape_t.reloc/nreloc` 和所有
+  `s600_kernel_t`（含旧静态 kernel 与公开静态程序 kernel）。
+- 旧静态 kernel（`build_image()` 固定布局）每个 shape 3 条：text call
+  （`TEXT_OFF + call_off`，随 shape 变）+ `CMD_OFF+0x14`（kind0）+
+  `CMD_OFF+0x24`（kind1）。
+- 当前 443 个打包程序共 **8662** 条 reloc（kind0 5850、kind1 2812；
+  每程序最多 112 条）。`f16.binary` 的 5 个大桶（add/max/min/mul/sub ×
+  3072/8192/16384/32768/49152，共 25 个程序）为 0 条 reloc：这些 image
+  是自包含的、无 image 内绝对引用，已在非零 slot（+0x100000）验证数值正确。
+- 板上自检（共享 `/tmp` 下用唯一名 `/tmp/vpu_reloc_probe.c`；其副本见
+  `~/vpu_work_red/reloc_head` 的构建）：`binary.add/mul` 的 image 分别重定位到
+  `0x100000`/`0x140000` 并在同一 arena 内交替运行；旧静态 `binary add`、
+  `red.sum.16x17`（3 条）、`sm.16x64`（15 条）、零 reloc 的
+  `f16.binary.add` 3072 在非零 slot 数值均正确。

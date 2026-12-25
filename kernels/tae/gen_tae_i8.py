@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Generate src/tae/tae_i8_mm_data.c from kernels/tae/ir_qwen/*.ir.
+"""Generate tae_i8_mm_data.c (ir_qwen/*.ir) and tae_bmm_data.c (ir_bmm/*.ir).
 
-The Qwen3 int8 matmul kernels are ACU-only (no VPU code).  Their low image
+The Qwen3 int8 matmul and batched-bmm kernels are ACU-only (no VPU code).
+Both outputs carry a s600_reloc_t table per kernel (nreloc == 0 for these
+ACU-only images; the non-NULL placeholder keeps them on the runtime arena
+path).  Their low image
 region is unused (verified on the board with an all-zero low region), so the
 generated image only carries the high region.  The quantInfo table is a
 repeated 16-byte record derived from the IR's rodata parameters; it is filled
@@ -93,6 +96,7 @@ def emit_bmm():
             "ro_off": ro_off,
             "channels": ro["channels"],
             "qbits": qbits,
+            "relocs": gen_tae.relocs_from_ir(ir),
         })
         print("%-24s B=%d %4d x %4d x %4d  img=%d high_lz=%d"
               % (base, B, M, K, N, ir["image_len"], len(high_lz)))
@@ -130,6 +134,13 @@ def emit_bmm():
             w("    { .kind = %uu, .off = %uu, .buf = %d, .delta = %dull },"
               % (kind, off, buf, delta))
         w("};")
+        w("const s600_reloc_t reloc_%s[] = {" % b)
+        if k["relocs"]:
+            for off, kind in k["relocs"]:
+                w("    { 0x%xu, %du }," % (off, kind))
+        else:
+            w("    { 0x0u, 0u }, /* placeholder; nreloc == 0 */")
+        w("};")
         w("static uint8_t img_%s[%d] __attribute__((aligned(64)));"
           % (b, k["image_len"]))
         w("static const uint32_t q_%s[4] = { %s };"
@@ -143,6 +154,7 @@ def emit_bmm():
         w("    .patches = patches_%s, "
           ".npatches = sizeof(patches_%s) / sizeof(patches_%s[0]),"
           % (b, b, b))
+        w("    .reloc = reloc_%s, .nreloc = %d," % (b, len(k["relocs"])))
         w("};")
         w("")
     w("void s600__tae_bmm_init_static(void)")
@@ -227,6 +239,7 @@ def main():
             "ro_off": ro_off,
             "channels": ro["channels"],
             "qbits": qbits,
+            "relocs": gen_tae.relocs_from_ir(ir),
         })
         print("%-22s %4d x %4d x %4d  img=%d high_lz=%d ro=%d"
               % (base, M, K, N, ir["image_len"], len(high_lz), ro_len))
@@ -265,6 +278,13 @@ def main():
             w("    { .kind = %uu, .off = %uu, .buf = %d, .delta = %dull },"
               % (kind, off, buf, delta))
         w("};")
+        w("const s600_reloc_t reloc_%s[] = {" % b)
+        if k["relocs"]:
+            for off, kind in k["relocs"]:
+                w("    { 0x%xu, %du }," % (off, kind))
+        else:
+            w("    { 0x0u, 0u }, /* placeholder; nreloc == 0 */")
+        w("};")
         w("static uint8_t img_%s[%d] __attribute__((aligned(64)));"
           % (b, k["image_len"]))
         w("static const uint32_t q_%s[4] = { %s };"
@@ -278,6 +298,7 @@ def main():
         w("    .patches = patches_%s, "
           ".npatches = sizeof(patches_%s) / sizeof(patches_%s[0]),"
           % (b, b, b))
+        w("    .reloc = reloc_%s, .nreloc = %d," % (b, len(k["relocs"])))
         w("};")
         w("")
     w("void s600__tae_i8_init_static(void)")

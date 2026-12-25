@@ -6122,13 +6122,28 @@ static const s600_patch_t patches_mm128_si8[] = {
     { 5, 664, -1, 660672 },
     { 4, 688, -1, 660672 },
 };
+const s600_reloc_t reloc_mm128_si8[] = {
+    { 0xa1ae8u, 0u },
+    { 0xa1b08u, 0u },
+    { 0xa1f78u, 0u },
+    { 0xa1f98u, 0u },
+    { 0xa4114u, 0u },
+    { 0xa4124u, 1u },
+    { 0xa4314u, 0u },
+    { 0xa4324u, 1u },
+    { 0xa4514u, 0u },
+    { 0xa4524u, 1u },
+    { 0xa4714u, 0u },
+    { 0xa4724u, 1u },
+};
 uint8_t s600__tae_img_mm128_si8[1376256];
 const s600_kernel_t s600_kernel_tae_mm128_si8 = {
     "tae_mm128_si8",
     blob_mm128_si8, sizeof(blob_mm128_si8),
     s600__tae_img_mm128_si8, 1376256,
     bufs_mm128_si8, sizeof(bufs_mm128_si8) / sizeof(bufs_mm128_si8[0]),
-    patches_mm128_si8, sizeof(patches_mm128_si8) / sizeof(patches_mm128_si8[0])
+    patches_mm128_si8, sizeof(patches_mm128_si8) / sizeof(patches_mm128_si8[0]),
+    reloc_mm128_si8, 12
 };
 
 /* ---- tae_mm32_si8: image 1376256 B, high chunk 720896 B -> lz4 8552 B ---- */
@@ -6812,13 +6827,28 @@ static const s600_patch_t patches_mm32_si8[] = {
     { 5, 664, -1, 687808 },
     { 4, 688, -1, 687808 },
 };
+const s600_reloc_t reloc_mm32_si8[] = {
+    { 0xa8cb0u, 0u },
+    { 0xa9340u, 0u },
+    { 0xa96d8u, 0u },
+    { 0xa9a70u, 0u },
+    { 0xab714u, 0u },
+    { 0xab724u, 1u },
+    { 0xab814u, 0u },
+    { 0xab824u, 1u },
+    { 0xab914u, 0u },
+    { 0xab924u, 1u },
+    { 0xaba14u, 0u },
+    { 0xaba24u, 1u },
+};
 uint8_t s600__tae_img_mm32_si8[1376256];
 const s600_kernel_t s600_kernel_tae_mm32_si8 = {
     "tae_mm32_si8",
     blob_mm32_si8, sizeof(blob_mm32_si8),
     s600__tae_img_mm32_si8, 1376256,
     bufs_mm32_si8, sizeof(bufs_mm32_si8) / sizeof(bufs_mm32_si8[0]),
-    patches_mm32_si8, sizeof(patches_mm32_si8) / sizeof(patches_mm32_si8[0])
+    patches_mm32_si8, sizeof(patches_mm32_si8) / sizeof(patches_mm32_si8[0]),
+    reloc_mm32_si8, 12
 };
 
 /* ---- tae_mm64_si8: image 1376256 B, high chunk 720896 B -> lz4 8569 B ---- */
@@ -7503,13 +7533,28 @@ static const s600_patch_t patches_mm64_si8[] = {
     { 5, 664, -1, 676032 },
     { 4, 688, -1, 676032 },
 };
+const s600_reloc_t reloc_mm64_si8[] = {
+    { 0xa5c30u, 0u },
+    { 0xa62c0u, 0u },
+    { 0xa6658u, 0u },
+    { 0xa69f0u, 0u },
+    { 0xa8a14u, 0u },
+    { 0xa8a24u, 1u },
+    { 0xa8b14u, 0u },
+    { 0xa8b24u, 1u },
+    { 0xa8c14u, 0u },
+    { 0xa8c24u, 1u },
+    { 0xa8d14u, 0u },
+    { 0xa8d24u, 1u },
+};
 uint8_t s600__tae_img_mm64_si8[1376256];
 const s600_kernel_t s600_kernel_tae_mm64_si8 = {
     "tae_mm64_si8",
     blob_mm64_si8, sizeof(blob_mm64_si8),
     s600__tae_img_mm64_si8, 1376256,
     bufs_mm64_si8, sizeof(bufs_mm64_si8) / sizeof(bufs_mm64_si8[0]),
-    patches_mm64_si8, sizeof(patches_mm64_si8) / sizeof(patches_mm64_si8[0])
+    patches_mm64_si8, sizeof(patches_mm64_si8) / sizeof(patches_mm64_si8[0]),
+    reloc_mm64_si8, 12
 };
 
 static int g_tae_inited;

@@ -168,6 +168,112 @@ static void test_image_alternation(s600_ctx *ctx, s600_stream *st)
     s600_reset(ctx);
 }
 
+static void test_cross_kernel_dependency(s600_ctx *ctx, s600_stream *st)
+{
+    printf("\n== cross-kernel dependency mul->add->mul (one sync, no drain) ==\n");
+    ext_job_t a = ext_job(2.0f, 3.0f); /* X = 6 */
+    ext_job_t b = ext_job(0.0f, 4.0f); /* Y = X + 4 = 10 */
+    ext_job_t c = ext_job(0.0f, 2.0f); /* Z = Y * 2 = 20 */
+    bpu_free(b.buf[0]);
+    b.buf[0] = a.buf[2];
+    bpu_free(c.buf[0]);
+    c.buf[0] = b.buf[2];
+    CHECK(ext_enqueue(st, &s600_kernel_vpu_mul, &a) == 0, "enqueue mul A");
+    CHECK(ext_enqueue(st, &s600_kernel_vpu_add, &b) == 0, "enqueue add B");
+    CHECK(ext_enqueue(st, &s600_kernel_vpu_mul, &c) == 0, "enqueue mul C");
+    CHECK(s600_stream_sync(st) == 0, "sync cross-kernel chain");
+    printf("  X=%g (exp 6) Y=%g (exp 10) Z=%g (exp 20)\n",
+           (double)ext_out(&a), (double)ext_out(&b), (double)ext_out(&c));
+    CHECK(closef(ext_out(&a), 6.0f), "cross A");
+    CHECK(closef(ext_out(&b), 10.0f), "cross B");
+    CHECK(closef(ext_out(&c), 20.0f), "cross C");
+    ext_free(&a);
+    ext_free(&b);
+    ext_free(&c);
+    s600_reset(ctx);
+}
+
+static void test_legacy_arena_interop(s600_ctx *ctx, s600_stream *st)
+{
+    printf("\n== legacy (reloc=NULL) <-> arena reloc interop ==\n");
+    s600_kernel_t leg = s600_kernel_vpu_mul;
+    leg.reloc = NULL;
+    leg.nreloc = 0;
+    ext_job_t a1 = ext_job(2.0f, 3.0f);
+    ext_job_t l1 = ext_job(2.0f, 3.0f);
+    ext_job_t a2 = ext_job(2.0f, 3.0f);
+    ext_job_t l2 = ext_job(2.0f, 3.0f);
+    CHECK(ext_enqueue(st, &s600_kernel_vpu_mul, &a1) == 0, "enqueue arena a1");
+    CHECK(ext_enqueue(st, &leg, &l1) == 0, "enqueue legacy l1");
+    CHECK(ext_enqueue(st, &s600_kernel_vpu_mul, &a2) == 0, "enqueue arena a2");
+    CHECK(ext_enqueue(st, &leg, &l2) == 0, "enqueue legacy l2");
+    CHECK(s600_stream_sync(st) == 0, "sync legacy/arena mix");
+    printf("  a1=%g l1=%g a2=%g l2=%g (exp 6)\n",
+           (double)ext_out(&a1), (double)ext_out(&l1),
+           (double)ext_out(&a2), (double)ext_out(&l2));
+    CHECK(closef(ext_out(&a1), 6.0f), "a1");
+    CHECK(closef(ext_out(&l1), 6.0f), "l1");
+    CHECK(closef(ext_out(&a2), 6.0f), "a2");
+    CHECK(closef(ext_out(&l2), 6.0f), "l2");
+    ext_free(&a1);
+    ext_free(&l1);
+    ext_free(&a2);
+    ext_free(&l2);
+    s600_reset(ctx);
+}
+
+static void test_hash_stale_after_reset(s600_ctx *ctx)
+{
+    printf("\n== image hash refresh after s600_reset (reused img buffer, same kernel tuple) ==\n");
+    const int n = 128;
+    size_t bs = s600_vpu_buffer_size("leaky_relu", n);
+    float *in = calloc(1, bs);
+    float *out = calloc(1, bs);
+    uint8_t *img = calloc(1, S600_VPU_IMAGE_LEN);
+    s600_kernel_t k1, k2;
+    if (!in || !out || !img) {
+        fprintf(stderr, "hash test allocation failed\n");
+        g_fails++;
+        goto done;
+    }
+    for (int i = 0; i < n; ++i)
+        in[i] = -4.0f + 8.0f * ((float)i + 0.5f) / (float)n;
+    if (s600_vpu_leaky_relu_make_n_slope(0.2f, n, &k1, img) != 0) {
+        CHECK(0, "make slope 0.2");
+        goto done;
+    }
+    CHECK(s600_run(ctx, &k1, (const void *const *)&in, 1, out, bs, NULL) == 0,
+          "run slope 0.2");
+    float bad = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float ref = in[i] >= 0.0f ? in[i] : 0.2f * in[i];
+        if (!closef(out[i], ref))
+            bad += 1.0f;
+    }
+    CHECK(bad == 0.0f, "slope 0.2 values bad=%g", (double)bad);
+    s600_reset(ctx);
+    memset(out, 0, bs);
+    if (s600_vpu_leaky_relu_make_n_slope(0.5f, n, &k2, img) != 0) {
+        CHECK(0, "make slope 0.5");
+        goto done;
+    }
+    CHECK(s600_run(ctx, &k2, (const void *const *)&in, 1, out, bs, NULL) == 0,
+          "run slope 0.5");
+    bad = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float ref = in[i] >= 0.0f ? in[i] : 0.5f * in[i];
+        if (!closef(out[i], ref))
+            bad += 1.0f;
+    }
+    printf("  slope 0.2 then 0.5: bad=%g (exp 0)\n", (double)bad);
+    CHECK(bad == 0.0f, "slope 0.5 values bad=%g", (double)bad);
+done:
+    free(in);
+    free(out);
+    free(img);
+    s600_reset(ctx);
+}
+
 static void test_cacheable_masks(s600_ctx *ctx, s600_stream *st)
 {
     printf("\n== ext async CLEAN/INVALIDATE masks with cacheable buffers ==\n");
@@ -605,89 +711,92 @@ static void bench_data_free(bench_data_t *d)
     }
 }
 
-/* One Qwen3-like layer: 4 TAE mm64 projections x 3 hi/lo terms (same image),
- * 2 TAE mm128 batched-attention-like matmuls x 3 terms, VPU elementwise
- * ext + copy, softmax-like exp, and a reduce-like add.  Every group has a
- * different image, so the runtime must drain on each image switch. */
+/* One Qwen3-like layer: TAE mm64 x12 (4 projections x3 terms), TAE mm128 x6
+ * (2 attention/bmm projections x3 terms), VPU mul ext x2 + copy x2, exp x4,
+ * add x2 = 28 dispatches.  With per-kernel relocation tables all five images
+ * live in distinct arena slots, so the dispatches are interleaved and queued
+ * back-to-back across different kernels with no image-switch drain; one
+ * stream sync completes the whole token. */
 static int bench_one_token(s600_ctx *ctx, s600_stream *st, bench_data_t *d,
                            int async_mode, int verify)
 {
     for (int layer = 0; layer < BENCH_LAYERS; ++layer) {
-        /* G1: TAE mm64 x 12 (4 projections * 3 terms) */
-        for (int i = 0; i < BENCH_MM64_SETS; ++i) {
-            host_prep_us(BENCH_PREP_US);
+        for (int k = 0; k < BENCH_MM128_SETS; ++k) {
             int rc;
-            if (async_mode)
-                rc = s600_run_ext_async(st, &s600_kernel_tae_mm64_si8,
-                                        d->mm64.bufs[i], 3, 0, 1ull << 2);
-            else
-                rc = s600_run_ext_ex(ctx, &s600_kernel_tae_mm64_si8,
-                                     d->mm64.bufs[i], 3, 0, 1ull << 2, NULL);
-            if (rc)
-                return -1;
-        }
-        /* G2: TAE mm128 x 6 (2 attention/bmm projections * 3 terms) */
-        for (int i = 0; i < BENCH_MM128_SETS; ++i) {
+            /* 2 TAE mm64 terms */
+            for (int j = 0; j < 2; ++j) {
+                int i = 2 * k + j;
+                host_prep_us(BENCH_PREP_US);
+                if (async_mode)
+                    rc = s600_run_ext_async(st, &s600_kernel_tae_mm64_si8,
+                                            d->mm64.bufs[i], 3, 0, 1ull << 2);
+                else
+                    rc = s600_run_ext_ex(ctx, &s600_kernel_tae_mm64_si8,
+                                         d->mm64.bufs[i], 3, 0, 1ull << 2,
+                                         NULL);
+                if (rc)
+                    return -1;
+            }
+            /* 1 TAE mm128 term */
             host_prep_us(BENCH_PREP_US);
-            int rc;
             if (async_mode)
                 rc = s600_run_ext_async(st, &s600_kernel_tae_mm128_si8,
-                                        d->mm128.bufs[i], 3, 0, 1ull << 2);
+                                        d->mm128.bufs[k], 3, 0, 1ull << 2);
             else
                 rc = s600_run_ext_ex(ctx, &s600_kernel_tae_mm128_si8,
-                                     d->mm128.bufs[i], 3, 0, 1ull << 2, NULL);
+                                     d->mm128.bufs[k], 3, 0, 1ull << 2, NULL);
             if (rc)
                 return -1;
-        }
-        /* G3: VPU elementwise: 2 ext mul + 2 copy mul (same image as mul) */
-        for (int i = 0; i < BENCH_MUL_SETS; ++i) {
-            host_prep_us(BENCH_PREP_US);
-            int rc;
-            if (async_mode)
-                rc = s600_run_ext_async(st, &s600_kernel_vpu_mul,
-                                        d->mul.bufs[i], 3, 0, 1ull << 2);
-            else
-                rc = s600_run_ext_ex(ctx, &s600_kernel_vpu_mul,
-                                     d->mul.bufs[i], 3, 0, 1ull << 2, NULL);
-            if (rc)
-                return -1;
-            host_prep_us(BENCH_PREP_US);
-            void *ins[2] = { d->copy_in0[i], d->copy_in1[i] };
-            if (async_mode)
-                rc = s600_run_async(st, &s600_kernel_vpu_mul, ins, 2,
-                                    d->copy_out[i], 4096);
-            else
-                rc = s600_run(ctx, &s600_kernel_vpu_mul,
-                              (const void *const *)ins, 2,
-                              d->copy_out[i], 4096, NULL);
-            if (rc)
-                return -1;
-        }
-        /* G4: softmax-like exp x 4 (unary, same image) */
-        for (int i = 0; i < BENCH_EXP_SETS; ++i) {
-            host_prep_us(BENCH_PREP_US);
-            int rc;
-            if (async_mode)
-                rc = s600_run_ext_async(st, &s600_kernel_vpu_exp,
-                                        d->exp.bufs[i], 2, 0, 1ull << 1);
-            else
-                rc = s600_run_ext_ex(ctx, &s600_kernel_vpu_exp,
-                                     d->exp.bufs[i], 2, 0, 1ull << 1, NULL);
-            if (rc)
-                return -1;
-        }
-        /* G5: reduce-like add x 2 */
-        for (int i = 0; i < BENCH_ADD_SETS; ++i) {
-            host_prep_us(BENCH_PREP_US);
-            int rc;
-            if (async_mode)
-                rc = s600_run_ext_async(st, &s600_kernel_vpu_add,
-                                        d->add.bufs[i], 3, 0, 1ull << 2);
-            else
-                rc = s600_run_ext_ex(ctx, &s600_kernel_vpu_add,
-                                     d->add.bufs[i], 3, 0, 1ull << 2, NULL);
-            if (rc)
-                return -1;
+            /* VPU mul ext + copy for the first two iterations */
+            if (k < BENCH_MUL_SETS) {
+                host_prep_us(BENCH_PREP_US);
+                if (async_mode)
+                    rc = s600_run_ext_async(st, &s600_kernel_vpu_mul,
+                                            d->mul.bufs[k], 3, 0, 1ull << 2);
+                else
+                    rc = s600_run_ext_ex(ctx, &s600_kernel_vpu_mul,
+                                         d->mul.bufs[k], 3, 0, 1ull << 2,
+                                         NULL);
+                if (rc)
+                    return -1;
+                host_prep_us(BENCH_PREP_US);
+                void *ins[2] = { d->copy_in0[k], d->copy_in1[k] };
+                if (async_mode)
+                    rc = s600_run_async(st, &s600_kernel_vpu_mul, ins, 2,
+                                        d->copy_out[k], 4096);
+                else
+                    rc = s600_run(ctx, &s600_kernel_vpu_mul,
+                                  (const void *const *)ins, 2,
+                                  d->copy_out[k], 4096, NULL);
+                if (rc)
+                    return -1;
+            }
+            /* VPU exp for the first four iterations */
+            if (k < BENCH_EXP_SETS) {
+                host_prep_us(BENCH_PREP_US);
+                if (async_mode)
+                    rc = s600_run_ext_async(st, &s600_kernel_vpu_exp,
+                                            d->exp.bufs[k], 2, 0, 1ull << 1);
+                else
+                    rc = s600_run_ext_ex(ctx, &s600_kernel_vpu_exp,
+                                         d->exp.bufs[k], 2, 0, 1ull << 1,
+                                         NULL);
+                if (rc)
+                    return -1;
+            }
+            /* VPU add for the first two iterations */
+            if (k < BENCH_ADD_SETS) {
+                host_prep_us(BENCH_PREP_US);
+                if (async_mode)
+                    rc = s600_run_ext_async(st, &s600_kernel_vpu_add,
+                                            d->add.bufs[k], 3, 0, 1ull << 2);
+                else
+                    rc = s600_run_ext_ex(ctx, &s600_kernel_vpu_add,
+                                         d->add.bufs[k], 3, 0, 1ull << 2,
+                                         NULL);
+                if (rc)
+                    return -1;
+            }
         }
     }
     if (async_mode) {
@@ -719,7 +828,7 @@ static void bench_qwen3_like(void)
     printf("\n== Qwen3-like mixed sequence: sync vs async ==\n");
     printf("  per layer: TAE mm64 x12 (4 projections x3 terms) + "
            "TAE mm128 x6 (2 bmm x3) + VPU mul ext x2 + copy x2 + "
-           "exp x4 + add x2 = 28 dispatches, 5 image groups\n");
+           "exp x4 + add x2 = 28 dispatches, interleaved across 5 arena slots\n");
     printf("  host prep %d us before every enqueue; %d layers/token; %d reps\n",
            BENCH_PREP_US, BENCH_LAYERS, BENCH_REPS);
     bench_data_t data;
@@ -813,6 +922,9 @@ int main(int argc, char **argv)
     test_dependency_chain(ctx, st);
     test_same_pointer_set(ctx, st);
     test_image_alternation(ctx, st);
+    test_cross_kernel_dependency(ctx, st);
+    test_legacy_arena_interop(ctx, st);
+    test_hash_stale_after_reset(ctx);
     test_cacheable_masks(ctx, st);
     test_copy_ring(ctx, st);
     test_mix_sync_async(ctx, st);

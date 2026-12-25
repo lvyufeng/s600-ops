@@ -9011,6 +9011,150 @@ static const s600_buf_desc_t s600__bufs_f16un1024[2] = {
     { 1, 2048u, 2 },
 };
 
+static const s600_reloc_t s600__base_reloc_bin8[3] = {
+    { 7272u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_bin16[3] = {
+    { 7560u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_bin32[3] = {
+    { 6984u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_bin64[3] = {
+    { 7136u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_bin128[3] = {
+    { 7424u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_bin256[3] = {
+    { 7424u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_bin512[3] = {
+    { 7952u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_bin1024[3] = {
+    { 7952u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_un8[3] = {
+    { 6680u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_un16[3] = {
+    { 6824u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_un32[3] = {
+    { 7176u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_un64[3] = {
+    { 7248u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_un128[3] = {
+    { 7392u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_un256[3] = {
+    { 7392u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_un512[3] = {
+    { 7664u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_un1024[3] = {
+    { 7664u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_f16un8[3] = {
+    { 6608u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_f16un16[3] = {
+    { 6680u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_f16un32[3] = {
+    { 6824u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_f16un64[3] = {
+    { 7176u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_f16un128[3] = {
+    { 7248u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_f16un256[3] = {
+    { 7392u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_f16un512[3] = {
+    { 7392u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
+static const s600_reloc_t s600__base_reloc_f16un1024[3] = {
+    { 7664u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
+
 static const s600_patch_t s600__patches_n2[20] = {
     { 6, 232u, -1, 4096u },
     { 4, 248u, -1, 4096u },
@@ -9378,6 +9522,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_bin8,
         .patches = s600__patches_n3, .npatches = 25u,
         .ro_words = 4096u, .ro_fill = 0x3f800000u, .ro_zero_groups = 2u,
+        .reloc = s600__base_reloc_bin8, .nreloc = 3u,
     },
     {
         .name = "bin16",
@@ -9388,6 +9533,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_bin16,
         .patches = s600__patches_n3, .npatches = 25u,
         .ro_words = 4096u, .ro_fill = 0x3f800000u, .ro_zero_groups = 4u,
+        .reloc = s600__base_reloc_bin16, .nreloc = 3u,
     },
     {
         .name = "bin32",
@@ -9398,6 +9544,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_bin32,
         .patches = s600__patches_n3, .npatches = 25u,
         .ro_words = 4064u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_bin32, .nreloc = 3u,
     },
     {
         .name = "bin64",
@@ -9408,6 +9555,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_bin64,
         .patches = s600__patches_n3, .npatches = 25u,
         .ro_words = 4032u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_bin64, .nreloc = 3u,
     },
     {
         .name = "bin128",
@@ -9418,6 +9566,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_bin128,
         .patches = s600__patches_n3, .npatches = 25u,
         .ro_words = 3968u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_bin128, .nreloc = 3u,
     },
     {
         .name = "bin256",
@@ -9428,6 +9577,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_bin256,
         .patches = s600__patches_n3, .npatches = 25u,
         .ro_words = 3840u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_bin256, .nreloc = 3u,
     },
     {
         .name = "bin512",
@@ -9438,6 +9588,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_bin512,
         .patches = s600__patches_n3, .npatches = 25u,
         .ro_words = 3584u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_bin512, .nreloc = 3u,
     },
     {
         .name = "bin1024",
@@ -9448,6 +9599,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_bin1024,
         .patches = s600__patches_n3, .npatches = 25u,
         .ro_words = 3072u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_bin1024, .nreloc = 3u,
     },
     {
         .name = "un8",
@@ -9458,6 +9610,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_un8,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8192u, .ro_fill = 0x3f800000u, .ro_zero_groups = 2u,
+        .reloc = s600__base_reloc_un8, .nreloc = 3u,
     },
     {
         .name = "un16",
@@ -9468,6 +9621,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_un16,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8192u, .ro_fill = 0x3f800000u, .ro_zero_groups = 4u,
+        .reloc = s600__base_reloc_un16, .nreloc = 3u,
     },
     {
         .name = "un32",
@@ -9478,6 +9632,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_un32,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8160u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_un32, .nreloc = 3u,
     },
     {
         .name = "un64",
@@ -9488,6 +9643,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_un64,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8128u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_un64, .nreloc = 3u,
     },
     {
         .name = "un128",
@@ -9498,6 +9654,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_un128,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8064u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_un128, .nreloc = 3u,
     },
     {
         .name = "un256",
@@ -9508,6 +9665,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_un256,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 7936u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_un256, .nreloc = 3u,
     },
     {
         .name = "un512",
@@ -9518,6 +9676,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_un512,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 7680u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_un512, .nreloc = 3u,
     },
     {
         .name = "un1024",
@@ -9528,6 +9687,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_un1024,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 7168u, .ro_fill = 0x3f800000u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_un1024, .nreloc = 3u,
     },
     {
         .name = "f16un8",
@@ -9538,6 +9698,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_f16un8,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8192u, .ro_fill = 0x3c003c00u, .ro_zero_groups = 1u,
+        .reloc = s600__base_reloc_f16un8, .nreloc = 3u,
     },
     {
         .name = "f16un16",
@@ -9548,6 +9709,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_f16un16,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8192u, .ro_fill = 0x3c003c00u, .ro_zero_groups = 2u,
+        .reloc = s600__base_reloc_f16un16, .nreloc = 3u,
     },
     {
         .name = "f16un32",
@@ -9558,6 +9720,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_f16un32,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8192u, .ro_fill = 0x3c003c00u, .ro_zero_groups = 4u,
+        .reloc = s600__base_reloc_f16un32, .nreloc = 3u,
     },
     {
         .name = "f16un64",
@@ -9568,6 +9731,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_f16un64,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8160u, .ro_fill = 0x3c003c00u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_f16un64, .nreloc = 3u,
     },
     {
         .name = "f16un128",
@@ -9578,6 +9742,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_f16un128,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8128u, .ro_fill = 0x3c003c00u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_f16un128, .nreloc = 3u,
     },
     {
         .name = "f16un256",
@@ -9588,6 +9753,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_f16un256,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 8064u, .ro_fill = 0x3c003c00u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_f16un256, .nreloc = 3u,
     },
     {
         .name = "f16un512",
@@ -9598,6 +9764,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_f16un512,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 7936u, .ro_fill = 0x3c003c00u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_f16un512, .nreloc = 3u,
     },
     {
         .name = "f16un1024",
@@ -9608,6 +9775,7 @@ const vpu_shape_t s600__vpu_shapes[] = {
         .bufs = s600__bufs_f16un1024,
         .patches = s600__patches_n2, .npatches = 20u,
         .ro_words = 7680u, .ro_fill = 0x3c003c00u, .ro_zero_groups = 0u,
+        .reloc = s600__base_reloc_f16un1024, .nreloc = 3u,
     },
 };
 
@@ -9648,194 +9816,226 @@ uint8_t s600__img_f16_rec[S600_VPU_IMAGE_LEN];
 const s600_kernel_t s600_kernel_vpu_add = {
     "vpu_add",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_add, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25
+    s600__img_add, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_max = {
     "vpu_max",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_max, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25
+    s600__img_max, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_min = {
     "vpu_min",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_min, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25
+    s600__img_min, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_mul = {
     "vpu_mul",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_mul, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25
+    s600__img_mul, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_sub = {
     "vpu_sub",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_sub, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25
+    s600__img_sub, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_exp = {
     "vpu_exp",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_exp, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20
+    s600__img_exp, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_sin = {
     "vpu_sin",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_sin, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20
+    s600__img_sin, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_cos = {
     "vpu_cos",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_cos, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20
+    s600__img_cos, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_sqrt = {
     "vpu_sqrt",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_sqrt, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20
+    s600__img_sqrt, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_rec = {
     "vpu_rec",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_rec, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20
+    s600__img_rec, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_exp2 = {
     "vpu_exp2",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_exp2, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20
+    s600__img_exp2, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_sinpi = {
     "vpu_sinpi",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_sinpi, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20
+    s600__img_sinpi, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_cospi = {
     "vpu_cospi",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_cospi, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20
+    s600__img_cospi, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary560_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_id = {
     "vpu_id",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_id, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20
+    s600__img_id, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_relu = {
     "vpu_relu",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_relu, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20
+    s600__img_relu, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_min0 = {
     "vpu_min0",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_min0, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20
+    s600__img_min0, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_zero = {
     "vpu_zero",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_zero, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20
+    s600__img_zero, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_neg = {
     "vpu_neg",
     s600__blob_un1024, (size_t)sizeof(s600__blob_un1024),
-    s600__img_neg, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20
+    s600__img_neg, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_un1024, 2, s600__patches_unary528_n2, 20,
+    s600__base_reloc_un1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_div = {
     "vpu_div",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_div, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_736_n3, 25
+    s600__img_div, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_736_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_add = {
     "vpu_f16_add",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_f16_add, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25
+    s600__img_f16_add, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_max = {
     "vpu_f16_max",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_f16_max, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25
+    s600__img_f16_max, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_min = {
     "vpu_f16_min",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_f16_min, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25
+    s600__img_f16_min, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_mul = {
     "vpu_f16_mul",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_f16_mul, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25
+    s600__img_f16_mul, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_sub = {
     "vpu_f16_sub",
     s600__blob_bin1024, (size_t)sizeof(s600__blob_bin1024),
-    s600__img_f16_sub, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25
+    s600__img_f16_sub, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_bin1024, 3, s600__patches_f16_binary_n3, 25,
+    s600__base_reloc_bin1024, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_exp = {
     "vpu_f16_exp",
     s600__blob_f16un64, (size_t)sizeof(s600__blob_f16un64),
-    s600__img_f16_exp, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20
+    s600__img_f16_exp, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20,
+    s600__base_reloc_f16un64, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_sin = {
     "vpu_f16_sin",
     s600__blob_f16un64, (size_t)sizeof(s600__blob_f16un64),
-    s600__img_f16_sin, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20
+    s600__img_f16_sin, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20,
+    s600__base_reloc_f16un64, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_cos = {
     "vpu_f16_cos",
     s600__blob_f16un64, (size_t)sizeof(s600__blob_f16un64),
-    s600__img_f16_cos, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20
+    s600__img_f16_cos, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20,
+    s600__base_reloc_f16un64, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_exp2 = {
     "vpu_f16_exp2",
     s600__blob_f16un64, (size_t)sizeof(s600__blob_f16un64),
-    s600__img_f16_exp2, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20
+    s600__img_f16_exp2, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20,
+    s600__base_reloc_f16un64, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_sinpi = {
     "vpu_f16_sinpi",
     s600__blob_f16un64, (size_t)sizeof(s600__blob_f16un64),
-    s600__img_f16_sinpi, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20
+    s600__img_f16_sinpi, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20,
+    s600__base_reloc_f16un64, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_cospi = {
     "vpu_f16_cospi",
     s600__blob_f16un64, (size_t)sizeof(s600__blob_f16un64),
-    s600__img_f16_cospi, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20
+    s600__img_f16_cospi, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20,
+    s600__base_reloc_f16un64, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_sqrt = {
     "vpu_f16_sqrt",
     s600__blob_f16un64, (size_t)sizeof(s600__blob_f16un64),
-    s600__img_f16_sqrt, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20
+    s600__img_f16_sqrt, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20,
+    s600__base_reloc_f16un64, 3u,
 };
 const s600_kernel_t s600_kernel_vpu_f16_rec = {
     "vpu_f16_rec",
     s600__blob_f16un64, (size_t)sizeof(s600__blob_f16un64),
-    s600__img_f16_rec, (size_t)S600_VPU_IMAGE_LEN,
-    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20
+    s600__img_f16_rec, (size_t)S600_VPU_BASE_IMAGE_LEN,
+    s600__bufs_f16un64, 2, s600__patches_f16_unary560_n2, 20,
+    s600__base_reloc_f16un64, 3u,
 };
 
 /* ---- program op 736.div ---- */
@@ -10245,12 +10445,18 @@ static const s600_patch_t s600__prog_736_div_2048_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_2048_reloc[3] = {
+    { 7952u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_736_div_2048_blob, .blob_len = 1288u,
     .bufs = s600__prog_736_div_2048_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_2048_patches, .npatches = 24u,
     .params = s600__prog_736_div_2048_params, .nparams = 0,
+    .reloc = s600__prog_736_div_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_736_div_3072_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10328,12 +10534,18 @@ static const s600_patch_t s600__prog_736_div_3072_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_3072_reloc[3] = {
+    { 7952u, 0u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_3072 = {
     .n = 3072, .img_off = 20480u, .img_len = 16384u,
     .blob = s600__prog_736_div_3072_blob, .blob_len = 1288u,
     .bufs = s600__prog_736_div_3072_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_3072_patches, .npatches = 24u,
     .params = s600__prog_736_div_3072_params, .nparams = 0,
+    .reloc = s600__prog_736_div_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_736_div_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10403,12 +10615,18 @@ static const s600_patch_t s600__prog_736_div_4096_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_4096_reloc[3] = {
+    { 6032u, 0u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_4096 = {
     .n = 4096, .img_off = 36864u, .img_len = 12288u,
     .blob = s600__prog_736_div_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_736_div_4096_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_4096_patches, .npatches = 20u,
     .params = s600__prog_736_div_4096_params, .nparams = 0,
+    .reloc = s600__prog_736_div_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_736_div_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10478,12 +10696,21 @@ static const s600_patch_t s600__prog_736_div_6144_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_6144_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_6144 = {
     .n = 6144, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_736_div_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_736_div_6144_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_6144_patches, .npatches = 20u,
     .params = s600__prog_736_div_6144_params, .nparams = 0,
+    .reloc = s600__prog_736_div_6144_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_736_div_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10553,12 +10780,21 @@ static const s600_patch_t s600__prog_736_div_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_8192_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_8192 = {
     .n = 8192, .img_off = 61440u, .img_len = 12288u,
     .blob = s600__prog_736_div_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_736_div_8192_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_8192_patches, .npatches = 20u,
     .params = s600__prog_736_div_8192_params, .nparams = 0,
+    .reloc = s600__prog_736_div_8192_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_736_div_12288_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10628,12 +10864,21 @@ static const s600_patch_t s600__prog_736_div_12288_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_12288_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_12288 = {
     .n = 12288, .img_off = 73728u, .img_len = 12288u,
     .blob = s600__prog_736_div_12288_blob, .blob_len = 1176u,
     .bufs = s600__prog_736_div_12288_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_12288_patches, .npatches = 20u,
     .params = s600__prog_736_div_12288_params, .nparams = 0,
+    .reloc = s600__prog_736_div_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_736_div_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10703,12 +10948,21 @@ static const s600_patch_t s600__prog_736_div_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_16384_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_16384 = {
     .n = 16384, .img_off = 86016u, .img_len = 12288u,
     .blob = s600__prog_736_div_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_736_div_16384_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_16384_patches, .npatches = 20u,
     .params = s600__prog_736_div_16384_params, .nparams = 0,
+    .reloc = s600__prog_736_div_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_736_div_24576_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10778,12 +11032,21 @@ static const s600_patch_t s600__prog_736_div_24576_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_24576_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_24576 = {
     .n = 24576, .img_off = 98304u, .img_len = 12288u,
     .blob = s600__prog_736_div_24576_blob, .blob_len = 1176u,
     .bufs = s600__prog_736_div_24576_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_24576_patches, .npatches = 20u,
     .params = s600__prog_736_div_24576_params, .nparams = 0,
+    .reloc = s600__prog_736_div_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_736_div_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10853,12 +11116,21 @@ static const s600_patch_t s600__prog_736_div_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_32768_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 10004u, 0u },
+    { 10020u, 1u },
+    { 10516u, 0u },
+    { 10532u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_32768 = {
     .n = 32768, .img_off = 110592u, .img_len = 12288u,
     .blob = s600__prog_736_div_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_736_div_32768_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_32768_patches, .npatches = 20u,
     .params = s600__prog_736_div_32768_params, .nparams = 0,
+    .reloc = s600__prog_736_div_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_736_div_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -10928,12 +11200,45 @@ static const s600_patch_t s600__prog_736_div_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_736_div_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_736_div_49152_reloc[30] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 9288u, 0u },
+    { 9320u, 0u },
+    { 10424u, 0u },
+    { 10456u, 0u },
+    { 11560u, 0u },
+    { 11592u, 0u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+    { 13332u, 0u },
+    { 13348u, 1u },
+    { 13588u, 0u },
+    { 13604u, 1u },
+    { 13844u, 0u },
+    { 13860u, 1u },
+    { 14100u, 0u },
+    { 14116u, 1u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15124u, 0u },
+    { 15140u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+};
 static const vpu_prog_t s600__prog_736_div_49152 = {
     .n = 49152, .img_off = 122880u, .img_len = 16384u,
     .blob = s600__prog_736_div_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_736_div_49152_bufs, .nbuf = 3,
     .patches = s600__prog_736_div_49152_patches, .npatches = 20u,
     .params = s600__prog_736_div_49152_params, .nparams = 0,
+    .reloc = s600__prog_736_div_49152_reloc, .nreloc = 30u,
 };
 static const vpu_prog_t s600__prog_736_div_buckets[10] = {
     s600__prog_736_div_2048,
@@ -11484,12 +11789,21 @@ static const s600_patch_t s600__prog_abs_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_abs_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_abs_8_reloc[6] = {
+    { 7008u, 0u },
+    { 8104u, 0u },
+    { 59412u, 0u },
+    { 59428u, 1u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+};
 static const vpu_prog_t s600__prog_abs_8 = {
     .n = 8, .img_off = 0u, .img_len = 61440u,
     .blob = s600__prog_abs_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_abs_8_bufs, .nbuf = 2,
     .patches = s600__prog_abs_8_patches, .npatches = 19u,
     .params = s600__prog_abs_8_params, .nparams = 0,
+    .reloc = s600__prog_abs_8_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_abs_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -11557,12 +11871,21 @@ static const s600_patch_t s600__prog_abs_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_abs_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_abs_16_reloc[6] = {
+    { 7152u, 0u },
+    { 8680u, 0u },
+    { 60180u, 0u },
+    { 60196u, 1u },
+    { 60436u, 0u },
+    { 60452u, 1u },
+};
 static const vpu_prog_t s600__prog_abs_16 = {
     .n = 16, .img_off = 61440u, .img_len = 61440u,
     .blob = s600__prog_abs_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_abs_16_bufs, .nbuf = 2,
     .patches = s600__prog_abs_16_patches, .npatches = 19u,
     .params = s600__prog_abs_16_params, .nparams = 0,
+    .reloc = s600__prog_abs_16_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_abs_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -11630,12 +11953,21 @@ static const s600_patch_t s600__prog_abs_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_abs_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_abs_32_reloc[6] = {
+    { 7528u, 0u },
+    { 8376u, 0u },
+    { 59412u, 0u },
+    { 59428u, 1u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+};
 static const vpu_prog_t s600__prog_abs_32 = {
     .n = 32, .img_off = 122880u, .img_len = 61440u,
     .blob = s600__prog_abs_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_abs_32_bufs, .nbuf = 2,
     .patches = s600__prog_abs_32_patches, .npatches = 19u,
     .params = s600__prog_abs_32_params, .nparams = 0,
+    .reloc = s600__prog_abs_32_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_abs_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -11703,12 +12035,21 @@ static const s600_patch_t s600__prog_abs_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_abs_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_abs_64_reloc[6] = {
+    { 7608u, 0u },
+    { 8672u, 0u },
+    { 59412u, 0u },
+    { 59428u, 1u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+};
 static const vpu_prog_t s600__prog_abs_64 = {
     .n = 64, .img_off = 184320u, .img_len = 61440u,
     .blob = s600__prog_abs_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_abs_64_bufs, .nbuf = 2,
     .patches = s600__prog_abs_64_patches, .npatches = 19u,
     .params = s600__prog_abs_64_params, .nparams = 0,
+    .reloc = s600__prog_abs_64_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_abs_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -11776,12 +12117,21 @@ static const s600_patch_t s600__prog_abs_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_abs_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_abs_128_reloc[6] = {
+    { 7752u, 0u },
+    { 9248u, 0u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+    { 59924u, 0u },
+    { 59940u, 1u },
+};
 static const vpu_prog_t s600__prog_abs_128 = {
     .n = 128, .img_off = 245760u, .img_len = 61440u,
     .blob = s600__prog_abs_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_abs_128_bufs, .nbuf = 2,
     .patches = s600__prog_abs_128_patches, .npatches = 19u,
     .params = s600__prog_abs_128_params, .nparams = 0,
+    .reloc = s600__prog_abs_128_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_abs_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -11849,12 +12199,21 @@ static const s600_patch_t s600__prog_abs_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_abs_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_abs_256_reloc[6] = {
+    { 7752u, 0u },
+    { 9248u, 0u },
+    { 58644u, 0u },
+    { 58660u, 1u },
+    { 58900u, 0u },
+    { 58916u, 1u },
+};
 static const vpu_prog_t s600__prog_abs_256 = {
     .n = 256, .img_off = 307200u, .img_len = 61440u,
     .blob = s600__prog_abs_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_abs_256_bufs, .nbuf = 2,
     .patches = s600__prog_abs_256_patches, .npatches = 19u,
     .params = s600__prog_abs_256_params, .nparams = 0,
+    .reloc = s600__prog_abs_256_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_abs_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -11922,12 +12281,21 @@ static const s600_patch_t s600__prog_abs_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_abs_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_abs_512_reloc[6] = {
+    { 8008u, 0u },
+    { 9504u, 0u },
+    { 57876u, 0u },
+    { 57892u, 1u },
+    { 58132u, 0u },
+    { 58148u, 1u },
+};
 static const vpu_prog_t s600__prog_abs_512 = {
     .n = 512, .img_off = 368640u, .img_len = 61440u,
     .blob = s600__prog_abs_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_abs_512_bufs, .nbuf = 2,
     .patches = s600__prog_abs_512_patches, .npatches = 19u,
     .params = s600__prog_abs_512_params, .nparams = 0,
+    .reloc = s600__prog_abs_512_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_abs_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -11995,12 +12363,21 @@ static const s600_patch_t s600__prog_abs_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_abs_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_abs_1024_reloc[6] = {
+    { 8008u, 0u },
+    { 9504u, 0u },
+    { 53780u, 0u },
+    { 53796u, 1u },
+    { 54036u, 0u },
+    { 54052u, 1u },
+};
 static const vpu_prog_t s600__prog_abs_1024 = {
     .n = 1024, .img_off = 430080u, .img_len = 57344u,
     .blob = s600__prog_abs_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_abs_1024_bufs, .nbuf = 2,
     .patches = s600__prog_abs_1024_patches, .npatches = 19u,
     .params = s600__prog_abs_1024_params, .nparams = 0,
+    .reloc = s600__prog_abs_1024_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_abs_buckets[8] = {
     s600__prog_abs_8,
@@ -12016,7 +12393,8 @@ const s600_kernel_t s600_kernel_vpu_abs = {
     "vpu_abs",
     s600__prog_abs_1024_blob, (size_t)1176u,
     s600__prog_img_abs, (size_t)57344u,
-    s600__prog_abs_1024_bufs, 2, s600__prog_abs_1024_patches, 19
+    s600__prog_abs_1024_bufs, 2, s600__prog_abs_1024_patches, 19,
+    s600__prog_abs_1024_reloc, 6u,
 };
 
 /* ---- program op binary.add ---- */
@@ -12419,12 +12797,18 @@ static const s600_patch_t s600__prog_binary_add_2048_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_2048_reloc[3] = {
+    { 7952u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_binary_add_2048_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_add_2048_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_2048_patches, .npatches = 24u,
     .params = s600__prog_binary_add_2048_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_add_3072_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -12502,12 +12886,18 @@ static const s600_patch_t s600__prog_binary_add_3072_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_3072_reloc[3] = {
+    { 7952u, 0u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_3072 = {
     .n = 3072, .img_off = 20480u, .img_len = 16384u,
     .blob = s600__prog_binary_add_3072_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_add_3072_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_3072_patches, .npatches = 24u,
     .params = s600__prog_binary_add_3072_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_add_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -12577,12 +12967,18 @@ static const s600_patch_t s600__prog_binary_add_4096_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_4096_reloc[3] = {
+    { 6032u, 0u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_4096 = {
     .n = 4096, .img_off = 36864u, .img_len = 12288u,
     .blob = s600__prog_binary_add_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_add_4096_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_4096_patches, .npatches = 20u,
     .params = s600__prog_binary_add_4096_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_add_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -12652,12 +13048,21 @@ static const s600_patch_t s600__prog_binary_add_6144_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_6144_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_6144 = {
     .n = 6144, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_binary_add_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_add_6144_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_6144_patches, .npatches = 20u,
     .params = s600__prog_binary_add_6144_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_6144_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_add_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -12727,12 +13132,21 @@ static const s600_patch_t s600__prog_binary_add_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_8192_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_8192 = {
     .n = 8192, .img_off = 61440u, .img_len = 12288u,
     .blob = s600__prog_binary_add_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_add_8192_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_8192_patches, .npatches = 20u,
     .params = s600__prog_binary_add_8192_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_8192_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_add_12288_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -12802,12 +13216,21 @@ static const s600_patch_t s600__prog_binary_add_12288_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_12288_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_12288 = {
     .n = 12288, .img_off = 73728u, .img_len = 12288u,
     .blob = s600__prog_binary_add_12288_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_add_12288_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_12288_patches, .npatches = 20u,
     .params = s600__prog_binary_add_12288_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_add_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -12877,12 +13300,21 @@ static const s600_patch_t s600__prog_binary_add_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_16384_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_16384 = {
     .n = 16384, .img_off = 86016u, .img_len = 12288u,
     .blob = s600__prog_binary_add_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_add_16384_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_16384_patches, .npatches = 20u,
     .params = s600__prog_binary_add_16384_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_add_24576_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -12952,12 +13384,21 @@ static const s600_patch_t s600__prog_binary_add_24576_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_24576_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_24576 = {
     .n = 24576, .img_off = 98304u, .img_len = 12288u,
     .blob = s600__prog_binary_add_24576_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_add_24576_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_24576_patches, .npatches = 20u,
     .params = s600__prog_binary_add_24576_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_add_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -13027,12 +13468,21 @@ static const s600_patch_t s600__prog_binary_add_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_32768_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 9748u, 0u },
+    { 9764u, 1u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_32768 = {
     .n = 32768, .img_off = 110592u, .img_len = 12288u,
     .blob = s600__prog_binary_add_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_add_32768_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_32768_patches, .npatches = 20u,
     .params = s600__prog_binary_add_32768_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_add_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -13102,12 +13552,45 @@ static const s600_patch_t s600__prog_binary_add_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_add_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_add_49152_reloc[30] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 9288u, 0u },
+    { 9320u, 0u },
+    { 10424u, 0u },
+    { 10456u, 0u },
+    { 11560u, 0u },
+    { 11592u, 0u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+    { 13332u, 0u },
+    { 13348u, 1u },
+    { 13588u, 0u },
+    { 13604u, 1u },
+    { 13844u, 0u },
+    { 13860u, 1u },
+    { 14100u, 0u },
+    { 14116u, 1u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15124u, 0u },
+    { 15140u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_add_49152 = {
     .n = 49152, .img_off = 122880u, .img_len = 16384u,
     .blob = s600__prog_binary_add_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_add_49152_bufs, .nbuf = 3,
     .patches = s600__prog_binary_add_49152_patches, .npatches = 20u,
     .params = s600__prog_binary_add_49152_params, .nparams = 0,
+    .reloc = s600__prog_binary_add_49152_reloc, .nreloc = 30u,
 };
 static const vpu_prog_t s600__prog_binary_add_buckets[10] = {
     s600__prog_binary_add_2048,
@@ -13553,12 +14036,18 @@ static const s600_patch_t s600__prog_binary_max_2048_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_2048_reloc[3] = {
+    { 7952u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_binary_max_2048_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_max_2048_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_2048_patches, .npatches = 24u,
     .params = s600__prog_binary_max_2048_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_max_3072_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -13636,12 +14125,18 @@ static const s600_patch_t s600__prog_binary_max_3072_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_3072_reloc[3] = {
+    { 7952u, 0u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_3072 = {
     .n = 3072, .img_off = 20480u, .img_len = 16384u,
     .blob = s600__prog_binary_max_3072_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_max_3072_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_3072_patches, .npatches = 24u,
     .params = s600__prog_binary_max_3072_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_max_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -13711,12 +14206,18 @@ static const s600_patch_t s600__prog_binary_max_4096_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_4096_reloc[3] = {
+    { 6032u, 0u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_4096 = {
     .n = 4096, .img_off = 36864u, .img_len = 12288u,
     .blob = s600__prog_binary_max_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_max_4096_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_4096_patches, .npatches = 20u,
     .params = s600__prog_binary_max_4096_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_max_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -13786,12 +14287,21 @@ static const s600_patch_t s600__prog_binary_max_6144_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_6144_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_6144 = {
     .n = 6144, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_binary_max_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_max_6144_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_6144_patches, .npatches = 20u,
     .params = s600__prog_binary_max_6144_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_6144_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_max_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -13861,12 +14371,21 @@ static const s600_patch_t s600__prog_binary_max_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_8192_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_8192 = {
     .n = 8192, .img_off = 61440u, .img_len = 12288u,
     .blob = s600__prog_binary_max_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_max_8192_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_8192_patches, .npatches = 20u,
     .params = s600__prog_binary_max_8192_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_8192_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_max_12288_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -13936,12 +14455,21 @@ static const s600_patch_t s600__prog_binary_max_12288_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_12288_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_12288 = {
     .n = 12288, .img_off = 73728u, .img_len = 12288u,
     .blob = s600__prog_binary_max_12288_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_max_12288_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_12288_patches, .npatches = 20u,
     .params = s600__prog_binary_max_12288_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_max_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -14011,12 +14539,21 @@ static const s600_patch_t s600__prog_binary_max_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_16384_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_16384 = {
     .n = 16384, .img_off = 86016u, .img_len = 12288u,
     .blob = s600__prog_binary_max_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_max_16384_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_16384_patches, .npatches = 20u,
     .params = s600__prog_binary_max_16384_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_max_24576_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -14086,12 +14623,21 @@ static const s600_patch_t s600__prog_binary_max_24576_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_24576_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_24576 = {
     .n = 24576, .img_off = 98304u, .img_len = 12288u,
     .blob = s600__prog_binary_max_24576_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_max_24576_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_24576_patches, .npatches = 20u,
     .params = s600__prog_binary_max_24576_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_max_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -14161,12 +14707,21 @@ static const s600_patch_t s600__prog_binary_max_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_32768_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 9748u, 0u },
+    { 9764u, 1u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_32768 = {
     .n = 32768, .img_off = 110592u, .img_len = 12288u,
     .blob = s600__prog_binary_max_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_max_32768_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_32768_patches, .npatches = 20u,
     .params = s600__prog_binary_max_32768_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_max_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -14236,12 +14791,75 @@ static const s600_patch_t s600__prog_binary_max_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_max_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_max_49152_reloc[60] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 9288u, 0u },
+    { 9320u, 0u },
+    { 10424u, 0u },
+    { 10456u, 0u },
+    { 11560u, 0u },
+    { 11592u, 0u },
+    { 12696u, 0u },
+    { 12728u, 0u },
+    { 13832u, 0u },
+    { 13864u, 0u },
+    { 14968u, 0u },
+    { 15000u, 0u },
+    { 16104u, 0u },
+    { 16136u, 0u },
+    { 17240u, 0u },
+    { 17272u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 18964u, 0u },
+    { 18980u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+    { 19476u, 0u },
+    { 19492u, 1u },
+    { 19732u, 0u },
+    { 19748u, 1u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+    { 20244u, 0u },
+    { 20260u, 1u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 20756u, 0u },
+    { 20772u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21268u, 0u },
+    { 21284u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 21780u, 0u },
+    { 21796u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22292u, 0u },
+    { 22308u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 22804u, 0u },
+    { 22820u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+    { 23572u, 0u },
+    { 23588u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_max_49152 = {
     .n = 49152, .img_off = 122880u, .img_len = 24576u,
     .blob = s600__prog_binary_max_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_max_49152_bufs, .nbuf = 3,
     .patches = s600__prog_binary_max_49152_patches, .npatches = 20u,
     .params = s600__prog_binary_max_49152_params, .nparams = 0,
+    .reloc = s600__prog_binary_max_49152_reloc, .nreloc = 60u,
 };
 static const vpu_prog_t s600__prog_binary_max_buckets[10] = {
     s600__prog_binary_max_2048,
@@ -14687,12 +15305,18 @@ static const s600_patch_t s600__prog_binary_min_2048_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_2048_reloc[3] = {
+    { 7952u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_binary_min_2048_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_min_2048_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_2048_patches, .npatches = 24u,
     .params = s600__prog_binary_min_2048_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_min_3072_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -14770,12 +15394,18 @@ static const s600_patch_t s600__prog_binary_min_3072_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_3072_reloc[3] = {
+    { 7952u, 0u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_3072 = {
     .n = 3072, .img_off = 20480u, .img_len = 16384u,
     .blob = s600__prog_binary_min_3072_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_min_3072_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_3072_patches, .npatches = 24u,
     .params = s600__prog_binary_min_3072_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_min_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -14845,12 +15475,18 @@ static const s600_patch_t s600__prog_binary_min_4096_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_4096_reloc[3] = {
+    { 6032u, 0u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_4096 = {
     .n = 4096, .img_off = 36864u, .img_len = 12288u,
     .blob = s600__prog_binary_min_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_min_4096_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_4096_patches, .npatches = 20u,
     .params = s600__prog_binary_min_4096_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_min_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -14920,12 +15556,21 @@ static const s600_patch_t s600__prog_binary_min_6144_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_6144_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_6144 = {
     .n = 6144, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_binary_min_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_min_6144_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_6144_patches, .npatches = 20u,
     .params = s600__prog_binary_min_6144_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_6144_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_min_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -14995,12 +15640,21 @@ static const s600_patch_t s600__prog_binary_min_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_8192_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_8192 = {
     .n = 8192, .img_off = 61440u, .img_len = 12288u,
     .blob = s600__prog_binary_min_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_min_8192_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_8192_patches, .npatches = 20u,
     .params = s600__prog_binary_min_8192_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_8192_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_min_12288_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -15070,12 +15724,21 @@ static const s600_patch_t s600__prog_binary_min_12288_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_12288_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_12288 = {
     .n = 12288, .img_off = 73728u, .img_len = 12288u,
     .blob = s600__prog_binary_min_12288_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_min_12288_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_12288_patches, .npatches = 20u,
     .params = s600__prog_binary_min_12288_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_min_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -15145,12 +15808,21 @@ static const s600_patch_t s600__prog_binary_min_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_16384_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_16384 = {
     .n = 16384, .img_off = 86016u, .img_len = 12288u,
     .blob = s600__prog_binary_min_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_min_16384_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_16384_patches, .npatches = 20u,
     .params = s600__prog_binary_min_16384_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_min_24576_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -15220,12 +15892,21 @@ static const s600_patch_t s600__prog_binary_min_24576_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_24576_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_24576 = {
     .n = 24576, .img_off = 98304u, .img_len = 12288u,
     .blob = s600__prog_binary_min_24576_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_min_24576_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_24576_patches, .npatches = 20u,
     .params = s600__prog_binary_min_24576_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_min_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -15295,12 +15976,21 @@ static const s600_patch_t s600__prog_binary_min_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_32768_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 9748u, 0u },
+    { 9764u, 1u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_32768 = {
     .n = 32768, .img_off = 110592u, .img_len = 12288u,
     .blob = s600__prog_binary_min_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_min_32768_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_32768_patches, .npatches = 20u,
     .params = s600__prog_binary_min_32768_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_min_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -15370,12 +16060,75 @@ static const s600_patch_t s600__prog_binary_min_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_min_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_min_49152_reloc[60] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 9288u, 0u },
+    { 9320u, 0u },
+    { 10424u, 0u },
+    { 10456u, 0u },
+    { 11560u, 0u },
+    { 11592u, 0u },
+    { 12696u, 0u },
+    { 12728u, 0u },
+    { 13832u, 0u },
+    { 13864u, 0u },
+    { 14968u, 0u },
+    { 15000u, 0u },
+    { 16104u, 0u },
+    { 16136u, 0u },
+    { 17240u, 0u },
+    { 17272u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 18964u, 0u },
+    { 18980u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+    { 19476u, 0u },
+    { 19492u, 1u },
+    { 19732u, 0u },
+    { 19748u, 1u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+    { 20244u, 0u },
+    { 20260u, 1u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 20756u, 0u },
+    { 20772u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21268u, 0u },
+    { 21284u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 21780u, 0u },
+    { 21796u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22292u, 0u },
+    { 22308u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 22804u, 0u },
+    { 22820u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+    { 23572u, 0u },
+    { 23588u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_min_49152 = {
     .n = 49152, .img_off = 122880u, .img_len = 24576u,
     .blob = s600__prog_binary_min_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_min_49152_bufs, .nbuf = 3,
     .patches = s600__prog_binary_min_49152_patches, .npatches = 20u,
     .params = s600__prog_binary_min_49152_params, .nparams = 0,
+    .reloc = s600__prog_binary_min_49152_reloc, .nreloc = 60u,
 };
 static const vpu_prog_t s600__prog_binary_min_buckets[10] = {
     s600__prog_binary_min_2048,
@@ -15947,12 +16700,18 @@ static const s600_patch_t s600__prog_binary_mul_2048_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_2048_reloc[3] = {
+    { 7952u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_binary_mul_2048_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_mul_2048_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_2048_patches, .npatches = 24u,
     .params = s600__prog_binary_mul_2048_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_mul_3072_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16030,12 +16789,18 @@ static const s600_patch_t s600__prog_binary_mul_3072_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_3072_reloc[3] = {
+    { 7952u, 0u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_3072 = {
     .n = 3072, .img_off = 20480u, .img_len = 16384u,
     .blob = s600__prog_binary_mul_3072_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_mul_3072_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_3072_patches, .npatches = 24u,
     .params = s600__prog_binary_mul_3072_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_mul_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16105,12 +16870,18 @@ static const s600_patch_t s600__prog_binary_mul_4096_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_4096_reloc[3] = {
+    { 6032u, 0u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_4096 = {
     .n = 4096, .img_off = 36864u, .img_len = 12288u,
     .blob = s600__prog_binary_mul_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_4096_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_4096_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_4096_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_mul_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16180,12 +16951,21 @@ static const s600_patch_t s600__prog_binary_mul_6144_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_6144_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_6144 = {
     .n = 6144, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_binary_mul_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_6144_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_6144_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_6144_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_6144_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_mul_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16255,12 +17035,21 @@ static const s600_patch_t s600__prog_binary_mul_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_8192_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_8192 = {
     .n = 8192, .img_off = 61440u, .img_len = 12288u,
     .blob = s600__prog_binary_mul_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_8192_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_8192_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_8192_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_8192_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_mul_12288_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16330,12 +17119,21 @@ static const s600_patch_t s600__prog_binary_mul_12288_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_12288_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_12288 = {
     .n = 12288, .img_off = 73728u, .img_len = 12288u,
     .blob = s600__prog_binary_mul_12288_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_12288_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_12288_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_12288_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_mul_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16405,12 +17203,21 @@ static const s600_patch_t s600__prog_binary_mul_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_16384_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_16384 = {
     .n = 16384, .img_off = 86016u, .img_len = 12288u,
     .blob = s600__prog_binary_mul_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_16384_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_16384_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_16384_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_mul_24576_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16480,12 +17287,21 @@ static const s600_patch_t s600__prog_binary_mul_24576_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_24576_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_24576 = {
     .n = 24576, .img_off = 98304u, .img_len = 12288u,
     .blob = s600__prog_binary_mul_24576_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_24576_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_24576_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_24576_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_mul_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16555,12 +17371,21 @@ static const s600_patch_t s600__prog_binary_mul_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_32768_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 9748u, 0u },
+    { 9764u, 1u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_32768 = {
     .n = 32768, .img_off = 110592u, .img_len = 12288u,
     .blob = s600__prog_binary_mul_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_32768_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_32768_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_32768_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_mul_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16630,12 +17455,45 @@ static const s600_patch_t s600__prog_binary_mul_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_49152_reloc[30] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 9288u, 0u },
+    { 9320u, 0u },
+    { 10424u, 0u },
+    { 10456u, 0u },
+    { 11560u, 0u },
+    { 11592u, 0u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+    { 13332u, 0u },
+    { 13348u, 1u },
+    { 13588u, 0u },
+    { 13604u, 1u },
+    { 13844u, 0u },
+    { 13860u, 1u },
+    { 14100u, 0u },
+    { 14116u, 1u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15124u, 0u },
+    { 15140u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_49152 = {
     .n = 49152, .img_off = 122880u, .img_len = 16384u,
     .blob = s600__prog_binary_mul_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_49152_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_49152_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_49152_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_49152_reloc, .nreloc = 30u,
 };
 static const uint64_t s600__prog_binary_mul_65536_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16705,12 +17563,75 @@ static const s600_patch_t s600__prog_binary_mul_65536_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_65536_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_65536_reloc[60] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 9288u, 0u },
+    { 9320u, 0u },
+    { 10424u, 0u },
+    { 10456u, 0u },
+    { 11560u, 0u },
+    { 11592u, 0u },
+    { 12696u, 0u },
+    { 12728u, 0u },
+    { 13832u, 0u },
+    { 13864u, 0u },
+    { 14968u, 0u },
+    { 15000u, 0u },
+    { 16104u, 0u },
+    { 16136u, 0u },
+    { 17240u, 0u },
+    { 17272u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 18964u, 0u },
+    { 18980u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+    { 19476u, 0u },
+    { 19492u, 1u },
+    { 19732u, 0u },
+    { 19748u, 1u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+    { 20244u, 0u },
+    { 20260u, 1u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 20756u, 0u },
+    { 20772u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21268u, 0u },
+    { 21284u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 21780u, 0u },
+    { 21796u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22292u, 0u },
+    { 22308u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 22804u, 0u },
+    { 22820u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+    { 23572u, 0u },
+    { 23588u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_65536 = {
     .n = 65536, .img_off = 139264u, .img_len = 24576u,
     .blob = s600__prog_binary_mul_65536_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_65536_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_65536_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_65536_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_65536_reloc, .nreloc = 60u,
 };
 static const uint64_t s600__prog_binary_mul_131072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -16780,12 +17701,75 @@ static const s600_patch_t s600__prog_binary_mul_131072_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_mul_131072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_mul_131072_reloc[60] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 9288u, 0u },
+    { 9320u, 0u },
+    { 10424u, 0u },
+    { 10456u, 0u },
+    { 11560u, 0u },
+    { 11592u, 0u },
+    { 12696u, 0u },
+    { 12728u, 0u },
+    { 13832u, 0u },
+    { 13864u, 0u },
+    { 14968u, 0u },
+    { 15000u, 0u },
+    { 16104u, 0u },
+    { 16136u, 0u },
+    { 17240u, 0u },
+    { 17272u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 18964u, 0u },
+    { 18980u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+    { 19476u, 0u },
+    { 19492u, 1u },
+    { 19732u, 0u },
+    { 19748u, 1u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+    { 20244u, 0u },
+    { 20260u, 1u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 20756u, 0u },
+    { 20772u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21268u, 0u },
+    { 21284u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 21780u, 0u },
+    { 21796u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22292u, 0u },
+    { 22308u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 22804u, 0u },
+    { 22820u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+    { 23572u, 0u },
+    { 23588u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_mul_131072 = {
     .n = 131072, .img_off = 163840u, .img_len = 24576u,
     .blob = s600__prog_binary_mul_131072_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_mul_131072_bufs, .nbuf = 3,
     .patches = s600__prog_binary_mul_131072_patches, .npatches = 20u,
     .params = s600__prog_binary_mul_131072_params, .nparams = 0,
+    .reloc = s600__prog_binary_mul_131072_reloc, .nreloc = 60u,
 };
 static const vpu_prog_t s600__prog_binary_mul_buckets[12] = {
     s600__prog_binary_mul_2048,
@@ -17201,12 +18185,18 @@ static const s600_patch_t s600__prog_binary_sub_2048_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_2048_reloc[3] = {
+    { 7952u, 0u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_binary_sub_2048_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_sub_2048_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_2048_patches, .npatches = 24u,
     .params = s600__prog_binary_sub_2048_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_sub_3072_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17284,12 +18274,18 @@ static const s600_patch_t s600__prog_binary_sub_3072_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_3072_reloc[3] = {
+    { 7952u, 0u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_3072 = {
     .n = 3072, .img_off = 20480u, .img_len = 16384u,
     .blob = s600__prog_binary_sub_3072_blob, .blob_len = 1288u,
     .bufs = s600__prog_binary_sub_3072_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_3072_patches, .npatches = 24u,
     .params = s600__prog_binary_sub_3072_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_sub_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17359,12 +18355,18 @@ static const s600_patch_t s600__prog_binary_sub_4096_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_4096_reloc[3] = {
+    { 6032u, 0u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_4096 = {
     .n = 4096, .img_off = 36864u, .img_len = 12288u,
     .blob = s600__prog_binary_sub_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_sub_4096_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_4096_patches, .npatches = 20u,
     .params = s600__prog_binary_sub_4096_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_binary_sub_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17434,12 +18436,21 @@ static const s600_patch_t s600__prog_binary_sub_6144_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_6144_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_6144 = {
     .n = 6144, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_binary_sub_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_sub_6144_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_6144_patches, .npatches = 20u,
     .params = s600__prog_binary_sub_6144_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_6144_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_sub_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17509,12 +18520,21 @@ static const s600_patch_t s600__prog_binary_sub_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_8192_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_8192 = {
     .n = 8192, .img_off = 61440u, .img_len = 12288u,
     .blob = s600__prog_binary_sub_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_sub_8192_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_8192_patches, .npatches = 20u,
     .params = s600__prog_binary_sub_8192_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_8192_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_sub_12288_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17584,12 +18604,21 @@ static const s600_patch_t s600__prog_binary_sub_12288_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_12288_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_12288 = {
     .n = 12288, .img_off = 73728u, .img_len = 12288u,
     .blob = s600__prog_binary_sub_12288_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_sub_12288_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_12288_patches, .npatches = 20u,
     .params = s600__prog_binary_sub_12288_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_sub_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17659,12 +18688,21 @@ static const s600_patch_t s600__prog_binary_sub_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_16384_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_16384 = {
     .n = 16384, .img_off = 86016u, .img_len = 12288u,
     .blob = s600__prog_binary_sub_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_sub_16384_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_16384_patches, .npatches = 20u,
     .params = s600__prog_binary_sub_16384_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_sub_24576_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17734,12 +18772,21 @@ static const s600_patch_t s600__prog_binary_sub_24576_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_24576_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8468u, 0u },
+    { 8484u, 1u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_24576 = {
     .n = 24576, .img_off = 98304u, .img_len = 12288u,
     .blob = s600__prog_binary_sub_24576_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_sub_24576_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_24576_patches, .npatches = 20u,
     .params = s600__prog_binary_sub_24576_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_sub_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17809,12 +18856,21 @@ static const s600_patch_t s600__prog_binary_sub_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_32768_reloc[6] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 9748u, 0u },
+    { 9764u, 1u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_32768 = {
     .n = 32768, .img_off = 110592u, .img_len = 12288u,
     .blob = s600__prog_binary_sub_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_sub_32768_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_32768_patches, .npatches = 20u,
     .params = s600__prog_binary_sub_32768_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_binary_sub_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -17884,12 +18940,45 @@ static const s600_patch_t s600__prog_binary_sub_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_binary_sub_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_binary_sub_49152_reloc[30] = {
+    { 6024u, 0u },
+    { 6056u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 9288u, 0u },
+    { 9320u, 0u },
+    { 10424u, 0u },
+    { 10456u, 0u },
+    { 11560u, 0u },
+    { 11592u, 0u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+    { 13332u, 0u },
+    { 13348u, 1u },
+    { 13588u, 0u },
+    { 13604u, 1u },
+    { 13844u, 0u },
+    { 13860u, 1u },
+    { 14100u, 0u },
+    { 14116u, 1u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+    { 14612u, 0u },
+    { 14628u, 1u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15124u, 0u },
+    { 15140u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+};
 static const vpu_prog_t s600__prog_binary_sub_49152 = {
     .n = 49152, .img_off = 122880u, .img_len = 16384u,
     .blob = s600__prog_binary_sub_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_binary_sub_49152_bufs, .nbuf = 3,
     .patches = s600__prog_binary_sub_49152_patches, .npatches = 20u,
     .params = s600__prog_binary_sub_49152_params, .nparams = 0,
+    .reloc = s600__prog_binary_sub_49152_reloc, .nreloc = 30u,
 };
 static const vpu_prog_t s600__prog_binary_sub_buckets[10] = {
     s600__prog_binary_sub_2048,
@@ -19907,12 +20996,42 @@ static const s600_patch_t s600__prog_ceil_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_ceil_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_ceil_8_reloc[27] = {
+    { 7008u, 0u },
+    { 9352u, 0u },
+    { 10584u, 0u },
+    { 10616u, 0u },
+    { 11192u, 0u },
+    { 12320u, 0u },
+    { 12952u, 0u },
+    { 13872u, 0u },
+    { 14952u, 0u },
+    { 104980u, 0u },
+    { 104996u, 1u },
+    { 105236u, 0u },
+    { 105252u, 1u },
+    { 105748u, 0u },
+    { 105764u, 1u },
+    { 106260u, 0u },
+    { 106276u, 1u },
+    { 106772u, 0u },
+    { 106788u, 1u },
+    { 107028u, 0u },
+    { 107044u, 1u },
+    { 107284u, 0u },
+    { 107300u, 1u },
+    { 107540u, 0u },
+    { 107556u, 1u },
+    { 107796u, 0u },
+    { 107812u, 1u },
+};
 static const vpu_prog_t s600__prog_ceil_8 = {
     .n = 8, .img_off = 0u, .img_len = 110592u,
     .blob = s600__prog_ceil_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_ceil_8_bufs, .nbuf = 2,
     .patches = s600__prog_ceil_8_patches, .npatches = 19u,
     .params = s600__prog_ceil_8_params, .nparams = 0,
+    .reloc = s600__prog_ceil_8_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_ceil_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -19980,12 +21099,42 @@ static const s600_patch_t s600__prog_ceil_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_ceil_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_ceil_16_reloc[27] = {
+    { 7144u, 0u },
+    { 10272u, 0u },
+    { 10792u, 0u },
+    { 10824u, 0u },
+    { 11544u, 0u },
+    { 13088u, 0u },
+    { 14008u, 0u },
+    { 15216u, 0u },
+    { 16600u, 0u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+};
 static const vpu_prog_t s600__prog_ceil_16 = {
     .n = 16, .img_off = 110592u, .img_len = 94208u,
     .blob = s600__prog_ceil_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_ceil_16_bufs, .nbuf = 2,
     .patches = s600__prog_ceil_16_patches, .npatches = 19u,
     .params = s600__prog_ceil_16_params, .nparams = 0,
+    .reloc = s600__prog_ceil_16_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_ceil_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -20053,12 +21202,42 @@ static const s600_patch_t s600__prog_ceil_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_ceil_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_ceil_32_reloc[27] = {
+    { 7184u, 0u },
+    { 9056u, 0u },
+    { 9928u, 0u },
+    { 9960u, 0u },
+    { 10464u, 0u },
+    { 11312u, 0u },
+    { 11800u, 0u },
+    { 12288u, 0u },
+    { 13144u, 0u },
+    { 86548u, 0u },
+    { 86564u, 1u },
+    { 86804u, 0u },
+    { 86820u, 1u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+};
 static const vpu_prog_t s600__prog_ceil_32 = {
     .n = 32, .img_off = 204800u, .img_len = 90112u,
     .blob = s600__prog_ceil_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_ceil_32_bufs, .nbuf = 2,
     .patches = s600__prog_ceil_32_patches, .npatches = 19u,
     .params = s600__prog_ceil_32_params, .nparams = 0,
+    .reloc = s600__prog_ceil_32_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_ceil_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -20126,12 +21305,42 @@ static const s600_patch_t s600__prog_ceil_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_ceil_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_ceil_64_reloc[27] = {
+    { 7248u, 0u },
+    { 9336u, 0u },
+    { 10208u, 0u },
+    { 10240u, 0u },
+    { 10880u, 0u },
+    { 11944u, 0u },
+    { 12576u, 0u },
+    { 13208u, 0u },
+    { 14288u, 0u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87572u, 0u },
+    { 87588u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+};
 static const vpu_prog_t s600__prog_ceil_64 = {
     .n = 64, .img_off = 294912u, .img_len = 94208u,
     .blob = s600__prog_ceil_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_ceil_64_bufs, .nbuf = 2,
     .patches = s600__prog_ceil_64_patches, .npatches = 19u,
     .params = s600__prog_ceil_64_params, .nparams = 0,
+    .reloc = s600__prog_ceil_64_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_ceil_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -20199,12 +21408,42 @@ static const s600_patch_t s600__prog_ceil_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_ceil_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_ceil_128_reloc[27] = {
+    { 7392u, 0u },
+    { 9912u, 0u },
+    { 10784u, 0u },
+    { 10816u, 0u },
+    { 11728u, 0u },
+    { 13224u, 0u },
+    { 14144u, 0u },
+    { 15064u, 0u },
+    { 16592u, 0u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+};
 static const vpu_prog_t s600__prog_ceil_128 = {
     .n = 128, .img_off = 389120u, .img_len = 94208u,
     .blob = s600__prog_ceil_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_ceil_128_bufs, .nbuf = 2,
     .patches = s600__prog_ceil_128_patches, .npatches = 19u,
     .params = s600__prog_ceil_128_params, .nparams = 0,
+    .reloc = s600__prog_ceil_128_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_ceil_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -20272,12 +21511,42 @@ static const s600_patch_t s600__prog_ceil_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_ceil_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_ceil_256_reloc[27] = {
+    { 7392u, 0u },
+    { 9912u, 0u },
+    { 10928u, 0u },
+    { 10960u, 0u },
+    { 11872u, 0u },
+    { 13368u, 0u },
+    { 14288u, 0u },
+    { 15208u, 0u },
+    { 16736u, 0u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+};
 static const vpu_prog_t s600__prog_ceil_256 = {
     .n = 256, .img_off = 483328u, .img_len = 94208u,
     .blob = s600__prog_ceil_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_ceil_256_bufs, .nbuf = 2,
     .patches = s600__prog_ceil_256_patches, .npatches = 19u,
     .params = s600__prog_ceil_256_params, .nparams = 0,
+    .reloc = s600__prog_ceil_256_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_ceil_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -20345,12 +21614,42 @@ static const s600_patch_t s600__prog_ceil_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_ceil_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_ceil_512_reloc[27] = {
+    { 7664u, 0u },
+    { 10536u, 0u },
+    { 11488u, 0u },
+    { 11520u, 0u },
+    { 12432u, 0u },
+    { 13928u, 0u },
+    { 14848u, 0u },
+    { 15768u, 0u },
+    { 17296u, 0u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+};
 static const vpu_prog_t s600__prog_ceil_512 = {
     .n = 512, .img_off = 577536u, .img_len = 94208u,
     .blob = s600__prog_ceil_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_ceil_512_bufs, .nbuf = 2,
     .patches = s600__prog_ceil_512_patches, .npatches = 19u,
     .params = s600__prog_ceil_512_params, .nparams = 0,
+    .reloc = s600__prog_ceil_512_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_ceil_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -20418,12 +21717,42 @@ static const s600_patch_t s600__prog_ceil_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_ceil_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_ceil_1024_reloc[27] = {
+    { 7664u, 0u },
+    { 10536u, 0u },
+    { 11488u, 0u },
+    { 11520u, 0u },
+    { 12432u, 0u },
+    { 13928u, 0u },
+    { 14848u, 0u },
+    { 15768u, 0u },
+    { 17296u, 0u },
+    { 83476u, 0u },
+    { 83492u, 1u },
+    { 83732u, 0u },
+    { 83748u, 1u },
+    { 84244u, 0u },
+    { 84260u, 1u },
+    { 84756u, 0u },
+    { 84772u, 1u },
+    { 85268u, 0u },
+    { 85284u, 1u },
+    { 85524u, 0u },
+    { 85540u, 1u },
+    { 85780u, 0u },
+    { 85796u, 1u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+};
 static const vpu_prog_t s600__prog_ceil_1024 = {
     .n = 1024, .img_off = 671744u, .img_len = 90112u,
     .blob = s600__prog_ceil_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_ceil_1024_bufs, .nbuf = 2,
     .patches = s600__prog_ceil_1024_patches, .npatches = 19u,
     .params = s600__prog_ceil_1024_params, .nparams = 0,
+    .reloc = s600__prog_ceil_1024_reloc, .nreloc = 27u,
 };
 static const vpu_prog_t s600__prog_ceil_buckets[8] = {
     s600__prog_ceil_8,
@@ -20439,7 +21768,8 @@ const s600_kernel_t s600_kernel_vpu_ceil = {
     "vpu_ceil",
     s600__prog_ceil_1024_blob, (size_t)1176u,
     s600__prog_img_ceil, (size_t)90112u,
-    s600__prog_ceil_1024_bufs, 2, s600__prog_ceil_1024_patches, 19
+    s600__prog_ceil_1024_bufs, 2, s600__prog_ceil_1024_patches, 19,
+    s600__prog_ceil_1024_reloc, 27u,
 };
 
 /* ---- program op cosh ---- */
@@ -21400,12 +22730,30 @@ static const s600_patch_t s600__prog_cosh_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_cosh_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_cosh_8_reloc[15] = {
+    { 7000u, 0u },
+    { 7216u, 0u },
+    { 7848u, 0u },
+    { 8928u, 0u },
+    { 9560u, 0u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+};
 static const vpu_prog_t s600__prog_cosh_8 = {
     .n = 8, .img_off = 0u, .img_len = 65536u,
     .blob = s600__prog_cosh_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_cosh_8_bufs, .nbuf = 2,
     .patches = s600__prog_cosh_8_patches, .npatches = 19u,
     .params = s600__prog_cosh_8_params, .nparams = 0,
+    .reloc = s600__prog_cosh_8_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_cosh_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -21473,12 +22821,30 @@ static const s600_patch_t s600__prog_cosh_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_cosh_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_cosh_16_reloc[15] = {
+    { 7144u, 0u },
+    { 7488u, 0u },
+    { 8408u, 0u },
+    { 9936u, 0u },
+    { 10856u, 0u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+    { 64276u, 0u },
+    { 64292u, 1u },
+    { 64532u, 0u },
+    { 64548u, 1u },
+    { 64788u, 0u },
+    { 64804u, 1u },
+    { 65044u, 0u },
+    { 65060u, 1u },
+};
 static const vpu_prog_t s600__prog_cosh_16 = {
     .n = 16, .img_off = 65536u, .img_len = 65536u,
     .blob = s600__prog_cosh_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_cosh_16_bufs, .nbuf = 2,
     .patches = s600__prog_cosh_16_patches, .npatches = 19u,
     .params = s600__prog_cosh_16_params, .nparams = 0,
+    .reloc = s600__prog_cosh_16_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_cosh_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -21546,12 +22912,30 @@ static const s600_patch_t s600__prog_cosh_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_cosh_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_cosh_32_reloc[15] = {
+    { 7176u, 0u },
+    { 8000u, 0u },
+    { 8488u, 0u },
+    { 9344u, 0u },
+    { 9832u, 0u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+};
 static const vpu_prog_t s600__prog_cosh_32 = {
     .n = 32, .img_off = 131072u, .img_len = 65536u,
     .blob = s600__prog_cosh_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_cosh_32_bufs, .nbuf = 2,
     .patches = s600__prog_cosh_32_patches, .npatches = 19u,
     .params = s600__prog_cosh_32_params, .nparams = 0,
+    .reloc = s600__prog_cosh_32_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_cosh_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -21619,12 +23003,30 @@ static const s600_patch_t s600__prog_cosh_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_cosh_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_cosh_64_reloc[15] = {
+    { 7248u, 0u },
+    { 8136u, 0u },
+    { 8768u, 0u },
+    { 9848u, 0u },
+    { 10480u, 0u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+};
 static const vpu_prog_t s600__prog_cosh_64 = {
     .n = 64, .img_off = 196608u, .img_len = 65536u,
     .blob = s600__prog_cosh_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_cosh_64_bufs, .nbuf = 2,
     .patches = s600__prog_cosh_64_patches, .npatches = 19u,
     .params = s600__prog_cosh_64_params, .nparams = 0,
+    .reloc = s600__prog_cosh_64_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_cosh_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -21692,12 +23094,30 @@ static const s600_patch_t s600__prog_cosh_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_cosh_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_cosh_128_reloc[15] = {
+    { 7392u, 0u },
+    { 8408u, 0u },
+    { 9328u, 0u },
+    { 10856u, 0u },
+    { 11776u, 0u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+    { 64276u, 0u },
+    { 64292u, 1u },
+    { 64532u, 0u },
+    { 64548u, 1u },
+    { 64788u, 0u },
+    { 64804u, 1u },
+};
 static const vpu_prog_t s600__prog_cosh_128 = {
     .n = 128, .img_off = 262144u, .img_len = 65536u,
     .blob = s600__prog_cosh_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_cosh_128_bufs, .nbuf = 2,
     .patches = s600__prog_cosh_128_patches, .npatches = 19u,
     .params = s600__prog_cosh_128_params, .nparams = 0,
+    .reloc = s600__prog_cosh_128_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_cosh_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -21765,12 +23185,30 @@ static const s600_patch_t s600__prog_cosh_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_cosh_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_cosh_256_reloc[15] = {
+    { 7392u, 0u },
+    { 8408u, 0u },
+    { 9328u, 0u },
+    { 10856u, 0u },
+    { 11776u, 0u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+};
 static const vpu_prog_t s600__prog_cosh_256 = {
     .n = 256, .img_off = 327680u, .img_len = 65536u,
     .blob = s600__prog_cosh_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_cosh_256_bufs, .nbuf = 2,
     .patches = s600__prog_cosh_256_patches, .npatches = 19u,
     .params = s600__prog_cosh_256_params, .nparams = 0,
+    .reloc = s600__prog_cosh_256_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_cosh_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -21838,12 +23276,30 @@ static const s600_patch_t s600__prog_cosh_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_cosh_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_cosh_512_reloc[15] = {
+    { 7664u, 0u },
+    { 8680u, 0u },
+    { 9600u, 0u },
+    { 11128u, 0u },
+    { 12048u, 0u },
+    { 61972u, 0u },
+    { 61988u, 1u },
+    { 62228u, 0u },
+    { 62244u, 1u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+};
 static const vpu_prog_t s600__prog_cosh_512 = {
     .n = 512, .img_off = 393216u, .img_len = 65536u,
     .blob = s600__prog_cosh_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_cosh_512_bufs, .nbuf = 2,
     .patches = s600__prog_cosh_512_patches, .npatches = 19u,
     .params = s600__prog_cosh_512_params, .nparams = 0,
+    .reloc = s600__prog_cosh_512_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_cosh_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -21911,12 +23367,30 @@ static const s600_patch_t s600__prog_cosh_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_cosh_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_cosh_1024_reloc[15] = {
+    { 7664u, 0u },
+    { 8680u, 0u },
+    { 9600u, 0u },
+    { 11128u, 0u },
+    { 12048u, 0u },
+    { 57876u, 0u },
+    { 57892u, 1u },
+    { 58132u, 0u },
+    { 58148u, 1u },
+    { 58388u, 0u },
+    { 58404u, 1u },
+    { 58644u, 0u },
+    { 58660u, 1u },
+    { 58900u, 0u },
+    { 58916u, 1u },
+};
 static const vpu_prog_t s600__prog_cosh_1024 = {
     .n = 1024, .img_off = 458752u, .img_len = 61440u,
     .blob = s600__prog_cosh_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_cosh_1024_bufs, .nbuf = 2,
     .patches = s600__prog_cosh_1024_patches, .npatches = 19u,
     .params = s600__prog_cosh_1024_params, .nparams = 0,
+    .reloc = s600__prog_cosh_1024_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_cosh_buckets[8] = {
     s600__prog_cosh_8,
@@ -21932,7 +23406,8 @@ const s600_kernel_t s600_kernel_vpu_cosh = {
     "vpu_cosh",
     s600__prog_cosh_1024_blob, (size_t)1176u,
     s600__prog_img_cosh, (size_t)61440u,
-    s600__prog_cosh_1024_bufs, 2, s600__prog_cosh_1024_patches, 19
+    s600__prog_cosh_1024_bufs, 2, s600__prog_cosh_1024_patches, 19,
+    s600__prog_cosh_1024_reloc, 15u,
 };
 
 /* ---- program op elu ---- */
@@ -23906,12 +25381,42 @@ static const s600_patch_t s600__prog_elu_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_elu_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_elu_8_reloc[27] = {
+    { 7328u, 0u },
+    { 9200u, 0u },
+    { 9232u, 0u },
+    { 10192u, 0u },
+    { 10888u, 0u },
+    { 12240u, 0u },
+    { 12872u, 0u },
+    { 13440u, 0u },
+    { 14584u, 0u },
+    { 121108u, 0u },
+    { 121124u, 1u },
+    { 121620u, 0u },
+    { 121636u, 1u },
+    { 122132u, 0u },
+    { 122148u, 1u },
+    { 122644u, 0u },
+    { 122660u, 1u },
+    { 122900u, 0u },
+    { 122916u, 1u },
+    { 123156u, 0u },
+    { 123172u, 1u },
+    { 123412u, 0u },
+    { 123428u, 1u },
+    { 123668u, 0u },
+    { 123684u, 1u },
+    { 123924u, 0u },
+    { 123940u, 1u },
+};
 static const vpu_prog_t s600__prog_elu_8 = {
     .n = 8, .img_off = 0u, .img_len = 126976u,
     .blob = s600__prog_elu_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_elu_8_bufs, .nbuf = 2,
     .patches = s600__prog_elu_8_patches, .npatches = 19u,
     .params = s600__prog_elu_8_params, .nparams = 0,
+    .reloc = s600__prog_elu_8_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_elu_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -23979,12 +25484,42 @@ static const s600_patch_t s600__prog_elu_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_elu_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_elu_16_reloc[27] = {
+    { 7464u, 0u },
+    { 8976u, 0u },
+    { 9008u, 0u },
+    { 10112u, 0u },
+    { 11080u, 0u },
+    { 12864u, 0u },
+    { 13784u, 0u },
+    { 14512u, 0u },
+    { 16088u, 0u },
+    { 106260u, 0u },
+    { 106276u, 1u },
+    { 106772u, 0u },
+    { 106788u, 1u },
+    { 107284u, 0u },
+    { 107300u, 1u },
+    { 107796u, 0u },
+    { 107812u, 1u },
+    { 108052u, 0u },
+    { 108068u, 1u },
+    { 108308u, 0u },
+    { 108324u, 1u },
+    { 108564u, 0u },
+    { 108580u, 1u },
+    { 108820u, 0u },
+    { 108836u, 1u },
+    { 109076u, 0u },
+    { 109092u, 1u },
+};
 static const vpu_prog_t s600__prog_elu_16 = {
     .n = 16, .img_off = 126976u, .img_len = 110592u,
     .blob = s600__prog_elu_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_elu_16_bufs, .nbuf = 2,
     .patches = s600__prog_elu_16_patches, .npatches = 19u,
     .params = s600__prog_elu_16_params, .nparams = 0,
+    .reloc = s600__prog_elu_16_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_elu_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -24052,12 +25587,42 @@ static const s600_patch_t s600__prog_elu_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_elu_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_elu_32_reloc[27] = {
+    { 6888u, 0u },
+    { 8400u, 0u },
+    { 8432u, 0u },
+    { 8904u, 0u },
+    { 9808u, 0u },
+    { 10656u, 0u },
+    { 11144u, 0u },
+    { 11632u, 0u },
+    { 12488u, 0u },
+    { 102164u, 0u },
+    { 102180u, 1u },
+    { 102676u, 0u },
+    { 102692u, 1u },
+    { 103188u, 0u },
+    { 103204u, 1u },
+    { 103700u, 0u },
+    { 103716u, 1u },
+    { 103956u, 0u },
+    { 103972u, 1u },
+    { 104212u, 0u },
+    { 104228u, 1u },
+    { 104468u, 0u },
+    { 104484u, 1u },
+    { 104724u, 0u },
+    { 104740u, 1u },
+    { 104980u, 0u },
+    { 104996u, 1u },
+};
 static const vpu_prog_t s600__prog_elu_32 = {
     .n = 32, .img_off = 237568u, .img_len = 106496u,
     .blob = s600__prog_elu_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_elu_32_bufs, .nbuf = 2,
     .patches = s600__prog_elu_32_patches, .npatches = 19u,
     .params = s600__prog_elu_32_params, .nparams = 0,
+    .reloc = s600__prog_elu_32_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_elu_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -24125,12 +25690,42 @@ static const s600_patch_t s600__prog_elu_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_elu_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_elu_64_reloc[27] = {
+    { 6960u, 0u },
+    { 8472u, 0u },
+    { 8504u, 0u },
+    { 9048u, 0u },
+    { 10160u, 0u },
+    { 11224u, 0u },
+    { 11856u, 0u },
+    { 12488u, 0u },
+    { 13568u, 0u },
+    { 103188u, 0u },
+    { 103204u, 1u },
+    { 103700u, 0u },
+    { 103716u, 1u },
+    { 104212u, 0u },
+    { 104228u, 1u },
+    { 104724u, 0u },
+    { 104740u, 1u },
+    { 104980u, 0u },
+    { 104996u, 1u },
+    { 105236u, 0u },
+    { 105252u, 1u },
+    { 105492u, 0u },
+    { 105508u, 1u },
+    { 105748u, 0u },
+    { 105764u, 1u },
+    { 106004u, 0u },
+    { 106020u, 1u },
+};
 static const vpu_prog_t s600__prog_elu_64 = {
     .n = 64, .img_off = 344064u, .img_len = 106496u,
     .blob = s600__prog_elu_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_elu_64_bufs, .nbuf = 2,
     .patches = s600__prog_elu_64_patches, .npatches = 19u,
     .params = s600__prog_elu_64_params, .nparams = 0,
+    .reloc = s600__prog_elu_64_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_elu_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -24198,12 +25793,42 @@ static const s600_patch_t s600__prog_elu_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_elu_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_elu_128_reloc[27] = {
+    { 7104u, 0u },
+    { 8616u, 0u },
+    { 8648u, 0u },
+    { 9336u, 0u },
+    { 11440u, 0u },
+    { 12360u, 0u },
+    { 13280u, 0u },
+    { 14200u, 0u },
+    { 15728u, 0u },
+    { 104980u, 0u },
+    { 104996u, 1u },
+    { 105492u, 0u },
+    { 105508u, 1u },
+    { 106004u, 0u },
+    { 106020u, 1u },
+    { 106516u, 0u },
+    { 106532u, 1u },
+    { 106772u, 0u },
+    { 106788u, 1u },
+    { 107028u, 0u },
+    { 107044u, 1u },
+    { 107284u, 0u },
+    { 107300u, 1u },
+    { 107540u, 0u },
+    { 107556u, 1u },
+    { 107796u, 0u },
+    { 107812u, 1u },
+};
 static const vpu_prog_t s600__prog_elu_128 = {
     .n = 128, .img_off = 450560u, .img_len = 110592u,
     .blob = s600__prog_elu_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_elu_128_bufs, .nbuf = 2,
     .patches = s600__prog_elu_128_patches, .npatches = 19u,
     .params = s600__prog_elu_128_params, .nparams = 0,
+    .reloc = s600__prog_elu_128_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_elu_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -24271,12 +25896,42 @@ static const s600_patch_t s600__prog_elu_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_elu_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_elu_256_reloc[27] = {
+    { 7104u, 0u },
+    { 8760u, 0u },
+    { 8792u, 0u },
+    { 9480u, 0u },
+    { 11584u, 0u },
+    { 12504u, 0u },
+    { 13424u, 0u },
+    { 14344u, 0u },
+    { 15872u, 0u },
+    { 103956u, 0u },
+    { 103972u, 1u },
+    { 104468u, 0u },
+    { 104484u, 1u },
+    { 104980u, 0u },
+    { 104996u, 1u },
+    { 105492u, 0u },
+    { 105508u, 1u },
+    { 105748u, 0u },
+    { 105764u, 1u },
+    { 106004u, 0u },
+    { 106020u, 1u },
+    { 106260u, 0u },
+    { 106276u, 1u },
+    { 106516u, 0u },
+    { 106532u, 1u },
+    { 106772u, 0u },
+    { 106788u, 1u },
+};
 static const vpu_prog_t s600__prog_elu_256 = {
     .n = 256, .img_off = 561152u, .img_len = 110592u,
     .blob = s600__prog_elu_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_elu_256_bufs, .nbuf = 2,
     .patches = s600__prog_elu_256_patches, .npatches = 19u,
     .params = s600__prog_elu_256_params, .nparams = 0,
+    .reloc = s600__prog_elu_256_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_elu_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -24344,12 +25999,42 @@ static const s600_patch_t s600__prog_elu_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_elu_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_elu_512_reloc[27] = {
+    { 7376u, 0u },
+    { 9320u, 0u },
+    { 9352u, 0u },
+    { 10040u, 0u },
+    { 12144u, 0u },
+    { 13064u, 0u },
+    { 13984u, 0u },
+    { 14904u, 0u },
+    { 16432u, 0u },
+    { 103188u, 0u },
+    { 103204u, 1u },
+    { 103700u, 0u },
+    { 103716u, 1u },
+    { 104212u, 0u },
+    { 104228u, 1u },
+    { 104724u, 0u },
+    { 104740u, 1u },
+    { 104980u, 0u },
+    { 104996u, 1u },
+    { 105236u, 0u },
+    { 105252u, 1u },
+    { 105492u, 0u },
+    { 105508u, 1u },
+    { 105748u, 0u },
+    { 105764u, 1u },
+    { 106004u, 0u },
+    { 106020u, 1u },
+};
 static const vpu_prog_t s600__prog_elu_512 = {
     .n = 512, .img_off = 671744u, .img_len = 106496u,
     .blob = s600__prog_elu_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_elu_512_bufs, .nbuf = 2,
     .patches = s600__prog_elu_512_patches, .npatches = 19u,
     .params = s600__prog_elu_512_params, .nparams = 0,
+    .reloc = s600__prog_elu_512_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_elu_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -24417,12 +26102,42 @@ static const s600_patch_t s600__prog_elu_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_elu_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_elu_1024_reloc[27] = {
+    { 7376u, 0u },
+    { 9320u, 0u },
+    { 9352u, 0u },
+    { 10040u, 0u },
+    { 12144u, 0u },
+    { 13064u, 0u },
+    { 13984u, 0u },
+    { 14904u, 0u },
+    { 16432u, 0u },
+    { 98836u, 0u },
+    { 98852u, 1u },
+    { 99348u, 0u },
+    { 99364u, 1u },
+    { 99860u, 0u },
+    { 99876u, 1u },
+    { 100372u, 0u },
+    { 100388u, 1u },
+    { 100628u, 0u },
+    { 100644u, 1u },
+    { 100884u, 0u },
+    { 100900u, 1u },
+    { 101140u, 0u },
+    { 101156u, 1u },
+    { 101396u, 0u },
+    { 101412u, 1u },
+    { 101652u, 0u },
+    { 101668u, 1u },
+};
 static const vpu_prog_t s600__prog_elu_1024 = {
     .n = 1024, .img_off = 778240u, .img_len = 102400u,
     .blob = s600__prog_elu_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_elu_1024_bufs, .nbuf = 2,
     .patches = s600__prog_elu_1024_patches, .npatches = 19u,
     .params = s600__prog_elu_1024_params, .nparams = 0,
+    .reloc = s600__prog_elu_1024_reloc, .nreloc = 27u,
 };
 static const vpu_prog_t s600__prog_elu_buckets[8] = {
     s600__prog_elu_8,
@@ -24438,7 +26153,8 @@ const s600_kernel_t s600_kernel_vpu_elu = {
     "vpu_elu",
     s600__prog_elu_1024_blob, (size_t)1176u,
     s600__prog_img_elu, (size_t)102400u,
-    s600__prog_elu_1024_bufs, 2, s600__prog_elu_1024_patches, 19
+    s600__prog_elu_1024_bufs, 2, s600__prog_elu_1024_patches, 19,
+    s600__prog_elu_1024_reloc, 27u,
 };
 
 /* ---- program op erf ---- */
@@ -27911,12 +29627,115 @@ static const s600_patch_t s600__prog_erf_8_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_erf_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_erf_8_reloc[100] = {
+    { 7008u, 0u },
+    { 9448u, 0u },
+    { 10160u, 0u },
+    { 10792u, 0u },
+    { 12264u, 0u },
+    { 13600u, 0u },
+    { 14696u, 0u },
+    { 15328u, 0u },
+    { 15960u, 0u },
+    { 16592u, 0u },
+    { 17224u, 0u },
+    { 18264u, 0u },
+    { 19232u, 0u },
+    { 20920u, 0u },
+    { 21584u, 0u },
+    { 22088u, 0u },
+    { 22848u, 0u },
+    { 23928u, 0u },
+    { 24720u, 0u },
+    { 25288u, 0u },
+    { 26200u, 0u },
+    { 26232u, 0u },
+    { 28328u, 0u },
+    { 29184u, 0u },
+    { 30520u, 0u },
+    { 31856u, 0u },
+    { 32808u, 0u },
+    { 33720u, 0u },
+    { 33752u, 0u },
+    { 34856u, 0u },
+    { 35040u, 0u },
+    { 36120u, 0u },
+    { 36752u, 0u },
+    { 37384u, 0u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149012u, 0u },
+    { 149028u, 1u },
+    { 149268u, 0u },
+    { 149284u, 1u },
+    { 149524u, 0u },
+    { 149540u, 1u },
+    { 149780u, 0u },
+    { 149796u, 1u },
+    { 150036u, 0u },
+    { 150052u, 1u },
+    { 150292u, 0u },
+    { 150308u, 1u },
+    { 150548u, 0u },
+    { 150564u, 1u },
+    { 150804u, 0u },
+    { 150820u, 1u },
+    { 151060u, 0u },
+    { 151076u, 1u },
+    { 151316u, 0u },
+    { 151332u, 1u },
+    { 151572u, 0u },
+    { 151588u, 1u },
+    { 151828u, 0u },
+    { 151844u, 1u },
+    { 152084u, 0u },
+    { 152100u, 1u },
+    { 152340u, 0u },
+    { 152356u, 1u },
+    { 152852u, 0u },
+    { 152868u, 1u },
+    { 153108u, 0u },
+    { 153124u, 1u },
+    { 153620u, 0u },
+    { 153636u, 1u },
+    { 154132u, 0u },
+    { 154148u, 1u },
+    { 154388u, 0u },
+    { 154404u, 1u },
+    { 154644u, 0u },
+    { 154660u, 1u },
+    { 154900u, 0u },
+    { 154916u, 1u },
+    { 155412u, 0u },
+    { 155428u, 1u },
+    { 155668u, 0u },
+    { 155684u, 1u },
+    { 156180u, 0u },
+    { 156196u, 1u },
+    { 156692u, 0u },
+    { 156708u, 1u },
+    { 156948u, 0u },
+    { 156964u, 1u },
+    { 157204u, 0u },
+    { 157220u, 1u },
+    { 157460u, 0u },
+    { 157476u, 1u },
+    { 157716u, 0u },
+    { 157732u, 1u },
+};
 static const vpu_prog_t s600__prog_erf_8 = {
     .n = 8, .img_off = 0u, .img_len = 159744u,
     .blob = s600__prog_erf_8_blob, .blob_len = 1288u,
     .bufs = s600__prog_erf_8_bufs, .nbuf = 3,
     .patches = s600__prog_erf_8_patches, .npatches = 24u,
     .params = s600__prog_erf_8_params, .nparams = 0,
+    .reloc = s600__prog_erf_8_reloc, .nreloc = 100u,
 };
 static const uint64_t s600__prog_erf_16_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -27994,12 +29813,115 @@ static const s600_patch_t s600__prog_erf_16_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_erf_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_erf_16_reloc[100] = {
+    { 7152u, 0u },
+    { 10024u, 0u },
+    { 11024u, 0u },
+    { 11944u, 0u },
+    { 13704u, 0u },
+    { 15328u, 0u },
+    { 16856u, 0u },
+    { 17776u, 0u },
+    { 18696u, 0u },
+    { 19616u, 0u },
+    { 20536u, 0u },
+    { 21864u, 0u },
+    { 23104u, 0u },
+    { 25080u, 0u },
+    { 26640u, 0u },
+    { 26952u, 0u },
+    { 28480u, 0u },
+    { 29400u, 0u },
+    { 30128u, 0u },
+    { 30808u, 0u },
+    { 30840u, 0u },
+    { 31592u, 0u },
+    { 34160u, 0u },
+    { 35144u, 0u },
+    { 36768u, 0u },
+    { 38392u, 0u },
+    { 39504u, 0u },
+    { 40184u, 0u },
+    { 40216u, 0u },
+    { 41624u, 0u },
+    { 41936u, 0u },
+    { 43464u, 0u },
+    { 44384u, 0u },
+    { 45304u, 0u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147732u, 0u },
+    { 147748u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149012u, 0u },
+    { 149028u, 1u },
+    { 149268u, 0u },
+    { 149284u, 1u },
+};
 static const vpu_prog_t s600__prog_erf_16 = {
     .n = 16, .img_off = 159744u, .img_len = 151552u,
     .blob = s600__prog_erf_16_blob, .blob_len = 1288u,
     .bufs = s600__prog_erf_16_bufs, .nbuf = 3,
     .patches = s600__prog_erf_16_patches, .npatches = 24u,
     .params = s600__prog_erf_16_params, .nparams = 0,
+    .reloc = s600__prog_erf_16_reloc, .nreloc = 100u,
 };
 static const uint64_t s600__prog_erf_32_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -28077,12 +29999,115 @@ static const s600_patch_t s600__prog_erf_32_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_erf_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_erf_32_reloc[100] = {
+    { 7176u, 0u },
+    { 10072u, 0u },
+    { 10640u, 0u },
+    { 11128u, 0u },
+    { 12776u, 0u },
+    { 14288u, 0u },
+    { 15520u, 0u },
+    { 16008u, 0u },
+    { 16496u, 0u },
+    { 16984u, 0u },
+    { 17472u, 0u },
+    { 18368u, 0u },
+    { 19200u, 0u },
+    { 20744u, 0u },
+    { 21632u, 0u },
+    { 21752u, 0u },
+    { 23312u, 0u },
+    { 23432u, 0u },
+    { 23920u, 0u },
+    { 24408u, 0u },
+    { 24440u, 0u },
+    { 24952u, 0u },
+    { 25728u, 0u },
+    { 27224u, 0u },
+    { 27408u, 0u },
+    { 28920u, 0u },
+    { 30144u, 0u },
+    { 30632u, 0u },
+    { 30664u, 0u },
+    { 31544u, 0u },
+    { 31664u, 0u },
+    { 32520u, 0u },
+    { 33008u, 0u },
+    { 33496u, 0u },
+    { 127252u, 0u },
+    { 127268u, 1u },
+    { 127508u, 0u },
+    { 127524u, 1u },
+    { 127764u, 0u },
+    { 127780u, 1u },
+    { 128020u, 0u },
+    { 128036u, 1u },
+    { 128276u, 0u },
+    { 128292u, 1u },
+    { 128532u, 0u },
+    { 128548u, 1u },
+    { 128788u, 0u },
+    { 128804u, 1u },
+    { 129044u, 0u },
+    { 129060u, 1u },
+    { 129300u, 0u },
+    { 129316u, 1u },
+    { 129556u, 0u },
+    { 129572u, 1u },
+    { 129812u, 0u },
+    { 129828u, 1u },
+    { 130068u, 0u },
+    { 130084u, 1u },
+    { 130324u, 0u },
+    { 130340u, 1u },
+    { 130580u, 0u },
+    { 130596u, 1u },
+    { 130836u, 0u },
+    { 130852u, 1u },
+    { 131092u, 0u },
+    { 131108u, 1u },
+    { 131348u, 0u },
+    { 131364u, 1u },
+    { 131860u, 0u },
+    { 131876u, 1u },
+    { 132116u, 0u },
+    { 132132u, 1u },
+    { 132628u, 0u },
+    { 132644u, 1u },
+    { 133140u, 0u },
+    { 133156u, 1u },
+    { 133396u, 0u },
+    { 133412u, 1u },
+    { 133652u, 0u },
+    { 133668u, 1u },
+    { 133908u, 0u },
+    { 133924u, 1u },
+    { 134164u, 0u },
+    { 134180u, 1u },
+    { 134676u, 0u },
+    { 134692u, 1u },
+    { 134932u, 0u },
+    { 134948u, 1u },
+    { 135444u, 0u },
+    { 135460u, 1u },
+    { 135956u, 0u },
+    { 135972u, 1u },
+    { 136212u, 0u },
+    { 136228u, 1u },
+    { 136468u, 0u },
+    { 136484u, 1u },
+    { 136724u, 0u },
+    { 136740u, 1u },
+    { 136980u, 0u },
+    { 136996u, 1u },
+};
 static const vpu_prog_t s600__prog_erf_32 = {
     .n = 32, .img_off = 311296u, .img_len = 139264u,
     .blob = s600__prog_erf_32_blob, .blob_len = 1288u,
     .bufs = s600__prog_erf_32_bufs, .nbuf = 3,
     .patches = s600__prog_erf_32_patches, .npatches = 24u,
     .params = s600__prog_erf_32_params, .nparams = 0,
+    .reloc = s600__prog_erf_32_reloc, .nreloc = 100u,
 };
 static const uint64_t s600__prog_erf_64_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -28160,12 +30185,115 @@ static const s600_patch_t s600__prog_erf_64_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_erf_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_erf_64_reloc[100] = {
+    { 7256u, 0u },
+    { 10368u, 0u },
+    { 11080u, 0u },
+    { 11712u, 0u },
+    { 13504u, 0u },
+    { 15160u, 0u },
+    { 16608u, 0u },
+    { 17240u, 0u },
+    { 17872u, 0u },
+    { 18504u, 0u },
+    { 19136u, 0u },
+    { 20176u, 0u },
+    { 21144u, 0u },
+    { 22832u, 0u },
+    { 23944u, 0u },
+    { 24128u, 0u },
+    { 25912u, 0u },
+    { 26096u, 0u },
+    { 26664u, 0u },
+    { 27216u, 0u },
+    { 27248u, 0u },
+    { 27904u, 0u },
+    { 28824u, 0u },
+    { 30544u, 0u },
+    { 30792u, 0u },
+    { 32448u, 0u },
+    { 33752u, 0u },
+    { 34304u, 0u },
+    { 34336u, 0u },
+    { 35440u, 0u },
+    { 35624u, 0u },
+    { 36704u, 0u },
+    { 37336u, 0u },
+    { 37968u, 0u },
+    { 131604u, 0u },
+    { 131620u, 1u },
+    { 131860u, 0u },
+    { 131876u, 1u },
+    { 132116u, 0u },
+    { 132132u, 1u },
+    { 132372u, 0u },
+    { 132388u, 1u },
+    { 132628u, 0u },
+    { 132644u, 1u },
+    { 132884u, 0u },
+    { 132900u, 1u },
+    { 133140u, 0u },
+    { 133156u, 1u },
+    { 133396u, 0u },
+    { 133412u, 1u },
+    { 133652u, 0u },
+    { 133668u, 1u },
+    { 133908u, 0u },
+    { 133924u, 1u },
+    { 134164u, 0u },
+    { 134180u, 1u },
+    { 134420u, 0u },
+    { 134436u, 1u },
+    { 134676u, 0u },
+    { 134692u, 1u },
+    { 134932u, 0u },
+    { 134948u, 1u },
+    { 135188u, 0u },
+    { 135204u, 1u },
+    { 135444u, 0u },
+    { 135460u, 1u },
+    { 135700u, 0u },
+    { 135716u, 1u },
+    { 136212u, 0u },
+    { 136228u, 1u },
+    { 136468u, 0u },
+    { 136484u, 1u },
+    { 136980u, 0u },
+    { 136996u, 1u },
+    { 137492u, 0u },
+    { 137508u, 1u },
+    { 137748u, 0u },
+    { 137764u, 1u },
+    { 138004u, 0u },
+    { 138020u, 1u },
+    { 138260u, 0u },
+    { 138276u, 1u },
+    { 138516u, 0u },
+    { 138532u, 1u },
+    { 139028u, 0u },
+    { 139044u, 1u },
+    { 139284u, 0u },
+    { 139300u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+};
 static const vpu_prog_t s600__prog_erf_64 = {
     .n = 64, .img_off = 450560u, .img_len = 143360u,
     .blob = s600__prog_erf_64_blob, .blob_len = 1288u,
     .bufs = s600__prog_erf_64_bufs, .nbuf = 3,
     .patches = s600__prog_erf_64_patches, .npatches = 24u,
     .params = s600__prog_erf_64_params, .nparams = 0,
+    .reloc = s600__prog_erf_64_reloc, .nreloc = 100u,
 };
 static const uint64_t s600__prog_erf_128_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -28243,12 +30371,115 @@ static const s600_patch_t s600__prog_erf_128_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_erf_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_erf_128_reloc[100] = {
+    { 7400u, 0u },
+    { 10944u, 0u },
+    { 11944u, 0u },
+    { 12864u, 0u },
+    { 14944u, 0u },
+    { 16888u, 0u },
+    { 18768u, 0u },
+    { 19688u, 0u },
+    { 20608u, 0u },
+    { 21528u, 0u },
+    { 22448u, 0u },
+    { 23776u, 0u },
+    { 25016u, 0u },
+    { 26992u, 0u },
+    { 28552u, 0u },
+    { 28864u, 0u },
+    { 31096u, 0u },
+    { 31408u, 0u },
+    { 32136u, 0u },
+    { 32816u, 0u },
+    { 32848u, 0u },
+    { 33792u, 0u },
+    { 35000u, 0u },
+    { 37168u, 0u },
+    { 37544u, 0u },
+    { 39488u, 0u },
+    { 40952u, 0u },
+    { 41632u, 0u },
+    { 41664u, 0u },
+    { 43216u, 0u },
+    { 43528u, 0u },
+    { 45056u, 0u },
+    { 45976u, 0u },
+    { 46896u, 0u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147732u, 0u },
+    { 147748u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149012u, 0u },
+    { 149028u, 1u },
+    { 149268u, 0u },
+    { 149284u, 1u },
+    { 149524u, 0u },
+    { 149540u, 1u },
+    { 149780u, 0u },
+    { 149796u, 1u },
+};
 static const vpu_prog_t s600__prog_erf_128 = {
     .n = 128, .img_off = 593920u, .img_len = 151552u,
     .blob = s600__prog_erf_128_blob, .blob_len = 1288u,
     .bufs = s600__prog_erf_128_bufs, .nbuf = 3,
     .patches = s600__prog_erf_128_patches, .npatches = 24u,
     .params = s600__prog_erf_128_params, .nparams = 0,
+    .reloc = s600__prog_erf_128_reloc, .nreloc = 100u,
 };
 static const uint64_t s600__prog_erf_256_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -28326,12 +30557,115 @@ static const s600_patch_t s600__prog_erf_256_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_erf_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_erf_256_reloc[100] = {
+    { 7400u, 0u },
+    { 10944u, 0u },
+    { 11944u, 0u },
+    { 12864u, 0u },
+    { 14944u, 0u },
+    { 16888u, 0u },
+    { 18768u, 0u },
+    { 19688u, 0u },
+    { 20608u, 0u },
+    { 21528u, 0u },
+    { 22448u, 0u },
+    { 23776u, 0u },
+    { 25016u, 0u },
+    { 26992u, 0u },
+    { 28552u, 0u },
+    { 28864u, 0u },
+    { 31096u, 0u },
+    { 31408u, 0u },
+    { 32200u, 0u },
+    { 32960u, 0u },
+    { 32992u, 0u },
+    { 33936u, 0u },
+    { 35144u, 0u },
+    { 37312u, 0u },
+    { 37688u, 0u },
+    { 39632u, 0u },
+    { 41160u, 0u },
+    { 41920u, 0u },
+    { 41952u, 0u },
+    { 43504u, 0u },
+    { 43816u, 0u },
+    { 45344u, 0u },
+    { 46264u, 0u },
+    { 47184u, 0u },
+    { 139284u, 0u },
+    { 139300u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149012u, 0u },
+    { 149028u, 1u },
+};
 static const vpu_prog_t s600__prog_erf_256 = {
     .n = 256, .img_off = 745472u, .img_len = 151552u,
     .blob = s600__prog_erf_256_blob, .blob_len = 1288u,
     .bufs = s600__prog_erf_256_bufs, .nbuf = 3,
     .patches = s600__prog_erf_256_patches, .npatches = 24u,
     .params = s600__prog_erf_256_params, .nparams = 0,
+    .reloc = s600__prog_erf_256_reloc, .nreloc = 100u,
 };
 static const uint64_t s600__prog_erf_512_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -28409,12 +30743,115 @@ static const s600_patch_t s600__prog_erf_512_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_erf_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_erf_512_reloc[100] = {
+    { 7656u, 0u },
+    { 11200u, 0u },
+    { 12440u, 0u },
+    { 13360u, 0u },
+    { 15944u, 0u },
+    { 17888u, 0u },
+    { 19768u, 0u },
+    { 20688u, 0u },
+    { 21608u, 0u },
+    { 22528u, 0u },
+    { 23448u, 0u },
+    { 25040u, 0u },
+    { 26280u, 0u },
+    { 28256u, 0u },
+    { 29816u, 0u },
+    { 30128u, 0u },
+    { 32360u, 0u },
+    { 32672u, 0u },
+    { 33592u, 0u },
+    { 34512u, 0u },
+    { 34544u, 0u },
+    { 35488u, 0u },
+    { 36696u, 0u },
+    { 38864u, 0u },
+    { 39592u, 0u },
+    { 41536u, 0u },
+    { 42840u, 0u },
+    { 43760u, 0u },
+    { 43792u, 0u },
+    { 45344u, 0u },
+    { 45656u, 0u },
+    { 47184u, 0u },
+    { 48104u, 0u },
+    { 49024u, 0u },
+    { 139284u, 0u },
+    { 139300u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149012u, 0u },
+    { 149028u, 1u },
+};
 static const vpu_prog_t s600__prog_erf_512 = {
     .n = 512, .img_off = 897024u, .img_len = 151552u,
     .blob = s600__prog_erf_512_blob, .blob_len = 1288u,
     .bufs = s600__prog_erf_512_bufs, .nbuf = 3,
     .patches = s600__prog_erf_512_patches, .npatches = 24u,
     .params = s600__prog_erf_512_params, .nparams = 0,
+    .reloc = s600__prog_erf_512_reloc, .nreloc = 100u,
 };
 static const uint64_t s600__prog_erf_1024_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -28492,12 +30929,115 @@ static const s600_patch_t s600__prog_erf_1024_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_erf_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_erf_1024_reloc[100] = {
+    { 8008u, 0u },
+    { 11552u, 0u },
+    { 12792u, 0u },
+    { 14096u, 0u },
+    { 15016u, 0u },
+    { 15936u, 0u },
+    { 17432u, 0u },
+    { 18352u, 0u },
+    { 19272u, 0u },
+    { 20512u, 0u },
+    { 22104u, 0u },
+    { 23728u, 0u },
+    { 25288u, 0u },
+    { 26208u, 0u },
+    { 27128u, 0u },
+    { 27440u, 0u },
+    { 28968u, 0u },
+    { 29280u, 0u },
+    { 30200u, 0u },
+    { 31120u, 0u },
+    { 31152u, 0u },
+    { 32800u, 0u },
+    { 34008u, 0u },
+    { 36176u, 0u },
+    { 36904u, 0u },
+    { 38848u, 0u },
+    { 40152u, 0u },
+    { 41072u, 0u },
+    { 41104u, 0u },
+    { 42656u, 0u },
+    { 42968u, 0u },
+    { 44496u, 0u },
+    { 45416u, 0u },
+    { 46336u, 0u },
+    { 132116u, 0u },
+    { 132132u, 1u },
+    { 132372u, 0u },
+    { 132388u, 1u },
+    { 132628u, 0u },
+    { 132644u, 1u },
+    { 132884u, 0u },
+    { 132900u, 1u },
+    { 133140u, 0u },
+    { 133156u, 1u },
+    { 133396u, 0u },
+    { 133412u, 1u },
+    { 133652u, 0u },
+    { 133668u, 1u },
+    { 133908u, 0u },
+    { 133924u, 1u },
+    { 134164u, 0u },
+    { 134180u, 1u },
+    { 134420u, 0u },
+    { 134436u, 1u },
+    { 134676u, 0u },
+    { 134692u, 1u },
+    { 134932u, 0u },
+    { 134948u, 1u },
+    { 135188u, 0u },
+    { 135204u, 1u },
+    { 135444u, 0u },
+    { 135460u, 1u },
+    { 135700u, 0u },
+    { 135716u, 1u },
+    { 135956u, 0u },
+    { 135972u, 1u },
+    { 136212u, 0u },
+    { 136228u, 1u },
+    { 136724u, 0u },
+    { 136740u, 1u },
+    { 136980u, 0u },
+    { 136996u, 1u },
+    { 137492u, 0u },
+    { 137508u, 1u },
+    { 138004u, 0u },
+    { 138020u, 1u },
+    { 138260u, 0u },
+    { 138276u, 1u },
+    { 138516u, 0u },
+    { 138532u, 1u },
+    { 138772u, 0u },
+    { 138788u, 1u },
+    { 139028u, 0u },
+    { 139044u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+};
 static const vpu_prog_t s600__prog_erf_1024 = {
     .n = 1024, .img_off = 1048576u, .img_len = 143360u,
     .blob = s600__prog_erf_1024_blob, .blob_len = 1288u,
     .bufs = s600__prog_erf_1024_bufs, .nbuf = 3,
     .patches = s600__prog_erf_1024_patches, .npatches = 24u,
     .params = s600__prog_erf_1024_params, .nparams = 0,
+    .reloc = s600__prog_erf_1024_reloc, .nreloc = 100u,
 };
 static const vpu_prog_t s600__prog_erf_buckets[8] = {
     s600__prog_erf_8,
@@ -28513,7 +31053,8 @@ const s600_kernel_t s600_kernel_vpu_erf = {
     "vpu_erf",
     s600__prog_erf_1024_blob, (size_t)1288u,
     s600__prog_img_erf, (size_t)143360u,
-    s600__prog_erf_1024_bufs, 3, s600__prog_erf_1024_patches, 24
+    s600__prog_erf_1024_bufs, 3, s600__prog_erf_1024_patches, 24,
+    s600__prog_erf_1024_reloc, 100u,
 };
 
 /* ---- program op f16.binary.add ---- */
@@ -28793,12 +31334,14 @@ static const s600_patch_t s600__prog_f16_binary_add_3072_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_add_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_add_3072_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_add_3072 = {
     .n = 3072, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_add_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_add_3072_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_add_3072_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_add_3072_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_add_3072_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_add_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -28868,12 +31411,14 @@ static const s600_patch_t s600__prog_f16_binary_add_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_add_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_add_8192_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_add_8192 = {
     .n = 8192, .img_off = 12288u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_add_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_add_8192_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_add_8192_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_add_8192_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_add_8192_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_add_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -28943,12 +31488,14 @@ static const s600_patch_t s600__prog_f16_binary_add_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_add_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_add_16384_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_add_16384 = {
     .n = 16384, .img_off = 24576u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_add_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_add_16384_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_add_16384_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_add_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_add_16384_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_add_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -29018,12 +31565,14 @@ static const s600_patch_t s600__prog_f16_binary_add_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_add_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_add_32768_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_add_32768 = {
     .n = 32768, .img_off = 36864u, .img_len = 16384u,
     .blob = s600__prog_f16_binary_add_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_add_32768_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_add_32768_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_add_32768_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_add_32768_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_add_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -29093,12 +31642,14 @@ static const s600_patch_t s600__prog_f16_binary_add_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_add_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_add_49152_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_add_49152 = {
     .n = 49152, .img_off = 53248u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_add_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_add_49152_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_add_49152_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_add_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_add_49152_reloc, .nreloc = 0u,
 };
 static const vpu_prog_t s600__prog_f16_binary_add_buckets[5] = {
     s600__prog_f16_binary_add_3072,
@@ -29384,12 +31935,14 @@ static const s600_patch_t s600__prog_f16_binary_max_3072_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_max_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_max_3072_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_max_3072 = {
     .n = 3072, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_max_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_max_3072_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_max_3072_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_max_3072_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_max_3072_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_max_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -29459,12 +32012,14 @@ static const s600_patch_t s600__prog_f16_binary_max_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_max_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_max_8192_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_max_8192 = {
     .n = 8192, .img_off = 12288u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_max_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_max_8192_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_max_8192_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_max_8192_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_max_8192_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_max_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -29534,12 +32089,14 @@ static const s600_patch_t s600__prog_f16_binary_max_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_max_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_max_16384_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_max_16384 = {
     .n = 16384, .img_off = 24576u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_max_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_max_16384_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_max_16384_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_max_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_max_16384_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_max_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -29609,12 +32166,14 @@ static const s600_patch_t s600__prog_f16_binary_max_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_max_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_max_32768_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_max_32768 = {
     .n = 32768, .img_off = 36864u, .img_len = 16384u,
     .blob = s600__prog_f16_binary_max_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_max_32768_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_max_32768_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_max_32768_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_max_32768_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_max_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -29684,12 +32243,14 @@ static const s600_patch_t s600__prog_f16_binary_max_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_max_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_max_49152_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_max_49152 = {
     .n = 49152, .img_off = 53248u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_max_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_max_49152_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_max_49152_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_max_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_max_49152_reloc, .nreloc = 0u,
 };
 static const vpu_prog_t s600__prog_f16_binary_max_buckets[5] = {
     s600__prog_f16_binary_max_3072,
@@ -29975,12 +32536,14 @@ static const s600_patch_t s600__prog_f16_binary_min_3072_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_min_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_min_3072_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_min_3072 = {
     .n = 3072, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_min_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_min_3072_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_min_3072_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_min_3072_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_min_3072_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_min_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -30050,12 +32613,14 @@ static const s600_patch_t s600__prog_f16_binary_min_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_min_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_min_8192_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_min_8192 = {
     .n = 8192, .img_off = 12288u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_min_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_min_8192_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_min_8192_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_min_8192_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_min_8192_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_min_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -30125,12 +32690,14 @@ static const s600_patch_t s600__prog_f16_binary_min_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_min_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_min_16384_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_min_16384 = {
     .n = 16384, .img_off = 24576u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_min_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_min_16384_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_min_16384_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_min_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_min_16384_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_min_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -30200,12 +32767,14 @@ static const s600_patch_t s600__prog_f16_binary_min_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_min_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_min_32768_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_min_32768 = {
     .n = 32768, .img_off = 36864u, .img_len = 16384u,
     .blob = s600__prog_f16_binary_min_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_min_32768_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_min_32768_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_min_32768_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_min_32768_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_min_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -30275,12 +32844,14 @@ static const s600_patch_t s600__prog_f16_binary_min_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_min_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_min_49152_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_min_49152 = {
     .n = 49152, .img_off = 53248u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_min_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_min_49152_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_min_49152_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_min_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_min_49152_reloc, .nreloc = 0u,
 };
 static const vpu_prog_t s600__prog_f16_binary_min_buckets[5] = {
     s600__prog_f16_binary_min_3072,
@@ -30566,12 +33137,14 @@ static const s600_patch_t s600__prog_f16_binary_mul_3072_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_mul_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_mul_3072_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_mul_3072 = {
     .n = 3072, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_mul_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_mul_3072_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_mul_3072_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_mul_3072_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_mul_3072_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_mul_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -30641,12 +33214,14 @@ static const s600_patch_t s600__prog_f16_binary_mul_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_mul_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_mul_8192_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_mul_8192 = {
     .n = 8192, .img_off = 12288u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_mul_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_mul_8192_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_mul_8192_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_mul_8192_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_mul_8192_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_mul_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -30716,12 +33291,14 @@ static const s600_patch_t s600__prog_f16_binary_mul_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_mul_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_mul_16384_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_mul_16384 = {
     .n = 16384, .img_off = 24576u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_mul_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_mul_16384_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_mul_16384_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_mul_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_mul_16384_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_mul_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -30791,12 +33368,14 @@ static const s600_patch_t s600__prog_f16_binary_mul_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_mul_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_mul_32768_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_mul_32768 = {
     .n = 32768, .img_off = 36864u, .img_len = 16384u,
     .blob = s600__prog_f16_binary_mul_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_mul_32768_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_mul_32768_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_mul_32768_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_mul_32768_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_mul_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -30866,12 +33445,14 @@ static const s600_patch_t s600__prog_f16_binary_mul_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_mul_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_mul_49152_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_mul_49152 = {
     .n = 49152, .img_off = 53248u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_mul_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_mul_49152_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_mul_49152_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_mul_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_mul_49152_reloc, .nreloc = 0u,
 };
 static const vpu_prog_t s600__prog_f16_binary_mul_buckets[5] = {
     s600__prog_f16_binary_mul_3072,
@@ -31157,12 +33738,14 @@ static const s600_patch_t s600__prog_f16_binary_sub_3072_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_sub_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_sub_3072_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_sub_3072 = {
     .n = 3072, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_sub_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_sub_3072_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_sub_3072_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_sub_3072_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_sub_3072_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_sub_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -31232,12 +33815,14 @@ static const s600_patch_t s600__prog_f16_binary_sub_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_sub_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_sub_8192_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_sub_8192 = {
     .n = 8192, .img_off = 12288u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_sub_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_sub_8192_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_sub_8192_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_sub_8192_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_sub_8192_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_sub_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -31307,12 +33892,14 @@ static const s600_patch_t s600__prog_f16_binary_sub_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_sub_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_sub_16384_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_sub_16384 = {
     .n = 16384, .img_off = 24576u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_sub_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_sub_16384_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_sub_16384_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_sub_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_sub_16384_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_sub_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -31382,12 +33969,14 @@ static const s600_patch_t s600__prog_f16_binary_sub_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_sub_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_sub_32768_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_sub_32768 = {
     .n = 32768, .img_off = 36864u, .img_len = 16384u,
     .blob = s600__prog_f16_binary_sub_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_sub_32768_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_sub_32768_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_sub_32768_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_sub_32768_reloc, .nreloc = 0u,
 };
 static const uint64_t s600__prog_f16_binary_sub_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -31457,12 +34046,14 @@ static const s600_patch_t s600__prog_f16_binary_sub_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_binary_sub_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_binary_sub_49152_reloc[1] = { { 0u, 0u } };
 static const vpu_prog_t s600__prog_f16_binary_sub_49152 = {
     .n = 49152, .img_off = 53248u, .img_len = 12288u,
     .blob = s600__prog_f16_binary_sub_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_binary_sub_49152_bufs, .nbuf = 3,
     .patches = s600__prog_f16_binary_sub_49152_patches, .npatches = 20u,
     .params = s600__prog_f16_binary_sub_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_binary_sub_49152_reloc, .nreloc = 0u,
 };
 static const vpu_prog_t s600__prog_f16_binary_sub_buckets[5] = {
     s600__prog_f16_binary_sub_3072,
@@ -33186,12 +35777,24 @@ static const s600_patch_t s600__prog_f16_silu_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_16_reloc[9] = {
+    { 7096u, 0u },
+    { 8192u, 0u },
+    { 9352u, 0u },
+    { 61716u, 0u },
+    { 61732u, 1u },
+    { 61972u, 0u },
+    { 61988u, 1u },
+    { 62228u, 0u },
+    { 62244u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_16 = {
     .n = 16, .img_off = 0u, .img_len = 65536u,
     .blob = s600__prog_f16_silu_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_16_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_16_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_16_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_16_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33259,12 +35862,24 @@ static const s600_patch_t s600__prog_f16_silu_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_32_reloc[9] = {
+    { 7240u, 0u },
+    { 8768u, 0u },
+    { 10744u, 0u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_32 = {
     .n = 32, .img_off = 65536u, .img_len = 65536u,
     .blob = s600__prog_f16_silu_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_32_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_32_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_32_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_32_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33332,12 +35947,24 @@ static const s600_patch_t s600__prog_f16_silu_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_64_reloc[9] = {
+    { 7504u, 0u },
+    { 8464u, 0u },
+    { 9576u, 0u },
+    { 61716u, 0u },
+    { 61732u, 1u },
+    { 61972u, 0u },
+    { 61988u, 1u },
+    { 62228u, 0u },
+    { 62244u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_64 = {
     .n = 64, .img_off = 131072u, .img_len = 65536u,
     .blob = s600__prog_f16_silu_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_64_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_64_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_64_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_64_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33405,12 +36032,24 @@ static const s600_patch_t s600__prog_f16_silu_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_128_reloc[9] = {
+    { 7576u, 0u },
+    { 8680u, 0u },
+    { 10272u, 0u },
+    { 62228u, 0u },
+    { 62244u, 1u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_128 = {
     .n = 128, .img_off = 196608u, .img_len = 65536u,
     .blob = s600__prog_f16_silu_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_128_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_128_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_128_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_128_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33478,12 +36117,24 @@ static const s600_patch_t s600__prog_f16_silu_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_256_reloc[9] = {
+    { 7720u, 0u },
+    { 9112u, 0u },
+    { 11664u, 0u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_256 = {
     .n = 256, .img_off = 262144u, .img_len = 65536u,
     .blob = s600__prog_f16_silu_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_256_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_256_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_256_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_256_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33551,12 +36202,24 @@ static const s600_patch_t s600__prog_f16_silu_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_512_reloc[9] = {
+    { 7712u, 0u },
+    { 9104u, 0u },
+    { 11920u, 0u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_512 = {
     .n = 512, .img_off = 327680u, .img_len = 65536u,
     .blob = s600__prog_f16_silu_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_512_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_512_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_512_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_512_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33624,12 +36287,24 @@ static const s600_patch_t s600__prog_f16_silu_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_1024_reloc[9] = {
+    { 7976u, 0u },
+    { 9632u, 0u },
+    { 12448u, 0u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+    { 64276u, 0u },
+    { 64292u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_1024 = {
     .n = 1024, .img_off = 393216u, .img_len = 65536u,
     .blob = s600__prog_f16_silu_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_1024_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_1024_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_1024_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_1024_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_2048_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33697,12 +36372,24 @@ static const s600_patch_t s600__prog_f16_silu_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_2048_reloc[9] = {
+    { 7976u, 0u },
+    { 9632u, 0u },
+    { 12448u, 0u },
+    { 61716u, 0u },
+    { 61732u, 1u },
+    { 61972u, 0u },
+    { 61988u, 1u },
+    { 62228u, 0u },
+    { 62244u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_2048 = {
     .n = 2048, .img_off = 458752u, .img_len = 65536u,
     .blob = s600__prog_f16_silu_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_2048_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_2048_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_2048_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_2048_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33770,12 +36457,24 @@ static const s600_patch_t s600__prog_f16_silu_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_3072_reloc[9] = {
+    { 7336u, 0u },
+    { 9216u, 0u },
+    { 11456u, 0u },
+    { 58644u, 0u },
+    { 58660u, 1u },
+    { 58900u, 0u },
+    { 58916u, 1u },
+    { 59156u, 0u },
+    { 59172u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_3072 = {
     .n = 3072, .img_off = 524288u, .img_len = 61440u,
     .blob = s600__prog_f16_silu_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_3072_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_3072_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_3072_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_3072_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33843,12 +36542,24 @@ static const s600_patch_t s600__prog_f16_silu_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_4096_reloc[9] = {
+    { 7656u, 0u },
+    { 9856u, 0u },
+    { 12096u, 0u },
+    { 48916u, 0u },
+    { 48932u, 1u },
+    { 49172u, 0u },
+    { 49188u, 1u },
+    { 49428u, 0u },
+    { 49444u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_4096 = {
     .n = 4096, .img_off = 585728u, .img_len = 53248u,
     .blob = s600__prog_f16_silu_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_4096_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_4096_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_4096_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_4096_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33916,12 +36627,24 @@ static const s600_patch_t s600__prog_f16_silu_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_6144_reloc[9] = {
+    { 7976u, 0u },
+    { 10208u, 0u },
+    { 12448u, 0u },
+    { 53524u, 0u },
+    { 53540u, 1u },
+    { 53780u, 0u },
+    { 53796u, 1u },
+    { 54036u, 0u },
+    { 54052u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_6144 = {
     .n = 6144, .img_off = 638976u, .img_len = 57344u,
     .blob = s600__prog_f16_silu_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_6144_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_6144_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_6144_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_6144_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -33989,12 +36712,24 @@ static const s600_patch_t s600__prog_f16_silu_8192_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_8192_reloc[9] = {
+    { 7368u, 0u },
+    { 8288u, 0u },
+    { 9952u, 0u },
+    { 30228u, 0u },
+    { 30244u, 1u },
+    { 30484u, 0u },
+    { 30500u, 1u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_8192 = {
     .n = 8192, .img_off = 696320u, .img_len = 32768u,
     .blob = s600__prog_f16_silu_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_8192_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_8192_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_8192_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_8192_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_12288_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -34062,12 +36797,27 @@ static const s600_patch_t s600__prog_f16_silu_12288_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_12288_reloc[12] = {
+    { 7344u, 0u },
+    { 8296u, 0u },
+    { 9960u, 0u },
+    { 9992u, 0u },
+    { 46612u, 0u },
+    { 46628u, 1u },
+    { 46868u, 0u },
+    { 46884u, 1u },
+    { 47124u, 0u },
+    { 47140u, 1u },
+    { 47380u, 0u },
+    { 47396u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_12288 = {
     .n = 12288, .img_off = 729088u, .img_len = 49152u,
     .blob = s600__prog_f16_silu_12288_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_12288_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_12288_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_12288_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_12288_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_f16_silu_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -34135,12 +36885,24 @@ static const s600_patch_t s600__prog_f16_silu_16384_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_16384_reloc[9] = {
+    { 5672u, 0u },
+    { 7400u, 0u },
+    { 7432u, 0u },
+    { 43284u, 0u },
+    { 43300u, 1u },
+    { 43540u, 0u },
+    { 43556u, 1u },
+    { 43796u, 0u },
+    { 43812u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_16384 = {
     .n = 16384, .img_off = 778240u, .img_len = 45056u,
     .blob = s600__prog_f16_silu_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_16384_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_16384_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_16384_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_f16_silu_24576_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -34208,12 +36970,27 @@ static const s600_patch_t s600__prog_f16_silu_24576_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_24576_reloc[12] = {
+    { 5680u, 0u },
+    { 5712u, 0u },
+    { 7464u, 0u },
+    { 7496u, 0u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+    { 59924u, 0u },
+    { 59940u, 1u },
+    { 60180u, 0u },
+    { 60196u, 1u },
+    { 60436u, 0u },
+    { 60452u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_24576 = {
     .n = 24576, .img_off = 823296u, .img_len = 61440u,
     .blob = s600__prog_f16_silu_24576_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_24576_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_24576_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_24576_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_24576_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_f16_silu_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -34281,12 +37058,27 @@ static const s600_patch_t s600__prog_f16_silu_32768_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_32768_reloc[12] = {
+    { 5680u, 0u },
+    { 5712u, 0u },
+    { 7464u, 0u },
+    { 7496u, 0u },
+    { 76052u, 0u },
+    { 76068u, 1u },
+    { 76308u, 0u },
+    { 76324u, 1u },
+    { 76564u, 0u },
+    { 76580u, 1u },
+    { 76820u, 0u },
+    { 76836u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_32768 = {
     .n = 32768, .img_off = 884736u, .img_len = 77824u,
     .blob = s600__prog_f16_silu_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_32768_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_32768_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_32768_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_32768_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_f16_silu_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -34354,12 +37146,27 @@ static const s600_patch_t s600__prog_f16_silu_49152_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_silu_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_silu_49152_reloc[12] = {
+    { 5680u, 0u },
+    { 5712u, 0u },
+    { 7464u, 0u },
+    { 7496u, 0u },
+    { 109844u, 0u },
+    { 109860u, 1u },
+    { 110356u, 0u },
+    { 110372u, 1u },
+    { 110868u, 0u },
+    { 110884u, 1u },
+    { 111124u, 0u },
+    { 111140u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_silu_49152 = {
     .n = 49152, .img_off = 962560u, .img_len = 114688u,
     .blob = s600__prog_f16_silu_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_silu_49152_bufs, .nbuf = 2,
     .patches = s600__prog_f16_silu_49152_patches, .npatches = 19u,
     .params = s600__prog_f16_silu_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_silu_49152_reloc, .nreloc = 12u,
 };
 static const vpu_prog_t s600__prog_f16_silu_buckets[17] = {
     s600__prog_f16_silu_16,
@@ -34384,7 +37191,8 @@ const s600_kernel_t s600_kernel_vpu_f16_silu = {
     "vpu_f16_silu",
     s600__prog_f16_silu_1024_blob, (size_t)1176u,
     s600__prog_img_f16_silu, (size_t)65536u,
-    s600__prog_f16_silu_1024_bufs, 2, s600__prog_f16_silu_1024_patches, 19
+    s600__prog_f16_silu_1024_bufs, 2, s600__prog_f16_silu_1024_patches, 19,
+    s600__prog_f16_silu_1024_reloc, 9u,
 };
 
 /* ---- program op f16.unary560.cos ---- */
@@ -34616,12 +37424,18 @@ static const s600_patch_t s600__prog_f16_unary560_cos_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_cos_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_cos_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 38932u, 0u },
+    { 38948u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_cos_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 40960u,
     .blob = s600__prog_f16_unary560_cos_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_unary560_cos_2048_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_cos_2048_patches, .npatches = 19u,
     .params = s600__prog_f16_unary560_cos_2048_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_cos_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_cos_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -34681,12 +37495,18 @@ static const s600_patch_t s600__prog_f16_unary560_cos_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_cos_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_cos_16384_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_cos_16384 = {
     .n = 16384, .img_off = 40960u, .img_len = 8192u,
     .blob = s600__prog_f16_unary560_cos_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_cos_16384_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_cos_16384_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_cos_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_cos_16384_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_cos_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -34746,12 +37566,21 @@ static const s600_patch_t s600__prog_f16_unary560_cos_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_cos_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_cos_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_cos_49152 = {
     .n = 49152, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_f16_unary560_cos_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_cos_49152_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_cos_49152_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_cos_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_cos_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_f16_unary560_cos_buckets[3] = {
     s600__prog_f16_unary560_cos_2048,
@@ -34987,12 +37816,18 @@ static const s600_patch_t s600__prog_f16_unary560_exp_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_exp_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_exp_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 38932u, 0u },
+    { 38948u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_exp_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 40960u,
     .blob = s600__prog_f16_unary560_exp_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_unary560_exp_2048_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_exp_2048_patches, .npatches = 19u,
     .params = s600__prog_f16_unary560_exp_2048_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_exp_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_exp_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -35052,12 +37887,18 @@ static const s600_patch_t s600__prog_f16_unary560_exp_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_exp_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_exp_16384_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_exp_16384 = {
     .n = 16384, .img_off = 40960u, .img_len = 8192u,
     .blob = s600__prog_f16_unary560_exp_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_exp_16384_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_exp_16384_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_exp_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_exp_16384_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_exp_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -35117,12 +37958,21 @@ static const s600_patch_t s600__prog_f16_unary560_exp_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_exp_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_exp_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_exp_49152 = {
     .n = 49152, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_f16_unary560_exp_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_exp_49152_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_exp_49152_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_exp_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_exp_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_f16_unary560_exp_buckets[3] = {
     s600__prog_f16_unary560_exp_2048,
@@ -35358,12 +38208,18 @@ static const s600_patch_t s600__prog_f16_unary560_rec_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_rec_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_rec_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 38932u, 0u },
+    { 38948u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_rec_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 40960u,
     .blob = s600__prog_f16_unary560_rec_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_unary560_rec_2048_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_rec_2048_patches, .npatches = 19u,
     .params = s600__prog_f16_unary560_rec_2048_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_rec_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_rec_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -35423,12 +38279,18 @@ static const s600_patch_t s600__prog_f16_unary560_rec_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_rec_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_rec_16384_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_rec_16384 = {
     .n = 16384, .img_off = 40960u, .img_len = 8192u,
     .blob = s600__prog_f16_unary560_rec_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_rec_16384_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_rec_16384_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_rec_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_rec_16384_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_rec_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -35488,12 +38350,21 @@ static const s600_patch_t s600__prog_f16_unary560_rec_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_rec_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_rec_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_rec_49152 = {
     .n = 49152, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_f16_unary560_rec_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_rec_49152_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_rec_49152_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_rec_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_rec_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_f16_unary560_rec_buckets[3] = {
     s600__prog_f16_unary560_rec_2048,
@@ -35729,12 +38600,18 @@ static const s600_patch_t s600__prog_f16_unary560_sin_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_sin_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_sin_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 38932u, 0u },
+    { 38948u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_sin_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 40960u,
     .blob = s600__prog_f16_unary560_sin_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_unary560_sin_2048_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_sin_2048_patches, .npatches = 19u,
     .params = s600__prog_f16_unary560_sin_2048_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_sin_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_sin_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -35794,12 +38671,18 @@ static const s600_patch_t s600__prog_f16_unary560_sin_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_sin_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_sin_16384_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_sin_16384 = {
     .n = 16384, .img_off = 40960u, .img_len = 8192u,
     .blob = s600__prog_f16_unary560_sin_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_sin_16384_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_sin_16384_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_sin_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_sin_16384_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_sin_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -35859,12 +38742,21 @@ static const s600_patch_t s600__prog_f16_unary560_sin_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_sin_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_sin_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_sin_49152 = {
     .n = 49152, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_f16_unary560_sin_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_sin_49152_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_sin_49152_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_sin_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_sin_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_f16_unary560_sin_buckets[3] = {
     s600__prog_f16_unary560_sin_2048,
@@ -36100,12 +38992,18 @@ static const s600_patch_t s600__prog_f16_unary560_sqrt_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_sqrt_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_sqrt_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 38932u, 0u },
+    { 38948u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_sqrt_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 40960u,
     .blob = s600__prog_f16_unary560_sqrt_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_f16_unary560_sqrt_2048_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_sqrt_2048_patches, .npatches = 19u,
     .params = s600__prog_f16_unary560_sqrt_2048_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_sqrt_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_sqrt_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -36165,12 +39063,18 @@ static const s600_patch_t s600__prog_f16_unary560_sqrt_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_sqrt_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_sqrt_16384_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_sqrt_16384 = {
     .n = 16384, .img_off = 40960u, .img_len = 8192u,
     .blob = s600__prog_f16_unary560_sqrt_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_sqrt_16384_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_sqrt_16384_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_sqrt_16384_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_sqrt_16384_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_f16_unary560_sqrt_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -36230,12 +39134,21 @@ static const s600_patch_t s600__prog_f16_unary560_sqrt_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_f16_unary560_sqrt_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_f16_unary560_sqrt_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_f16_unary560_sqrt_49152 = {
     .n = 49152, .img_off = 49152u, .img_len = 12288u,
     .blob = s600__prog_f16_unary560_sqrt_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_f16_unary560_sqrt_49152_bufs, .nbuf = 2,
     .patches = s600__prog_f16_unary560_sqrt_49152_patches, .npatches = 15u,
     .params = s600__prog_f16_unary560_sqrt_49152_params, .nparams = 0,
+    .reloc = s600__prog_f16_unary560_sqrt_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_f16_unary560_sqrt_buckets[3] = {
     s600__prog_f16_unary560_sqrt_2048,
@@ -38247,12 +41160,42 @@ static const s600_patch_t s600__prog_floor_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_floor_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_floor_8_reloc[27] = {
+    { 7008u, 0u },
+    { 9352u, 0u },
+    { 10584u, 0u },
+    { 10616u, 0u },
+    { 11192u, 0u },
+    { 12320u, 0u },
+    { 12952u, 0u },
+    { 13872u, 0u },
+    { 14952u, 0u },
+    { 104980u, 0u },
+    { 104996u, 1u },
+    { 105236u, 0u },
+    { 105252u, 1u },
+    { 105748u, 0u },
+    { 105764u, 1u },
+    { 106260u, 0u },
+    { 106276u, 1u },
+    { 106772u, 0u },
+    { 106788u, 1u },
+    { 107028u, 0u },
+    { 107044u, 1u },
+    { 107284u, 0u },
+    { 107300u, 1u },
+    { 107540u, 0u },
+    { 107556u, 1u },
+    { 107796u, 0u },
+    { 107812u, 1u },
+};
 static const vpu_prog_t s600__prog_floor_8 = {
     .n = 8, .img_off = 0u, .img_len = 110592u,
     .blob = s600__prog_floor_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_floor_8_bufs, .nbuf = 2,
     .patches = s600__prog_floor_8_patches, .npatches = 19u,
     .params = s600__prog_floor_8_params, .nparams = 0,
+    .reloc = s600__prog_floor_8_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_floor_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -38320,12 +41263,42 @@ static const s600_patch_t s600__prog_floor_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_floor_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_floor_16_reloc[27] = {
+    { 7144u, 0u },
+    { 10272u, 0u },
+    { 10792u, 0u },
+    { 10824u, 0u },
+    { 11544u, 0u },
+    { 13088u, 0u },
+    { 14008u, 0u },
+    { 15216u, 0u },
+    { 16600u, 0u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+};
 static const vpu_prog_t s600__prog_floor_16 = {
     .n = 16, .img_off = 110592u, .img_len = 94208u,
     .blob = s600__prog_floor_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_floor_16_bufs, .nbuf = 2,
     .patches = s600__prog_floor_16_patches, .npatches = 19u,
     .params = s600__prog_floor_16_params, .nparams = 0,
+    .reloc = s600__prog_floor_16_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_floor_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -38393,12 +41366,42 @@ static const s600_patch_t s600__prog_floor_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_floor_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_floor_32_reloc[27] = {
+    { 7184u, 0u },
+    { 9056u, 0u },
+    { 9928u, 0u },
+    { 9960u, 0u },
+    { 10464u, 0u },
+    { 11312u, 0u },
+    { 11800u, 0u },
+    { 12288u, 0u },
+    { 13144u, 0u },
+    { 86548u, 0u },
+    { 86564u, 1u },
+    { 86804u, 0u },
+    { 86820u, 1u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+};
 static const vpu_prog_t s600__prog_floor_32 = {
     .n = 32, .img_off = 204800u, .img_len = 90112u,
     .blob = s600__prog_floor_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_floor_32_bufs, .nbuf = 2,
     .patches = s600__prog_floor_32_patches, .npatches = 19u,
     .params = s600__prog_floor_32_params, .nparams = 0,
+    .reloc = s600__prog_floor_32_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_floor_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -38466,12 +41469,42 @@ static const s600_patch_t s600__prog_floor_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_floor_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_floor_64_reloc[27] = {
+    { 7248u, 0u },
+    { 9336u, 0u },
+    { 10208u, 0u },
+    { 10240u, 0u },
+    { 10880u, 0u },
+    { 11944u, 0u },
+    { 12576u, 0u },
+    { 13208u, 0u },
+    { 14288u, 0u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87572u, 0u },
+    { 87588u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+};
 static const vpu_prog_t s600__prog_floor_64 = {
     .n = 64, .img_off = 294912u, .img_len = 94208u,
     .blob = s600__prog_floor_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_floor_64_bufs, .nbuf = 2,
     .patches = s600__prog_floor_64_patches, .npatches = 19u,
     .params = s600__prog_floor_64_params, .nparams = 0,
+    .reloc = s600__prog_floor_64_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_floor_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -38539,12 +41572,42 @@ static const s600_patch_t s600__prog_floor_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_floor_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_floor_128_reloc[27] = {
+    { 7392u, 0u },
+    { 9912u, 0u },
+    { 10784u, 0u },
+    { 10816u, 0u },
+    { 11728u, 0u },
+    { 13224u, 0u },
+    { 14144u, 0u },
+    { 15064u, 0u },
+    { 16592u, 0u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+};
 static const vpu_prog_t s600__prog_floor_128 = {
     .n = 128, .img_off = 389120u, .img_len = 94208u,
     .blob = s600__prog_floor_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_floor_128_bufs, .nbuf = 2,
     .patches = s600__prog_floor_128_patches, .npatches = 19u,
     .params = s600__prog_floor_128_params, .nparams = 0,
+    .reloc = s600__prog_floor_128_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_floor_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -38612,12 +41675,42 @@ static const s600_patch_t s600__prog_floor_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_floor_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_floor_256_reloc[27] = {
+    { 7392u, 0u },
+    { 9912u, 0u },
+    { 10928u, 0u },
+    { 10960u, 0u },
+    { 11872u, 0u },
+    { 13368u, 0u },
+    { 14288u, 0u },
+    { 15208u, 0u },
+    { 16736u, 0u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+};
 static const vpu_prog_t s600__prog_floor_256 = {
     .n = 256, .img_off = 483328u, .img_len = 94208u,
     .blob = s600__prog_floor_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_floor_256_bufs, .nbuf = 2,
     .patches = s600__prog_floor_256_patches, .npatches = 19u,
     .params = s600__prog_floor_256_params, .nparams = 0,
+    .reloc = s600__prog_floor_256_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_floor_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -38685,12 +41778,42 @@ static const s600_patch_t s600__prog_floor_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_floor_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_floor_512_reloc[27] = {
+    { 7664u, 0u },
+    { 10536u, 0u },
+    { 11488u, 0u },
+    { 11520u, 0u },
+    { 12432u, 0u },
+    { 13928u, 0u },
+    { 14848u, 0u },
+    { 15768u, 0u },
+    { 17296u, 0u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+};
 static const vpu_prog_t s600__prog_floor_512 = {
     .n = 512, .img_off = 577536u, .img_len = 94208u,
     .blob = s600__prog_floor_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_floor_512_bufs, .nbuf = 2,
     .patches = s600__prog_floor_512_patches, .npatches = 19u,
     .params = s600__prog_floor_512_params, .nparams = 0,
+    .reloc = s600__prog_floor_512_reloc, .nreloc = 27u,
 };
 static const uint64_t s600__prog_floor_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -38758,12 +41881,42 @@ static const s600_patch_t s600__prog_floor_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_floor_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_floor_1024_reloc[27] = {
+    { 7664u, 0u },
+    { 10536u, 0u },
+    { 11488u, 0u },
+    { 11520u, 0u },
+    { 12432u, 0u },
+    { 13928u, 0u },
+    { 14848u, 0u },
+    { 15768u, 0u },
+    { 17296u, 0u },
+    { 83476u, 0u },
+    { 83492u, 1u },
+    { 83732u, 0u },
+    { 83748u, 1u },
+    { 84244u, 0u },
+    { 84260u, 1u },
+    { 84756u, 0u },
+    { 84772u, 1u },
+    { 85268u, 0u },
+    { 85284u, 1u },
+    { 85524u, 0u },
+    { 85540u, 1u },
+    { 85780u, 0u },
+    { 85796u, 1u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+};
 static const vpu_prog_t s600__prog_floor_1024 = {
     .n = 1024, .img_off = 671744u, .img_len = 90112u,
     .blob = s600__prog_floor_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_floor_1024_bufs, .nbuf = 2,
     .patches = s600__prog_floor_1024_patches, .npatches = 19u,
     .params = s600__prog_floor_1024_params, .nparams = 0,
+    .reloc = s600__prog_floor_1024_reloc, .nreloc = 27u,
 };
 static const vpu_prog_t s600__prog_floor_buckets[8] = {
     s600__prog_floor_8,
@@ -38779,7 +41932,8 @@ const s600_kernel_t s600_kernel_vpu_floor = {
     "vpu_floor",
     s600__prog_floor_1024_blob, (size_t)1176u,
     s600__prog_img_floor, (size_t)90112u,
-    s600__prog_floor_1024_bufs, 2, s600__prog_floor_1024_patches, 19
+    s600__prog_floor_1024_bufs, 2, s600__prog_floor_1024_patches, 19,
+    s600__prog_floor_1024_reloc, 27u,
 };
 
 /* ---- program op gelu ---- */
@@ -42377,12 +45531,127 @@ static const s600_patch_t s600__prog_gelu_8_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_gelu_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_gelu_8_reloc[112] = {
+    { 7432u, 0u },
+    { 8096u, 0u },
+    { 10248u, 0u },
+    { 10960u, 0u },
+    { 11592u, 0u },
+    { 13064u, 0u },
+    { 14400u, 0u },
+    { 15496u, 0u },
+    { 16128u, 0u },
+    { 16760u, 0u },
+    { 17392u, 0u },
+    { 18024u, 0u },
+    { 19064u, 0u },
+    { 20032u, 0u },
+    { 21720u, 0u },
+    { 22384u, 0u },
+    { 22888u, 0u },
+    { 23648u, 0u },
+    { 24728u, 0u },
+    { 25520u, 0u },
+    { 26088u, 0u },
+    { 27000u, 0u },
+    { 27032u, 0u },
+    { 29128u, 0u },
+    { 29984u, 0u },
+    { 31320u, 0u },
+    { 32656u, 0u },
+    { 33256u, 0u },
+    { 34168u, 0u },
+    { 34200u, 0u },
+    { 35304u, 0u },
+    { 35488u, 0u },
+    { 36888u, 0u },
+    { 38344u, 0u },
+    { 38976u, 0u },
+    { 40040u, 0u },
+    { 40672u, 0u },
+    { 41304u, 0u },
+    { 151828u, 0u },
+    { 151844u, 1u },
+    { 152084u, 0u },
+    { 152100u, 1u },
+    { 152340u, 0u },
+    { 152356u, 1u },
+    { 152596u, 0u },
+    { 152612u, 1u },
+    { 152852u, 0u },
+    { 152868u, 1u },
+    { 153108u, 0u },
+    { 153124u, 1u },
+    { 153364u, 0u },
+    { 153380u, 1u },
+    { 153620u, 0u },
+    { 153636u, 1u },
+    { 153876u, 0u },
+    { 153892u, 1u },
+    { 154132u, 0u },
+    { 154148u, 1u },
+    { 154388u, 0u },
+    { 154404u, 1u },
+    { 154644u, 0u },
+    { 154660u, 1u },
+    { 154900u, 0u },
+    { 154916u, 1u },
+    { 155156u, 0u },
+    { 155172u, 1u },
+    { 155412u, 0u },
+    { 155428u, 1u },
+    { 155668u, 0u },
+    { 155684u, 1u },
+    { 155924u, 0u },
+    { 155940u, 1u },
+    { 156180u, 0u },
+    { 156196u, 1u },
+    { 156436u, 0u },
+    { 156452u, 1u },
+    { 156948u, 0u },
+    { 156964u, 1u },
+    { 157204u, 0u },
+    { 157220u, 1u },
+    { 157716u, 0u },
+    { 157732u, 1u },
+    { 158228u, 0u },
+    { 158244u, 1u },
+    { 158484u, 0u },
+    { 158500u, 1u },
+    { 158740u, 0u },
+    { 158756u, 1u },
+    { 158996u, 0u },
+    { 159012u, 1u },
+    { 159508u, 0u },
+    { 159524u, 1u },
+    { 159764u, 0u },
+    { 159780u, 1u },
+    { 160276u, 0u },
+    { 160292u, 1u },
+    { 160788u, 0u },
+    { 160804u, 1u },
+    { 161044u, 0u },
+    { 161060u, 1u },
+    { 161300u, 0u },
+    { 161316u, 1u },
+    { 161556u, 0u },
+    { 161572u, 1u },
+    { 161812u, 0u },
+    { 161828u, 1u },
+    { 162068u, 0u },
+    { 162084u, 1u },
+    { 162324u, 0u },
+    { 162340u, 1u },
+    { 162580u, 0u },
+    { 162596u, 1u },
+};
 static const vpu_prog_t s600__prog_gelu_8 = {
     .n = 8, .img_off = 0u, .img_len = 163840u,
     .blob = s600__prog_gelu_8_blob, .blob_len = 1288u,
     .bufs = s600__prog_gelu_8_bufs, .nbuf = 3,
     .patches = s600__prog_gelu_8_patches, .npatches = 24u,
     .params = s600__prog_gelu_8_params, .nparams = 0,
+    .reloc = s600__prog_gelu_8_reloc, .nreloc = 112u,
 };
 static const uint64_t s600__prog_gelu_16_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -42460,12 +45729,127 @@ static const s600_patch_t s600__prog_gelu_16_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_gelu_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_gelu_16_reloc[112] = {
+    { 7576u, 0u },
+    { 8528u, 0u },
+    { 11112u, 0u },
+    { 12112u, 0u },
+    { 13032u, 0u },
+    { 14792u, 0u },
+    { 16416u, 0u },
+    { 17944u, 0u },
+    { 18864u, 0u },
+    { 19784u, 0u },
+    { 20704u, 0u },
+    { 21624u, 0u },
+    { 22952u, 0u },
+    { 24192u, 0u },
+    { 26168u, 0u },
+    { 27728u, 0u },
+    { 28040u, 0u },
+    { 29568u, 0u },
+    { 30488u, 0u },
+    { 31216u, 0u },
+    { 31896u, 0u },
+    { 31928u, 0u },
+    { 32680u, 0u },
+    { 35248u, 0u },
+    { 36232u, 0u },
+    { 37856u, 0u },
+    { 39480u, 0u },
+    { 40944u, 0u },
+    { 41624u, 0u },
+    { 41656u, 0u },
+    { 43064u, 0u },
+    { 43376u, 0u },
+    { 44992u, 0u },
+    { 46488u, 0u },
+    { 47408u, 0u },
+    { 48328u, 0u },
+    { 49248u, 0u },
+    { 50168u, 0u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147732u, 0u },
+    { 147748u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149268u, 0u },
+    { 149284u, 1u },
+    { 149524u, 0u },
+    { 149540u, 1u },
+    { 150036u, 0u },
+    { 150052u, 1u },
+    { 150548u, 0u },
+    { 150564u, 1u },
+    { 150804u, 0u },
+    { 150820u, 1u },
+    { 151060u, 0u },
+    { 151076u, 1u },
+    { 151316u, 0u },
+    { 151332u, 1u },
+    { 151572u, 0u },
+    { 151588u, 1u },
+    { 152084u, 0u },
+    { 152100u, 1u },
+    { 152340u, 0u },
+    { 152356u, 1u },
+    { 152852u, 0u },
+    { 152868u, 1u },
+    { 153364u, 0u },
+    { 153380u, 1u },
+    { 153620u, 0u },
+    { 153636u, 1u },
+    { 153876u, 0u },
+    { 153892u, 1u },
+    { 154132u, 0u },
+    { 154148u, 1u },
+    { 154388u, 0u },
+    { 154404u, 1u },
+    { 154644u, 0u },
+    { 154660u, 1u },
+    { 154900u, 0u },
+    { 154916u, 1u },
+    { 155156u, 0u },
+    { 155172u, 1u },
+};
 static const vpu_prog_t s600__prog_gelu_16 = {
     .n = 16, .img_off = 163840u, .img_len = 155648u,
     .blob = s600__prog_gelu_16_blob, .blob_len = 1288u,
     .bufs = s600__prog_gelu_16_bufs, .nbuf = 3,
     .patches = s600__prog_gelu_16_patches, .npatches = 24u,
     .params = s600__prog_gelu_16_params, .nparams = 0,
+    .reloc = s600__prog_gelu_16_reloc, .nreloc = 112u,
 };
 static const uint64_t s600__prog_gelu_32_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -42543,12 +45927,127 @@ static const s600_patch_t s600__prog_gelu_32_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_gelu_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_gelu_32_reloc[112] = {
+    { 6856u, 0u },
+    { 7376u, 0u },
+    { 9568u, 0u },
+    { 10136u, 0u },
+    { 10624u, 0u },
+    { 12272u, 0u },
+    { 13784u, 0u },
+    { 15016u, 0u },
+    { 15504u, 0u },
+    { 15992u, 0u },
+    { 16480u, 0u },
+    { 16968u, 0u },
+    { 17864u, 0u },
+    { 18696u, 0u },
+    { 20240u, 0u },
+    { 21128u, 0u },
+    { 21248u, 0u },
+    { 22808u, 0u },
+    { 22928u, 0u },
+    { 23416u, 0u },
+    { 23904u, 0u },
+    { 23936u, 0u },
+    { 24448u, 0u },
+    { 25224u, 0u },
+    { 26720u, 0u },
+    { 26904u, 0u },
+    { 28416u, 0u },
+    { 29960u, 0u },
+    { 30480u, 0u },
+    { 30512u, 0u },
+    { 31392u, 0u },
+    { 31512u, 0u },
+    { 32456u, 0u },
+    { 33304u, 0u },
+    { 33792u, 0u },
+    { 34280u, 0u },
+    { 34768u, 0u },
+    { 35256u, 0u },
+    { 129044u, 0u },
+    { 129060u, 1u },
+    { 129300u, 0u },
+    { 129316u, 1u },
+    { 129556u, 0u },
+    { 129572u, 1u },
+    { 129812u, 0u },
+    { 129828u, 1u },
+    { 130068u, 0u },
+    { 130084u, 1u },
+    { 130324u, 0u },
+    { 130340u, 1u },
+    { 130580u, 0u },
+    { 130596u, 1u },
+    { 130836u, 0u },
+    { 130852u, 1u },
+    { 131092u, 0u },
+    { 131108u, 1u },
+    { 131348u, 0u },
+    { 131364u, 1u },
+    { 131604u, 0u },
+    { 131620u, 1u },
+    { 131860u, 0u },
+    { 131876u, 1u },
+    { 132116u, 0u },
+    { 132132u, 1u },
+    { 132372u, 0u },
+    { 132388u, 1u },
+    { 132628u, 0u },
+    { 132644u, 1u },
+    { 132884u, 0u },
+    { 132900u, 1u },
+    { 133140u, 0u },
+    { 133156u, 1u },
+    { 133396u, 0u },
+    { 133412u, 1u },
+    { 133908u, 0u },
+    { 133924u, 1u },
+    { 134164u, 0u },
+    { 134180u, 1u },
+    { 134676u, 0u },
+    { 134692u, 1u },
+    { 135188u, 0u },
+    { 135204u, 1u },
+    { 135444u, 0u },
+    { 135460u, 1u },
+    { 135700u, 0u },
+    { 135716u, 1u },
+    { 135956u, 0u },
+    { 135972u, 1u },
+    { 136212u, 0u },
+    { 136228u, 1u },
+    { 136724u, 0u },
+    { 136740u, 1u },
+    { 136980u, 0u },
+    { 136996u, 1u },
+    { 137492u, 0u },
+    { 137508u, 1u },
+    { 138004u, 0u },
+    { 138020u, 1u },
+    { 138260u, 0u },
+    { 138276u, 1u },
+    { 138516u, 0u },
+    { 138532u, 1u },
+    { 138772u, 0u },
+    { 138788u, 1u },
+    { 139028u, 0u },
+    { 139044u, 1u },
+    { 139284u, 0u },
+    { 139300u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+};
 static const vpu_prog_t s600__prog_gelu_32 = {
     .n = 32, .img_off = 319488u, .img_len = 143360u,
     .blob = s600__prog_gelu_32_blob, .blob_len = 1288u,
     .bufs = s600__prog_gelu_32_bufs, .nbuf = 3,
     .patches = s600__prog_gelu_32_patches, .npatches = 24u,
     .params = s600__prog_gelu_32_params, .nparams = 0,
+    .reloc = s600__prog_gelu_32_reloc, .nreloc = 112u,
 };
 static const uint64_t s600__prog_gelu_64_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -42626,12 +46125,127 @@ static const s600_patch_t s600__prog_gelu_64_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_gelu_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_gelu_64_reloc[112] = {
+    { 6928u, 0u },
+    { 7592u, 0u },
+    { 10000u, 0u },
+    { 10712u, 0u },
+    { 11344u, 0u },
+    { 13136u, 0u },
+    { 14792u, 0u },
+    { 16240u, 0u },
+    { 16872u, 0u },
+    { 17504u, 0u },
+    { 18136u, 0u },
+    { 18768u, 0u },
+    { 19808u, 0u },
+    { 20776u, 0u },
+    { 22464u, 0u },
+    { 23576u, 0u },
+    { 23760u, 0u },
+    { 25544u, 0u },
+    { 25728u, 0u },
+    { 26296u, 0u },
+    { 26848u, 0u },
+    { 26880u, 0u },
+    { 27536u, 0u },
+    { 28456u, 0u },
+    { 30176u, 0u },
+    { 30424u, 0u },
+    { 32080u, 0u },
+    { 33704u, 0u },
+    { 34288u, 0u },
+    { 34320u, 0u },
+    { 35424u, 0u },
+    { 35608u, 0u },
+    { 36776u, 0u },
+    { 37840u, 0u },
+    { 38472u, 0u },
+    { 39104u, 0u },
+    { 39736u, 0u },
+    { 40368u, 0u },
+    { 133908u, 0u },
+    { 133924u, 1u },
+    { 134164u, 0u },
+    { 134180u, 1u },
+    { 134420u, 0u },
+    { 134436u, 1u },
+    { 134676u, 0u },
+    { 134692u, 1u },
+    { 134932u, 0u },
+    { 134948u, 1u },
+    { 135188u, 0u },
+    { 135204u, 1u },
+    { 135444u, 0u },
+    { 135460u, 1u },
+    { 135700u, 0u },
+    { 135716u, 1u },
+    { 135956u, 0u },
+    { 135972u, 1u },
+    { 136212u, 0u },
+    { 136228u, 1u },
+    { 136468u, 0u },
+    { 136484u, 1u },
+    { 136724u, 0u },
+    { 136740u, 1u },
+    { 136980u, 0u },
+    { 136996u, 1u },
+    { 137236u, 0u },
+    { 137252u, 1u },
+    { 137492u, 0u },
+    { 137508u, 1u },
+    { 137748u, 0u },
+    { 137764u, 1u },
+    { 138004u, 0u },
+    { 138020u, 1u },
+    { 138260u, 0u },
+    { 138276u, 1u },
+    { 138772u, 0u },
+    { 138788u, 1u },
+    { 139028u, 0u },
+    { 139044u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+};
 static const vpu_prog_t s600__prog_gelu_64 = {
     .n = 64, .img_off = 462848u, .img_len = 147456u,
     .blob = s600__prog_gelu_64_blob, .blob_len = 1288u,
     .bufs = s600__prog_gelu_64_bufs, .nbuf = 3,
     .patches = s600__prog_gelu_64_patches, .npatches = 24u,
     .params = s600__prog_gelu_64_params, .nparams = 0,
+    .reloc = s600__prog_gelu_64_reloc, .nreloc = 112u,
 };
 static const uint64_t s600__prog_gelu_128_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -42709,12 +46323,127 @@ static const s600_patch_t s600__prog_gelu_128_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_gelu_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_gelu_128_reloc[112] = {
+    { 7072u, 0u },
+    { 8024u, 0u },
+    { 10864u, 0u },
+    { 11864u, 0u },
+    { 12784u, 0u },
+    { 14864u, 0u },
+    { 16808u, 0u },
+    { 18688u, 0u },
+    { 19608u, 0u },
+    { 20528u, 0u },
+    { 21448u, 0u },
+    { 22368u, 0u },
+    { 23696u, 0u },
+    { 24936u, 0u },
+    { 26912u, 0u },
+    { 28472u, 0u },
+    { 28784u, 0u },
+    { 31016u, 0u },
+    { 31328u, 0u },
+    { 32056u, 0u },
+    { 32736u, 0u },
+    { 32768u, 0u },
+    { 33712u, 0u },
+    { 34920u, 0u },
+    { 37088u, 0u },
+    { 37464u, 0u },
+    { 39408u, 0u },
+    { 41192u, 0u },
+    { 41904u, 0u },
+    { 41936u, 0u },
+    { 43488u, 0u },
+    { 43800u, 0u },
+    { 45416u, 0u },
+    { 46912u, 0u },
+    { 47832u, 0u },
+    { 48752u, 0u },
+    { 49672u, 0u },
+    { 50592u, 0u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147732u, 0u },
+    { 147748u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149012u, 0u },
+    { 149028u, 1u },
+    { 149524u, 0u },
+    { 149540u, 1u },
+    { 150036u, 0u },
+    { 150052u, 1u },
+    { 150292u, 0u },
+    { 150308u, 1u },
+    { 150548u, 0u },
+    { 150564u, 1u },
+    { 150804u, 0u },
+    { 150820u, 1u },
+    { 151060u, 0u },
+    { 151076u, 1u },
+    { 151572u, 0u },
+    { 151588u, 1u },
+    { 151828u, 0u },
+    { 151844u, 1u },
+    { 152340u, 0u },
+    { 152356u, 1u },
+    { 152852u, 0u },
+    { 152868u, 1u },
+    { 153108u, 0u },
+    { 153124u, 1u },
+    { 153364u, 0u },
+    { 153380u, 1u },
+    { 153620u, 0u },
+    { 153636u, 1u },
+    { 153876u, 0u },
+    { 153892u, 1u },
+    { 154132u, 0u },
+    { 154148u, 1u },
+    { 154388u, 0u },
+    { 154404u, 1u },
+    { 154644u, 0u },
+    { 154660u, 1u },
+};
 static const vpu_prog_t s600__prog_gelu_128 = {
     .n = 128, .img_off = 610304u, .img_len = 155648u,
     .blob = s600__prog_gelu_128_blob, .blob_len = 1288u,
     .bufs = s600__prog_gelu_128_bufs, .nbuf = 3,
     .patches = s600__prog_gelu_128_patches, .npatches = 24u,
     .params = s600__prog_gelu_128_params, .nparams = 0,
+    .reloc = s600__prog_gelu_128_reloc, .nreloc = 112u,
 };
 static const uint64_t s600__prog_gelu_256_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -42792,12 +46521,127 @@ static const s600_patch_t s600__prog_gelu_256_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_gelu_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_gelu_256_reloc[112] = {
+    { 7072u, 0u },
+    { 8024u, 0u },
+    { 10864u, 0u },
+    { 11864u, 0u },
+    { 12784u, 0u },
+    { 14864u, 0u },
+    { 16808u, 0u },
+    { 18688u, 0u },
+    { 19608u, 0u },
+    { 20528u, 0u },
+    { 21448u, 0u },
+    { 22368u, 0u },
+    { 23696u, 0u },
+    { 24936u, 0u },
+    { 26912u, 0u },
+    { 28472u, 0u },
+    { 28784u, 0u },
+    { 31016u, 0u },
+    { 31328u, 0u },
+    { 32120u, 0u },
+    { 32880u, 0u },
+    { 32912u, 0u },
+    { 33856u, 0u },
+    { 35064u, 0u },
+    { 37232u, 0u },
+    { 37608u, 0u },
+    { 39552u, 0u },
+    { 41400u, 0u },
+    { 42192u, 0u },
+    { 42224u, 0u },
+    { 43776u, 0u },
+    { 44088u, 0u },
+    { 45704u, 0u },
+    { 47200u, 0u },
+    { 48120u, 0u },
+    { 49040u, 0u },
+    { 49960u, 0u },
+    { 50880u, 0u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149268u, 0u },
+    { 149284u, 1u },
+    { 149524u, 0u },
+    { 149540u, 1u },
+    { 149780u, 0u },
+    { 149796u, 1u },
+    { 150036u, 0u },
+    { 150052u, 1u },
+    { 150292u, 0u },
+    { 150308u, 1u },
+    { 150804u, 0u },
+    { 150820u, 1u },
+    { 151060u, 0u },
+    { 151076u, 1u },
+    { 151572u, 0u },
+    { 151588u, 1u },
+    { 152084u, 0u },
+    { 152100u, 1u },
+    { 152340u, 0u },
+    { 152356u, 1u },
+    { 152596u, 0u },
+    { 152612u, 1u },
+    { 152852u, 0u },
+    { 152868u, 1u },
+    { 153108u, 0u },
+    { 153124u, 1u },
+    { 153364u, 0u },
+    { 153380u, 1u },
+    { 153620u, 0u },
+    { 153636u, 1u },
+    { 153876u, 0u },
+    { 153892u, 1u },
+};
 static const vpu_prog_t s600__prog_gelu_256 = {
     .n = 256, .img_off = 765952u, .img_len = 155648u,
     .blob = s600__prog_gelu_256_blob, .blob_len = 1288u,
     .bufs = s600__prog_gelu_256_bufs, .nbuf = 3,
     .patches = s600__prog_gelu_256_patches, .npatches = 24u,
     .params = s600__prog_gelu_256_params, .nparams = 0,
+    .reloc = s600__prog_gelu_256_reloc, .nreloc = 112u,
 };
 static const uint64_t s600__prog_gelu_512_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -42875,12 +46719,127 @@ static const s600_patch_t s600__prog_gelu_512_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_gelu_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_gelu_512_reloc[112] = {
+    { 7336u, 0u },
+    { 8288u, 0u },
+    { 11128u, 0u },
+    { 12368u, 0u },
+    { 13288u, 0u },
+    { 15872u, 0u },
+    { 17816u, 0u },
+    { 19696u, 0u },
+    { 20616u, 0u },
+    { 21536u, 0u },
+    { 22456u, 0u },
+    { 23376u, 0u },
+    { 24968u, 0u },
+    { 26208u, 0u },
+    { 28184u, 0u },
+    { 29744u, 0u },
+    { 30056u, 0u },
+    { 32288u, 0u },
+    { 32600u, 0u },
+    { 33520u, 0u },
+    { 34440u, 0u },
+    { 34472u, 0u },
+    { 35416u, 0u },
+    { 36624u, 0u },
+    { 38792u, 0u },
+    { 39520u, 0u },
+    { 41464u, 0u },
+    { 43088u, 0u },
+    { 44040u, 0u },
+    { 44072u, 0u },
+    { 45624u, 0u },
+    { 45936u, 0u },
+    { 47784u, 0u },
+    { 49312u, 0u },
+    { 50232u, 0u },
+    { 51152u, 0u },
+    { 52072u, 0u },
+    { 52992u, 0u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149268u, 0u },
+    { 149284u, 1u },
+    { 149524u, 0u },
+    { 149540u, 1u },
+    { 149780u, 0u },
+    { 149796u, 1u },
+    { 150036u, 0u },
+    { 150052u, 1u },
+    { 150292u, 0u },
+    { 150308u, 1u },
+    { 150804u, 0u },
+    { 150820u, 1u },
+    { 151060u, 0u },
+    { 151076u, 1u },
+    { 151572u, 0u },
+    { 151588u, 1u },
+    { 152084u, 0u },
+    { 152100u, 1u },
+    { 152340u, 0u },
+    { 152356u, 1u },
+    { 152596u, 0u },
+    { 152612u, 1u },
+    { 152852u, 0u },
+    { 152868u, 1u },
+    { 153108u, 0u },
+    { 153124u, 1u },
+    { 153364u, 0u },
+    { 153380u, 1u },
+    { 153620u, 0u },
+    { 153636u, 1u },
+    { 153876u, 0u },
+    { 153892u, 1u },
+};
 static const vpu_prog_t s600__prog_gelu_512 = {
     .n = 512, .img_off = 921600u, .img_len = 155648u,
     .blob = s600__prog_gelu_512_blob, .blob_len = 1288u,
     .bufs = s600__prog_gelu_512_bufs, .nbuf = 3,
     .patches = s600__prog_gelu_512_patches, .npatches = 24u,
     .params = s600__prog_gelu_512_params, .nparams = 0,
+    .reloc = s600__prog_gelu_512_reloc, .nreloc = 112u,
 };
 static const uint64_t s600__prog_gelu_1024_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -42958,12 +46917,125 @@ static const s600_patch_t s600__prog_gelu_1024_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_gelu_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_gelu_1024_reloc[110] = {
+    { 7336u, 0u },
+    { 8288u, 0u },
+    { 11128u, 0u },
+    { 12368u, 0u },
+    { 13288u, 0u },
+    { 15872u, 0u },
+    { 17816u, 0u },
+    { 20048u, 0u },
+    { 20968u, 0u },
+    { 21888u, 0u },
+    { 22808u, 0u },
+    { 23728u, 0u },
+    { 24968u, 0u },
+    { 26560u, 0u },
+    { 28216u, 0u },
+    { 29744u, 0u },
+    { 30056u, 0u },
+    { 32288u, 0u },
+    { 32600u, 0u },
+    { 33520u, 0u },
+    { 34440u, 0u },
+    { 34472u, 0u },
+    { 35416u, 0u },
+    { 36624u, 0u },
+    { 38792u, 0u },
+    { 39520u, 0u },
+    { 41464u, 0u },
+    { 43088u, 0u },
+    { 44040u, 0u },
+    { 44072u, 0u },
+    { 45624u, 0u },
+    { 45936u, 0u },
+    { 47784u, 0u },
+    { 49312u, 0u },
+    { 50232u, 0u },
+    { 51152u, 0u },
+    { 52072u, 0u },
+    { 52992u, 0u },
+    { 138772u, 0u },
+    { 138788u, 1u },
+    { 139028u, 0u },
+    { 139044u, 1u },
+    { 139284u, 0u },
+    { 139300u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147732u, 0u },
+    { 147748u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149012u, 0u },
+    { 149028u, 1u },
+    { 149268u, 0u },
+    { 149284u, 1u },
+};
 static const vpu_prog_t s600__prog_gelu_1024 = {
     .n = 1024, .img_off = 1077248u, .img_len = 151552u,
     .blob = s600__prog_gelu_1024_blob, .blob_len = 1288u,
     .bufs = s600__prog_gelu_1024_bufs, .nbuf = 3,
     .patches = s600__prog_gelu_1024_patches, .npatches = 24u,
     .params = s600__prog_gelu_1024_params, .nparams = 0,
+    .reloc = s600__prog_gelu_1024_reloc, .nreloc = 110u,
 };
 static const vpu_prog_t s600__prog_gelu_buckets[8] = {
     s600__prog_gelu_8,
@@ -42979,7 +47051,8 @@ const s600_kernel_t s600_kernel_vpu_gelu = {
     "vpu_gelu",
     s600__prog_gelu_1024_blob, (size_t)1288u,
     s600__prog_img_gelu, (size_t)151552u,
-    s600__prog_gelu_1024_bufs, 3, s600__prog_gelu_1024_patches, 24
+    s600__prog_gelu_1024_bufs, 3, s600__prog_gelu_1024_patches, 24,
+    s600__prog_gelu_1024_reloc, 110u,
 };
 
 /* ---- program op leaky_relu ---- */
@@ -43520,12 +47593,21 @@ static const s600_patch_t s600__prog_leaky_relu_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_leaky_relu_8_params[1] = { 59540u };
+static const s600_reloc_t s600__prog_leaky_relu_8_reloc[6] = {
+    { 7008u, 0u },
+    { 8104u, 0u },
+    { 59412u, 0u },
+    { 59428u, 1u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+};
 static const vpu_prog_t s600__prog_leaky_relu_8 = {
     .n = 8, .img_off = 0u, .img_len = 61440u,
     .blob = s600__prog_leaky_relu_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_leaky_relu_8_bufs, .nbuf = 2,
     .patches = s600__prog_leaky_relu_8_patches, .npatches = 19u,
     .params = s600__prog_leaky_relu_8_params, .nparams = 1,
+    .reloc = s600__prog_leaky_relu_8_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_leaky_relu_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -43593,12 +47675,21 @@ static const s600_patch_t s600__prog_leaky_relu_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_leaky_relu_16_params[1] = { 60308u };
+static const s600_reloc_t s600__prog_leaky_relu_16_reloc[6] = {
+    { 7152u, 0u },
+    { 8680u, 0u },
+    { 60180u, 0u },
+    { 60196u, 1u },
+    { 60436u, 0u },
+    { 60452u, 1u },
+};
 static const vpu_prog_t s600__prog_leaky_relu_16 = {
     .n = 16, .img_off = 61440u, .img_len = 61440u,
     .blob = s600__prog_leaky_relu_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_leaky_relu_16_bufs, .nbuf = 2,
     .patches = s600__prog_leaky_relu_16_patches, .npatches = 19u,
     .params = s600__prog_leaky_relu_16_params, .nparams = 1,
+    .reloc = s600__prog_leaky_relu_16_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_leaky_relu_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -43666,12 +47757,21 @@ static const s600_patch_t s600__prog_leaky_relu_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_leaky_relu_32_params[1] = { 59540u };
+static const s600_reloc_t s600__prog_leaky_relu_32_reloc[6] = {
+    { 7528u, 0u },
+    { 8376u, 0u },
+    { 59412u, 0u },
+    { 59428u, 1u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+};
 static const vpu_prog_t s600__prog_leaky_relu_32 = {
     .n = 32, .img_off = 122880u, .img_len = 61440u,
     .blob = s600__prog_leaky_relu_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_leaky_relu_32_bufs, .nbuf = 2,
     .patches = s600__prog_leaky_relu_32_patches, .npatches = 19u,
     .params = s600__prog_leaky_relu_32_params, .nparams = 1,
+    .reloc = s600__prog_leaky_relu_32_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_leaky_relu_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -43739,12 +47839,21 @@ static const s600_patch_t s600__prog_leaky_relu_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_leaky_relu_64_params[1] = { 59540u };
+static const s600_reloc_t s600__prog_leaky_relu_64_reloc[6] = {
+    { 7608u, 0u },
+    { 8672u, 0u },
+    { 59412u, 0u },
+    { 59428u, 1u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+};
 static const vpu_prog_t s600__prog_leaky_relu_64 = {
     .n = 64, .img_off = 184320u, .img_len = 61440u,
     .blob = s600__prog_leaky_relu_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_leaky_relu_64_bufs, .nbuf = 2,
     .patches = s600__prog_leaky_relu_64_patches, .npatches = 19u,
     .params = s600__prog_leaky_relu_64_params, .nparams = 1,
+    .reloc = s600__prog_leaky_relu_64_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_leaky_relu_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -43812,12 +47921,21 @@ static const s600_patch_t s600__prog_leaky_relu_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_leaky_relu_128_params[1] = { 59796u };
+static const s600_reloc_t s600__prog_leaky_relu_128_reloc[6] = {
+    { 7752u, 0u },
+    { 9248u, 0u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+    { 59924u, 0u },
+    { 59940u, 1u },
+};
 static const vpu_prog_t s600__prog_leaky_relu_128 = {
     .n = 128, .img_off = 245760u, .img_len = 61440u,
     .blob = s600__prog_leaky_relu_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_leaky_relu_128_bufs, .nbuf = 2,
     .patches = s600__prog_leaky_relu_128_patches, .npatches = 19u,
     .params = s600__prog_leaky_relu_128_params, .nparams = 1,
+    .reloc = s600__prog_leaky_relu_128_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_leaky_relu_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -43885,12 +48003,21 @@ static const s600_patch_t s600__prog_leaky_relu_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_leaky_relu_256_params[1] = { 58772u };
+static const s600_reloc_t s600__prog_leaky_relu_256_reloc[6] = {
+    { 7752u, 0u },
+    { 9248u, 0u },
+    { 58644u, 0u },
+    { 58660u, 1u },
+    { 58900u, 0u },
+    { 58916u, 1u },
+};
 static const vpu_prog_t s600__prog_leaky_relu_256 = {
     .n = 256, .img_off = 307200u, .img_len = 61440u,
     .blob = s600__prog_leaky_relu_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_leaky_relu_256_bufs, .nbuf = 2,
     .patches = s600__prog_leaky_relu_256_patches, .npatches = 19u,
     .params = s600__prog_leaky_relu_256_params, .nparams = 1,
+    .reloc = s600__prog_leaky_relu_256_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_leaky_relu_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -43958,12 +48085,21 @@ static const s600_patch_t s600__prog_leaky_relu_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_leaky_relu_512_params[1] = { 58004u };
+static const s600_reloc_t s600__prog_leaky_relu_512_reloc[6] = {
+    { 8008u, 0u },
+    { 9504u, 0u },
+    { 57876u, 0u },
+    { 57892u, 1u },
+    { 58132u, 0u },
+    { 58148u, 1u },
+};
 static const vpu_prog_t s600__prog_leaky_relu_512 = {
     .n = 512, .img_off = 368640u, .img_len = 61440u,
     .blob = s600__prog_leaky_relu_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_leaky_relu_512_bufs, .nbuf = 2,
     .patches = s600__prog_leaky_relu_512_patches, .npatches = 19u,
     .params = s600__prog_leaky_relu_512_params, .nparams = 1,
+    .reloc = s600__prog_leaky_relu_512_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_leaky_relu_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -44031,12 +48167,21 @@ static const s600_patch_t s600__prog_leaky_relu_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_leaky_relu_1024_params[1] = { 53908u };
+static const s600_reloc_t s600__prog_leaky_relu_1024_reloc[6] = {
+    { 8008u, 0u },
+    { 9504u, 0u },
+    { 53780u, 0u },
+    { 53796u, 1u },
+    { 54036u, 0u },
+    { 54052u, 1u },
+};
 static const vpu_prog_t s600__prog_leaky_relu_1024 = {
     .n = 1024, .img_off = 430080u, .img_len = 57344u,
     .blob = s600__prog_leaky_relu_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_leaky_relu_1024_bufs, .nbuf = 2,
     .patches = s600__prog_leaky_relu_1024_patches, .npatches = 19u,
     .params = s600__prog_leaky_relu_1024_params, .nparams = 1,
+    .reloc = s600__prog_leaky_relu_1024_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_leaky_relu_buckets[8] = {
     s600__prog_leaky_relu_8,
@@ -44052,7 +48197,8 @@ const s600_kernel_t s600_kernel_vpu_leaky_relu = {
     "vpu_leaky_relu",
     s600__prog_leaky_relu_1024_blob, (size_t)1176u,
     s600__prog_img_leaky_relu, (size_t)57344u,
-    s600__prog_leaky_relu_1024_bufs, 2, s600__prog_leaky_relu_1024_patches, 19
+    s600__prog_leaky_relu_1024_bufs, 2, s600__prog_leaky_relu_1024_patches, 19,
+    s600__prog_leaky_relu_1024_reloc, 6u,
 };
 
 /* ---- program op log ---- */
@@ -46168,12 +50314,89 @@ static const s600_patch_t s600__prog_log_8_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_log_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_log_8_reloc[74] = {
+    { 7008u, 0u },
+    { 8024u, 0u },
+    { 8656u, 0u },
+    { 9288u, 0u },
+    { 10240u, 0u },
+    { 11256u, 0u },
+    { 11888u, 0u },
+    { 12520u, 0u },
+    { 13152u, 0u },
+    { 13336u, 0u },
+    { 14736u, 0u },
+    { 16712u, 0u },
+    { 17376u, 0u },
+    { 19432u, 0u },
+    { 20096u, 0u },
+    { 20728u, 0u },
+    { 21680u, 0u },
+    { 22696u, 0u },
+    { 23328u, 0u },
+    { 23960u, 0u },
+    { 24592u, 0u },
+    { 25224u, 0u },
+    { 26176u, 0u },
+    { 26840u, 0u },
+    { 27472u, 0u },
+    { 28104u, 0u },
+    { 28736u, 0u },
+    { 29368u, 0u },
+    { 82964u, 0u },
+    { 82980u, 1u },
+    { 83220u, 0u },
+    { 83236u, 1u },
+    { 83476u, 0u },
+    { 83492u, 1u },
+    { 83732u, 0u },
+    { 83748u, 1u },
+    { 83988u, 0u },
+    { 84004u, 1u },
+    { 84244u, 0u },
+    { 84260u, 1u },
+    { 84500u, 0u },
+    { 84516u, 1u },
+    { 84756u, 0u },
+    { 84772u, 1u },
+    { 85012u, 0u },
+    { 85028u, 1u },
+    { 85268u, 0u },
+    { 85284u, 1u },
+    { 85524u, 0u },
+    { 85540u, 1u },
+    { 85780u, 0u },
+    { 85796u, 1u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+    { 86548u, 0u },
+    { 86564u, 1u },
+    { 86804u, 0u },
+    { 86820u, 1u },
+    { 87060u, 0u },
+    { 87076u, 1u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87572u, 0u },
+    { 87588u, 1u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+};
 static const vpu_prog_t s600__prog_log_8 = {
     .n = 8, .img_off = 0u, .img_len = 90112u,
     .blob = s600__prog_log_8_blob, .blob_len = 1288u,
     .bufs = s600__prog_log_8_bufs, .nbuf = 3,
     .patches = s600__prog_log_8_patches, .npatches = 24u,
     .params = s600__prog_log_8_params, .nparams = 0,
+    .reloc = s600__prog_log_8_reloc, .nreloc = 74u,
 };
 static const uint64_t s600__prog_log_16_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -46251,12 +50474,89 @@ static const s600_patch_t s600__prog_log_16_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_log_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_log_16_reloc[74] = {
+    { 7152u, 0u },
+    { 8456u, 0u },
+    { 9376u, 0u },
+    { 10296u, 0u },
+    { 11536u, 0u },
+    { 12840u, 0u },
+    { 13760u, 0u },
+    { 14680u, 0u },
+    { 15600u, 0u },
+    { 15912u, 0u },
+    { 17760u, 0u },
+    { 20024u, 0u },
+    { 20976u, 0u },
+    { 23464u, 0u },
+    { 24416u, 0u },
+    { 25336u, 0u },
+    { 26576u, 0u },
+    { 27880u, 0u },
+    { 28800u, 0u },
+    { 29720u, 0u },
+    { 30640u, 0u },
+    { 31560u, 0u },
+    { 32800u, 0u },
+    { 33752u, 0u },
+    { 34672u, 0u },
+    { 35592u, 0u },
+    { 36512u, 0u },
+    { 37432u, 0u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+    { 96532u, 0u },
+    { 96548u, 1u },
+    { 96788u, 0u },
+    { 96804u, 1u },
+};
 static const vpu_prog_t s600__prog_log_16 = {
     .n = 16, .img_off = 90112u, .img_len = 98304u,
     .blob = s600__prog_log_16_blob, .blob_len = 1288u,
     .bufs = s600__prog_log_16_bufs, .nbuf = 3,
     .patches = s600__prog_log_16_patches, .npatches = 24u,
     .params = s600__prog_log_16_params, .nparams = 0,
+    .reloc = s600__prog_log_16_reloc, .nreloc = 74u,
 };
 static const uint64_t s600__prog_log_32_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -46334,12 +50634,91 @@ static const s600_patch_t s600__prog_log_32_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_log_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_log_32_reloc[76] = {
+    { 7528u, 0u },
+    { 8720u, 0u },
+    { 9208u, 0u },
+    { 9696u, 0u },
+    { 10504u, 0u },
+    { 11376u, 0u },
+    { 11864u, 0u },
+    { 12352u, 0u },
+    { 12840u, 0u },
+    { 12960u, 0u },
+    { 14136u, 0u },
+    { 15968u, 0u },
+    { 16488u, 0u },
+    { 18328u, 0u },
+    { 18848u, 0u },
+    { 19336u, 0u },
+    { 20144u, 0u },
+    { 21016u, 0u },
+    { 21504u, 0u },
+    { 21992u, 0u },
+    { 22480u, 0u },
+    { 22968u, 0u },
+    { 23776u, 0u },
+    { 24296u, 0u },
+    { 24784u, 0u },
+    { 25272u, 0u },
+    { 25760u, 0u },
+    { 26248u, 0u },
+    { 79380u, 0u },
+    { 79396u, 1u },
+    { 79636u, 0u },
+    { 79652u, 1u },
+    { 79892u, 0u },
+    { 79908u, 1u },
+    { 80148u, 0u },
+    { 80164u, 1u },
+    { 80404u, 0u },
+    { 80420u, 1u },
+    { 80660u, 0u },
+    { 80676u, 1u },
+    { 80916u, 0u },
+    { 80932u, 1u },
+    { 81172u, 0u },
+    { 81188u, 1u },
+    { 81428u, 0u },
+    { 81444u, 1u },
+    { 81684u, 0u },
+    { 81700u, 1u },
+    { 81940u, 0u },
+    { 81956u, 1u },
+    { 82196u, 0u },
+    { 82212u, 1u },
+    { 82452u, 0u },
+    { 82468u, 1u },
+    { 82708u, 0u },
+    { 82724u, 1u },
+    { 82964u, 0u },
+    { 82980u, 1u },
+    { 83220u, 0u },
+    { 83236u, 1u },
+    { 83476u, 0u },
+    { 83492u, 1u },
+    { 83732u, 0u },
+    { 83748u, 1u },
+    { 83988u, 0u },
+    { 84004u, 1u },
+    { 84244u, 0u },
+    { 84260u, 1u },
+    { 84500u, 0u },
+    { 84516u, 1u },
+    { 84756u, 0u },
+    { 84772u, 1u },
+    { 85012u, 0u },
+    { 85028u, 1u },
+    { 85268u, 0u },
+    { 85284u, 1u },
+};
 static const vpu_prog_t s600__prog_log_32 = {
     .n = 32, .img_off = 188416u, .img_len = 86016u,
     .blob = s600__prog_log_32_blob, .blob_len = 1288u,
     .bufs = s600__prog_log_32_bufs, .nbuf = 3,
     .patches = s600__prog_log_32_patches, .npatches = 24u,
     .params = s600__prog_log_32_params, .nparams = 0,
+    .reloc = s600__prog_log_32_reloc, .nreloc = 76u,
 };
 static const uint64_t s600__prog_log_64_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -46417,12 +50796,91 @@ static const s600_patch_t s600__prog_log_64_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_log_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_log_64_reloc[76] = {
+    { 7608u, 0u },
+    { 8944u, 0u },
+    { 9576u, 0u },
+    { 10208u, 0u },
+    { 11160u, 0u },
+    { 12176u, 0u },
+    { 12808u, 0u },
+    { 13440u, 0u },
+    { 14072u, 0u },
+    { 14256u, 0u },
+    { 15656u, 0u },
+    { 17632u, 0u },
+    { 18296u, 0u },
+    { 20352u, 0u },
+    { 21016u, 0u },
+    { 21648u, 0u },
+    { 22600u, 0u },
+    { 23616u, 0u },
+    { 24248u, 0u },
+    { 24880u, 0u },
+    { 25512u, 0u },
+    { 26144u, 0u },
+    { 27096u, 0u },
+    { 27760u, 0u },
+    { 28392u, 0u },
+    { 29024u, 0u },
+    { 29656u, 0u },
+    { 30288u, 0u },
+    { 83220u, 0u },
+    { 83236u, 1u },
+    { 83476u, 0u },
+    { 83492u, 1u },
+    { 83732u, 0u },
+    { 83748u, 1u },
+    { 83988u, 0u },
+    { 84004u, 1u },
+    { 84244u, 0u },
+    { 84260u, 1u },
+    { 84500u, 0u },
+    { 84516u, 1u },
+    { 84756u, 0u },
+    { 84772u, 1u },
+    { 85012u, 0u },
+    { 85028u, 1u },
+    { 85268u, 0u },
+    { 85284u, 1u },
+    { 85524u, 0u },
+    { 85540u, 1u },
+    { 85780u, 0u },
+    { 85796u, 1u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+    { 86548u, 0u },
+    { 86564u, 1u },
+    { 86804u, 0u },
+    { 86820u, 1u },
+    { 87060u, 0u },
+    { 87076u, 1u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87572u, 0u },
+    { 87588u, 1u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+};
 static const vpu_prog_t s600__prog_log_64 = {
     .n = 64, .img_off = 274432u, .img_len = 90112u,
     .blob = s600__prog_log_64_blob, .blob_len = 1288u,
     .bufs = s600__prog_log_64_bufs, .nbuf = 3,
     .patches = s600__prog_log_64_patches, .npatches = 24u,
     .params = s600__prog_log_64_params, .nparams = 0,
+    .reloc = s600__prog_log_64_reloc, .nreloc = 76u,
 };
 static const uint64_t s600__prog_log_128_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -46500,12 +50958,91 @@ static const s600_patch_t s600__prog_log_128_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_log_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_log_128_reloc[76] = {
+    { 7752u, 0u },
+    { 9376u, 0u },
+    { 10296u, 0u },
+    { 11216u, 0u },
+    { 12456u, 0u },
+    { 13760u, 0u },
+    { 14680u, 0u },
+    { 15600u, 0u },
+    { 16520u, 0u },
+    { 16832u, 0u },
+    { 18680u, 0u },
+    { 20944u, 0u },
+    { 21896u, 0u },
+    { 24384u, 0u },
+    { 25336u, 0u },
+    { 26256u, 0u },
+    { 27496u, 0u },
+    { 28800u, 0u },
+    { 29720u, 0u },
+    { 30640u, 0u },
+    { 31560u, 0u },
+    { 32480u, 0u },
+    { 33720u, 0u },
+    { 34672u, 0u },
+    { 35592u, 0u },
+    { 36512u, 0u },
+    { 37432u, 0u },
+    { 38352u, 0u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+    { 96532u, 0u },
+    { 96548u, 1u },
+    { 96788u, 0u },
+    { 96804u, 1u },
+};
 static const vpu_prog_t s600__prog_log_128 = {
     .n = 128, .img_off = 364544u, .img_len = 98304u,
     .blob = s600__prog_log_128_blob, .blob_len = 1288u,
     .bufs = s600__prog_log_128_bufs, .nbuf = 3,
     .patches = s600__prog_log_128_patches, .npatches = 24u,
     .params = s600__prog_log_128_params, .nparams = 0,
+    .reloc = s600__prog_log_128_reloc, .nreloc = 76u,
 };
 static const uint64_t s600__prog_log_256_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -46583,12 +51120,91 @@ static const s600_patch_t s600__prog_log_256_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_log_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_log_256_reloc[76] = {
+    { 7752u, 0u },
+    { 9376u, 0u },
+    { 10296u, 0u },
+    { 11216u, 0u },
+    { 12456u, 0u },
+    { 13760u, 0u },
+    { 14680u, 0u },
+    { 15600u, 0u },
+    { 16520u, 0u },
+    { 16832u, 0u },
+    { 18680u, 0u },
+    { 20944u, 0u },
+    { 21896u, 0u },
+    { 24384u, 0u },
+    { 25336u, 0u },
+    { 26256u, 0u },
+    { 27496u, 0u },
+    { 28800u, 0u },
+    { 29720u, 0u },
+    { 30640u, 0u },
+    { 31560u, 0u },
+    { 32480u, 0u },
+    { 33720u, 0u },
+    { 34672u, 0u },
+    { 35592u, 0u },
+    { 36512u, 0u },
+    { 37432u, 0u },
+    { 38352u, 0u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+};
 static const vpu_prog_t s600__prog_log_256 = {
     .n = 256, .img_off = 462848u, .img_len = 98304u,
     .blob = s600__prog_log_256_blob, .blob_len = 1288u,
     .bufs = s600__prog_log_256_bufs, .nbuf = 3,
     .patches = s600__prog_log_256_patches, .npatches = 24u,
     .params = s600__prog_log_256_params, .nparams = 0,
+    .reloc = s600__prog_log_256_reloc, .nreloc = 76u,
 };
 static const uint64_t s600__prog_log_512_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -46666,12 +51282,91 @@ static const s600_patch_t s600__prog_log_512_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_log_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_log_512_reloc[76] = {
+    { 8008u, 0u },
+    { 9632u, 0u },
+    { 10552u, 0u },
+    { 11472u, 0u },
+    { 12712u, 0u },
+    { 14016u, 0u },
+    { 14936u, 0u },
+    { 15856u, 0u },
+    { 16776u, 0u },
+    { 17088u, 0u },
+    { 18936u, 0u },
+    { 21200u, 0u },
+    { 22152u, 0u },
+    { 24640u, 0u },
+    { 25592u, 0u },
+    { 26512u, 0u },
+    { 27752u, 0u },
+    { 29056u, 0u },
+    { 29976u, 0u },
+    { 30896u, 0u },
+    { 31816u, 0u },
+    { 32736u, 0u },
+    { 33976u, 0u },
+    { 34928u, 0u },
+    { 35848u, 0u },
+    { 36768u, 0u },
+    { 37688u, 0u },
+    { 38608u, 0u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+};
 static const vpu_prog_t s600__prog_log_512 = {
     .n = 512, .img_off = 561152u, .img_len = 98304u,
     .blob = s600__prog_log_512_blob, .blob_len = 1288u,
     .bufs = s600__prog_log_512_bufs, .nbuf = 3,
     .patches = s600__prog_log_512_patches, .npatches = 24u,
     .params = s600__prog_log_512_params, .nparams = 0,
+    .reloc = s600__prog_log_512_reloc, .nreloc = 76u,
 };
 static const uint64_t s600__prog_log_1024_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -46749,12 +51444,89 @@ static const s600_patch_t s600__prog_log_1024_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_log_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_log_1024_reloc[74] = {
+    { 8008u, 0u },
+    { 9632u, 0u },
+    { 10552u, 0u },
+    { 11472u, 0u },
+    { 12712u, 0u },
+    { 14016u, 0u },
+    { 14936u, 0u },
+    { 15856u, 0u },
+    { 16776u, 0u },
+    { 17088u, 0u },
+    { 18936u, 0u },
+    { 21200u, 0u },
+    { 22152u, 0u },
+    { 24640u, 0u },
+    { 25592u, 0u },
+    { 26512u, 0u },
+    { 27752u, 0u },
+    { 29408u, 0u },
+    { 30328u, 0u },
+    { 31248u, 0u },
+    { 32168u, 0u },
+    { 33088u, 0u },
+    { 34008u, 0u },
+    { 34928u, 0u },
+    { 35848u, 0u },
+    { 36768u, 0u },
+    { 37688u, 0u },
+    { 38608u, 0u },
+    { 84244u, 0u },
+    { 84260u, 1u },
+    { 84500u, 0u },
+    { 84516u, 1u },
+    { 84756u, 0u },
+    { 84772u, 1u },
+    { 85012u, 0u },
+    { 85028u, 1u },
+    { 85268u, 0u },
+    { 85284u, 1u },
+    { 85524u, 0u },
+    { 85540u, 1u },
+    { 85780u, 0u },
+    { 85796u, 1u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+    { 86548u, 0u },
+    { 86564u, 1u },
+    { 86804u, 0u },
+    { 86820u, 1u },
+    { 87060u, 0u },
+    { 87076u, 1u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87572u, 0u },
+    { 87588u, 1u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+};
 static const vpu_prog_t s600__prog_log_1024 = {
     .n = 1024, .img_off = 659456u, .img_len = 90112u,
     .blob = s600__prog_log_1024_blob, .blob_len = 1288u,
     .bufs = s600__prog_log_1024_bufs, .nbuf = 3,
     .patches = s600__prog_log_1024_patches, .npatches = 24u,
     .params = s600__prog_log_1024_params, .nparams = 0,
+    .reloc = s600__prog_log_1024_reloc, .nreloc = 74u,
 };
 static const vpu_prog_t s600__prog_log_buckets[8] = {
     s600__prog_log_8,
@@ -46770,7 +51542,8 @@ const s600_kernel_t s600_kernel_vpu_log = {
     "vpu_log",
     s600__prog_log_1024_blob, (size_t)1288u,
     s600__prog_img_log, (size_t)90112u,
-    s600__prog_log_1024_bufs, 3, s600__prog_log_1024_patches, 24
+    s600__prog_log_1024_bufs, 3, s600__prog_log_1024_patches, 24,
+    s600__prog_log_1024_reloc, 74u,
 };
 
 /* ---- program op mod ---- */
@@ -48953,12 +53726,51 @@ static const s600_patch_t s600__prog_mod_8_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_mod_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_mod_8_reloc[36] = {
+    { 7944u, 0u },
+    { 9280u, 0u },
+    { 11304u, 0u },
+    { 11856u, 0u },
+    { 12768u, 0u },
+    { 12800u, 0u },
+    { 13904u, 0u },
+    { 14520u, 0u },
+    { 15888u, 0u },
+    { 16520u, 0u },
+    { 17152u, 0u },
+    { 17784u, 0u },
+    { 109332u, 0u },
+    { 109348u, 1u },
+    { 109588u, 0u },
+    { 109604u, 1u },
+    { 109844u, 0u },
+    { 109860u, 1u },
+    { 110356u, 0u },
+    { 110372u, 1u },
+    { 110612u, 0u },
+    { 110628u, 1u },
+    { 111124u, 0u },
+    { 111140u, 1u },
+    { 111636u, 0u },
+    { 111652u, 1u },
+    { 111892u, 0u },
+    { 111908u, 1u },
+    { 112148u, 0u },
+    { 112164u, 1u },
+    { 112404u, 0u },
+    { 112420u, 1u },
+    { 112660u, 0u },
+    { 112676u, 1u },
+    { 112916u, 0u },
+    { 112932u, 1u },
+};
 static const vpu_prog_t s600__prog_mod_8 = {
     .n = 8, .img_off = 0u, .img_len = 114688u,
     .blob = s600__prog_mod_8_blob, .blob_len = 1288u,
     .bufs = s600__prog_mod_8_bufs, .nbuf = 3,
     .patches = s600__prog_mod_8_patches, .npatches = 24u,
     .params = s600__prog_mod_8_params, .nparams = 0,
+    .reloc = s600__prog_mod_8_reloc, .nreloc = 36u,
 };
 static const uint64_t s600__prog_mod_16_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -49045,12 +53857,51 @@ static const s600_patch_t s600__prog_mod_16_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_mod_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_mod_16_reloc[36] = {
+    { 9200u, 0u },
+    { 10792u, 0u },
+    { 13952u, 0u },
+    { 14472u, 0u },
+    { 14504u, 0u },
+    { 15224u, 0u },
+    { 17472u, 0u },
+    { 18392u, 0u },
+    { 19600u, 0u },
+    { 21336u, 0u },
+    { 22256u, 0u },
+    { 23176u, 0u },
+    { 98324u, 0u },
+    { 98340u, 1u },
+    { 98580u, 0u },
+    { 98596u, 1u },
+    { 98836u, 0u },
+    { 98852u, 1u },
+    { 99348u, 0u },
+    { 99364u, 1u },
+    { 99860u, 0u },
+    { 99876u, 1u },
+    { 100372u, 0u },
+    { 100388u, 1u },
+    { 100628u, 0u },
+    { 100644u, 1u },
+    { 100884u, 0u },
+    { 100900u, 1u },
+    { 101140u, 0u },
+    { 101156u, 1u },
+    { 101396u, 0u },
+    { 101412u, 1u },
+    { 101652u, 0u },
+    { 101668u, 1u },
+    { 101908u, 0u },
+    { 101924u, 1u },
+};
 static const vpu_prog_t s600__prog_mod_16 = {
     .n = 16, .img_off = 114688u, .img_len = 102400u,
     .blob = s600__prog_mod_16_blob, .blob_len = 1408u,
     .bufs = s600__prog_mod_16_bufs, .nbuf = 4,
     .patches = s600__prog_mod_16_patches, .npatches = 29u,
     .params = s600__prog_mod_16_params, .nparams = 0,
+    .reloc = s600__prog_mod_16_reloc, .nreloc = 36u,
 };
 static const uint64_t s600__prog_mod_32_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -49128,12 +53979,51 @@ static const s600_patch_t s600__prog_mod_32_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_mod_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_mod_32_reloc[36] = {
+    { 7656u, 0u },
+    { 9200u, 0u },
+    { 10080u, 0u },
+    { 10928u, 0u },
+    { 10960u, 0u },
+    { 11104u, 0u },
+    { 11952u, 0u },
+    { 12440u, 0u },
+    { 12928u, 0u },
+    { 13784u, 0u },
+    { 14272u, 0u },
+    { 14760u, 0u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+};
 static const vpu_prog_t s600__prog_mod_32 = {
     .n = 32, .img_off = 217088u, .img_len = 94208u,
     .blob = s600__prog_mod_32_blob, .blob_len = 1288u,
     .bufs = s600__prog_mod_32_bufs, .nbuf = 3,
     .patches = s600__prog_mod_32_patches, .npatches = 24u,
     .params = s600__prog_mod_32_params, .nparams = 0,
+    .reloc = s600__prog_mod_32_reloc, .nreloc = 36u,
 };
 static const uint64_t s600__prog_mod_64_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -49211,12 +54101,51 @@ static const s600_patch_t s600__prog_mod_64_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_mod_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_mod_64_reloc[36] = {
+    { 7800u, 0u },
+    { 9488u, 0u },
+    { 10584u, 0u },
+    { 11504u, 0u },
+    { 11536u, 0u },
+    { 11744u, 0u },
+    { 12808u, 0u },
+    { 13440u, 0u },
+    { 14072u, 0u },
+    { 15152u, 0u },
+    { 15784u, 0u },
+    { 16416u, 0u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+};
 static const vpu_prog_t s600__prog_mod_64 = {
     .n = 64, .img_off = 311296u, .img_len = 98304u,
     .blob = s600__prog_mod_64_blob, .blob_len = 1288u,
     .bufs = s600__prog_mod_64_bufs, .nbuf = 3,
     .patches = s600__prog_mod_64_patches, .npatches = 24u,
     .params = s600__prog_mod_64_params, .nparams = 0,
+    .reloc = s600__prog_mod_64_reloc, .nreloc = 36u,
 };
 static const uint64_t s600__prog_mod_128_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -49294,12 +54223,51 @@ static const s600_patch_t s600__prog_mod_128_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_mod_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_mod_128_reloc[36] = {
+    { 8088u, 0u },
+    { 10064u, 0u },
+    { 11592u, 0u },
+    { 12656u, 0u },
+    { 12688u, 0u },
+    { 13024u, 0u },
+    { 14520u, 0u },
+    { 15440u, 0u },
+    { 16360u, 0u },
+    { 17888u, 0u },
+    { 18808u, 0u },
+    { 19728u, 0u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+    { 96532u, 0u },
+    { 96548u, 1u },
+    { 96788u, 0u },
+    { 96804u, 1u },
+    { 97044u, 0u },
+    { 97060u, 1u },
+    { 97300u, 0u },
+    { 97316u, 1u },
+    { 97556u, 0u },
+    { 97572u, 1u },
+};
 static const vpu_prog_t s600__prog_mod_128 = {
     .n = 128, .img_off = 409600u, .img_len = 98304u,
     .blob = s600__prog_mod_128_blob, .blob_len = 1288u,
     .bufs = s600__prog_mod_128_bufs, .nbuf = 3,
     .patches = s600__prog_mod_128_patches, .npatches = 24u,
     .params = s600__prog_mod_128_params, .nparams = 0,
+    .reloc = s600__prog_mod_128_reloc, .nreloc = 36u,
 };
 static const uint64_t s600__prog_mod_256_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -49377,12 +54345,51 @@ static const s600_patch_t s600__prog_mod_256_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_mod_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_mod_256_reloc[36] = {
+    { 8088u, 0u },
+    { 10064u, 0u },
+    { 11592u, 0u },
+    { 12800u, 0u },
+    { 12832u, 0u },
+    { 13168u, 0u },
+    { 14664u, 0u },
+    { 15584u, 0u },
+    { 16504u, 0u },
+    { 18032u, 0u },
+    { 18952u, 0u },
+    { 19872u, 0u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+    { 96532u, 0u },
+    { 96548u, 1u },
+    { 96788u, 0u },
+    { 96804u, 1u },
+};
 static const vpu_prog_t s600__prog_mod_256 = {
     .n = 256, .img_off = 507904u, .img_len = 98304u,
     .blob = s600__prog_mod_256_blob, .blob_len = 1288u,
     .bufs = s600__prog_mod_256_bufs, .nbuf = 3,
     .patches = s600__prog_mod_256_patches, .npatches = 24u,
     .params = s600__prog_mod_256_params, .nparams = 0,
+    .reloc = s600__prog_mod_256_reloc, .nreloc = 36u,
 };
 static const uint64_t s600__prog_mod_512_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -49460,12 +54467,51 @@ static const s600_patch_t s600__prog_mod_512_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_mod_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_mod_512_reloc[36] = {
+    { 8264u, 0u },
+    { 9888u, 0u },
+    { 12120u, 0u },
+    { 13616u, 0u },
+    { 13648u, 0u },
+    { 13984u, 0u },
+    { 15480u, 0u },
+    { 16400u, 0u },
+    { 17320u, 0u },
+    { 18848u, 0u },
+    { 19768u, 0u },
+    { 20688u, 0u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+};
 static const vpu_prog_t s600__prog_mod_512 = {
     .n = 512, .img_off = 606208u, .img_len = 98304u,
     .blob = s600__prog_mod_512_blob, .blob_len = 1288u,
     .bufs = s600__prog_mod_512_bufs, .nbuf = 3,
     .patches = s600__prog_mod_512_patches, .npatches = 24u,
     .params = s600__prog_mod_512_params, .nparams = 0,
+    .reloc = s600__prog_mod_512_reloc, .nreloc = 36u,
 };
 static const uint64_t s600__prog_mod_1024_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -49543,12 +54589,51 @@ static const s600_patch_t s600__prog_mod_1024_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_mod_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_mod_1024_reloc[36] = {
+    { 8264u, 0u },
+    { 9888u, 0u },
+    { 12120u, 0u },
+    { 13616u, 0u },
+    { 13648u, 0u },
+    { 13984u, 0u },
+    { 15480u, 0u },
+    { 16400u, 0u },
+    { 17320u, 0u },
+    { 18848u, 0u },
+    { 19768u, 0u },
+    { 20688u, 0u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+};
 static const vpu_prog_t s600__prog_mod_1024 = {
     .n = 1024, .img_off = 704512u, .img_len = 94208u,
     .blob = s600__prog_mod_1024_blob, .blob_len = 1288u,
     .bufs = s600__prog_mod_1024_bufs, .nbuf = 3,
     .patches = s600__prog_mod_1024_patches, .npatches = 24u,
     .params = s600__prog_mod_1024_params, .nparams = 0,
+    .reloc = s600__prog_mod_1024_reloc, .nreloc = 36u,
 };
 static const vpu_prog_t s600__prog_mod_buckets[8] = {
     s600__prog_mod_8,
@@ -49564,7 +54649,8 @@ const s600_kernel_t s600_kernel_vpu_mod = {
     "vpu_mod",
     s600__prog_mod_1024_blob, (size_t)1288u,
     s600__prog_img_mod, (size_t)94208u,
-    s600__prog_mod_1024_bufs, 3, s600__prog_mod_1024_patches, 24
+    s600__prog_mod_1024_bufs, 3, s600__prog_mod_1024_patches, 24,
+    s600__prog_mod_1024_reloc, 36u,
 };
 
 /* ---- program op pow ---- */
@@ -52981,12 +58067,93 @@ static const s600_patch_t s600__prog_pow_8_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_8_reloc[78] = {
+    { 7008u, 0u },
+    { 8024u, 0u },
+    { 8656u, 0u },
+    { 9288u, 0u },
+    { 10240u, 0u },
+    { 11256u, 0u },
+    { 11888u, 0u },
+    { 12520u, 0u },
+    { 13152u, 0u },
+    { 13336u, 0u },
+    { 14736u, 0u },
+    { 16712u, 0u },
+    { 17376u, 0u },
+    { 19432u, 0u },
+    { 20096u, 0u },
+    { 20728u, 0u },
+    { 21680u, 0u },
+    { 22696u, 0u },
+    { 23328u, 0u },
+    { 23960u, 0u },
+    { 24592u, 0u },
+    { 25224u, 0u },
+    { 25856u, 0u },
+    { 26808u, 0u },
+    { 28416u, 0u },
+    { 29048u, 0u },
+    { 29680u, 0u },
+    { 30312u, 0u },
+    { 30944u, 0u },
+    { 31576u, 0u },
+    { 85780u, 0u },
+    { 85796u, 1u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+    { 86548u, 0u },
+    { 86564u, 1u },
+    { 86804u, 0u },
+    { 86820u, 1u },
+    { 87060u, 0u },
+    { 87076u, 1u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87572u, 0u },
+    { 87588u, 1u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_8 = {
     .n = 8, .img_off = 0u, .img_len = 94208u,
     .blob = s600__prog_pow_8_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_8_bufs, .nbuf = 4,
     .patches = s600__prog_pow_8_patches, .npatches = 29u,
     .params = s600__prog_pow_8_params, .nparams = 0,
+    .reloc = s600__prog_pow_8_reloc, .nreloc = 78u,
 };
 static const uint64_t s600__prog_pow_16_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53073,12 +58240,93 @@ static const s600_patch_t s600__prog_pow_16_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_16_reloc[78] = {
+    { 7152u, 0u },
+    { 8456u, 0u },
+    { 9376u, 0u },
+    { 10296u, 0u },
+    { 11536u, 0u },
+    { 12840u, 0u },
+    { 13760u, 0u },
+    { 14680u, 0u },
+    { 15600u, 0u },
+    { 15912u, 0u },
+    { 17760u, 0u },
+    { 20024u, 0u },
+    { 20976u, 0u },
+    { 23464u, 0u },
+    { 24416u, 0u },
+    { 25336u, 0u },
+    { 26576u, 0u },
+    { 27880u, 0u },
+    { 28800u, 0u },
+    { 29720u, 0u },
+    { 30640u, 0u },
+    { 31560u, 0u },
+    { 32480u, 0u },
+    { 33720u, 0u },
+    { 35760u, 0u },
+    { 36680u, 0u },
+    { 37600u, 0u },
+    { 38520u, 0u },
+    { 39440u, 0u },
+    { 40360u, 0u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+    { 96532u, 0u },
+    { 96548u, 1u },
+    { 96788u, 0u },
+    { 96804u, 1u },
+    { 97044u, 0u },
+    { 97060u, 1u },
+    { 97300u, 0u },
+    { 97316u, 1u },
+    { 97556u, 0u },
+    { 97572u, 1u },
+    { 97812u, 0u },
+    { 97828u, 1u },
+    { 98068u, 0u },
+    { 98084u, 1u },
+    { 98324u, 0u },
+    { 98340u, 1u },
+    { 98580u, 0u },
+    { 98596u, 1u },
+    { 98836u, 0u },
+    { 98852u, 1u },
+    { 99092u, 0u },
+    { 99108u, 1u },
+    { 99348u, 0u },
+    { 99364u, 1u },
+    { 99604u, 0u },
+    { 99620u, 1u },
+    { 99860u, 0u },
+    { 99876u, 1u },
+    { 100116u, 0u },
+    { 100132u, 1u },
+    { 100372u, 0u },
+    { 100388u, 1u },
+    { 100628u, 0u },
+    { 100644u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_16 = {
     .n = 16, .img_off = 94208u, .img_len = 102400u,
     .blob = s600__prog_pow_16_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_16_bufs, .nbuf = 4,
     .patches = s600__prog_pow_16_patches, .npatches = 29u,
     .params = s600__prog_pow_16_params, .nparams = 0,
+    .reloc = s600__prog_pow_16_reloc, .nreloc = 78u,
 };
 static const uint64_t s600__prog_pow_32_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53165,12 +58413,97 @@ static const s600_patch_t s600__prog_pow_32_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_32_reloc[82] = {
+    { 7528u, 0u },
+    { 8720u, 0u },
+    { 9208u, 0u },
+    { 9696u, 0u },
+    { 10504u, 0u },
+    { 11376u, 0u },
+    { 11864u, 0u },
+    { 12352u, 0u },
+    { 12840u, 0u },
+    { 12960u, 0u },
+    { 14136u, 0u },
+    { 15968u, 0u },
+    { 16488u, 0u },
+    { 18328u, 0u },
+    { 18848u, 0u },
+    { 19336u, 0u },
+    { 20144u, 0u },
+    { 20664u, 0u },
+    { 21152u, 0u },
+    { 21640u, 0u },
+    { 22128u, 0u },
+    { 22616u, 0u },
+    { 23424u, 0u },
+    { 24296u, 0u },
+    { 25104u, 0u },
+    { 26072u, 0u },
+    { 26560u, 0u },
+    { 27048u, 0u },
+    { 27536u, 0u },
+    { 28024u, 0u },
+    { 81940u, 0u },
+    { 81956u, 1u },
+    { 82196u, 0u },
+    { 82212u, 1u },
+    { 82452u, 0u },
+    { 82468u, 1u },
+    { 82708u, 0u },
+    { 82724u, 1u },
+    { 82964u, 0u },
+    { 82980u, 1u },
+    { 83220u, 0u },
+    { 83236u, 1u },
+    { 83476u, 0u },
+    { 83492u, 1u },
+    { 83732u, 0u },
+    { 83748u, 1u },
+    { 83988u, 0u },
+    { 84004u, 1u },
+    { 84244u, 0u },
+    { 84260u, 1u },
+    { 84500u, 0u },
+    { 84516u, 1u },
+    { 84756u, 0u },
+    { 84772u, 1u },
+    { 85012u, 0u },
+    { 85028u, 1u },
+    { 85268u, 0u },
+    { 85284u, 1u },
+    { 85524u, 0u },
+    { 85540u, 1u },
+    { 85780u, 0u },
+    { 85796u, 1u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+    { 86548u, 0u },
+    { 86564u, 1u },
+    { 86804u, 0u },
+    { 86820u, 1u },
+    { 87060u, 0u },
+    { 87076u, 1u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87572u, 0u },
+    { 87588u, 1u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_32 = {
     .n = 32, .img_off = 196608u, .img_len = 90112u,
     .blob = s600__prog_pow_32_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_32_bufs, .nbuf = 4,
     .patches = s600__prog_pow_32_patches, .npatches = 29u,
     .params = s600__prog_pow_32_params, .nparams = 0,
+    .reloc = s600__prog_pow_32_reloc, .nreloc = 82u,
 };
 static const uint64_t s600__prog_pow_64_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53257,12 +58590,97 @@ static const s600_patch_t s600__prog_pow_64_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_64_reloc[82] = {
+    { 7600u, 0u },
+    { 8936u, 0u },
+    { 9568u, 0u },
+    { 10200u, 0u },
+    { 11152u, 0u },
+    { 12168u, 0u },
+    { 12800u, 0u },
+    { 13432u, 0u },
+    { 14064u, 0u },
+    { 14248u, 0u },
+    { 15648u, 0u },
+    { 17624u, 0u },
+    { 18288u, 0u },
+    { 20344u, 0u },
+    { 21008u, 0u },
+    { 21640u, 0u },
+    { 22592u, 0u },
+    { 23256u, 0u },
+    { 23888u, 0u },
+    { 24520u, 0u },
+    { 25152u, 0u },
+    { 25784u, 0u },
+    { 26736u, 0u },
+    { 27752u, 0u },
+    { 28704u, 0u },
+    { 29888u, 0u },
+    { 30520u, 0u },
+    { 31152u, 0u },
+    { 31784u, 0u },
+    { 32416u, 0u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+    { 86548u, 0u },
+    { 86564u, 1u },
+    { 86804u, 0u },
+    { 86820u, 1u },
+    { 87060u, 0u },
+    { 87076u, 1u },
+    { 87316u, 0u },
+    { 87332u, 1u },
+    { 87572u, 0u },
+    { 87588u, 1u },
+    { 87828u, 0u },
+    { 87844u, 1u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_64 = {
     .n = 64, .img_off = 286720u, .img_len = 94208u,
     .blob = s600__prog_pow_64_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_64_bufs, .nbuf = 4,
     .patches = s600__prog_pow_64_patches, .npatches = 29u,
     .params = s600__prog_pow_64_params, .nparams = 0,
+    .reloc = s600__prog_pow_64_reloc, .nreloc = 82u,
 };
 static const uint64_t s600__prog_pow_128_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53349,12 +58767,97 @@ static const s600_patch_t s600__prog_pow_128_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_128_reloc[82] = {
+    { 7744u, 0u },
+    { 9368u, 0u },
+    { 10288u, 0u },
+    { 11208u, 0u },
+    { 12448u, 0u },
+    { 13752u, 0u },
+    { 14672u, 0u },
+    { 15592u, 0u },
+    { 16512u, 0u },
+    { 16824u, 0u },
+    { 18672u, 0u },
+    { 20936u, 0u },
+    { 21888u, 0u },
+    { 24376u, 0u },
+    { 25328u, 0u },
+    { 26248u, 0u },
+    { 27488u, 0u },
+    { 28440u, 0u },
+    { 29360u, 0u },
+    { 30280u, 0u },
+    { 31200u, 0u },
+    { 32120u, 0u },
+    { 33360u, 0u },
+    { 34664u, 0u },
+    { 35904u, 0u },
+    { 37520u, 0u },
+    { 38440u, 0u },
+    { 39360u, 0u },
+    { 40280u, 0u },
+    { 41200u, 0u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+    { 96532u, 0u },
+    { 96548u, 1u },
+    { 96788u, 0u },
+    { 96804u, 1u },
+    { 97044u, 0u },
+    { 97060u, 1u },
+    { 97300u, 0u },
+    { 97316u, 1u },
+    { 97556u, 0u },
+    { 97572u, 1u },
+    { 97812u, 0u },
+    { 97828u, 1u },
+    { 98068u, 0u },
+    { 98084u, 1u },
+    { 98324u, 0u },
+    { 98340u, 1u },
+    { 98580u, 0u },
+    { 98596u, 1u },
+    { 98836u, 0u },
+    { 98852u, 1u },
+    { 99092u, 0u },
+    { 99108u, 1u },
+    { 99348u, 0u },
+    { 99364u, 1u },
+    { 99604u, 0u },
+    { 99620u, 1u },
+    { 99860u, 0u },
+    { 99876u, 1u },
+    { 100116u, 0u },
+    { 100132u, 1u },
+    { 100372u, 0u },
+    { 100388u, 1u },
+    { 100628u, 0u },
+    { 100644u, 1u },
+    { 100884u, 0u },
+    { 100900u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_128 = {
     .n = 128, .img_off = 380928u, .img_len = 102400u,
     .blob = s600__prog_pow_128_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_128_bufs, .nbuf = 4,
     .patches = s600__prog_pow_128_patches, .npatches = 29u,
     .params = s600__prog_pow_128_params, .nparams = 0,
+    .reloc = s600__prog_pow_128_reloc, .nreloc = 82u,
 };
 static const uint64_t s600__prog_pow_256_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53441,12 +58944,97 @@ static const s600_patch_t s600__prog_pow_256_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_256_reloc[82] = {
+    { 7744u, 0u },
+    { 9368u, 0u },
+    { 10288u, 0u },
+    { 11208u, 0u },
+    { 12448u, 0u },
+    { 13752u, 0u },
+    { 14672u, 0u },
+    { 15592u, 0u },
+    { 16512u, 0u },
+    { 16824u, 0u },
+    { 18672u, 0u },
+    { 20936u, 0u },
+    { 21888u, 0u },
+    { 24376u, 0u },
+    { 25328u, 0u },
+    { 26248u, 0u },
+    { 27488u, 0u },
+    { 28440u, 0u },
+    { 29360u, 0u },
+    { 30280u, 0u },
+    { 31200u, 0u },
+    { 32120u, 0u },
+    { 33360u, 0u },
+    { 34664u, 0u },
+    { 35904u, 0u },
+    { 37520u, 0u },
+    { 38440u, 0u },
+    { 39360u, 0u },
+    { 40280u, 0u },
+    { 41200u, 0u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+    { 96532u, 0u },
+    { 96548u, 1u },
+    { 96788u, 0u },
+    { 96804u, 1u },
+    { 97044u, 0u },
+    { 97060u, 1u },
+    { 97300u, 0u },
+    { 97316u, 1u },
+    { 97556u, 0u },
+    { 97572u, 1u },
+    { 97812u, 0u },
+    { 97828u, 1u },
+    { 98068u, 0u },
+    { 98084u, 1u },
+    { 98324u, 0u },
+    { 98340u, 1u },
+    { 98580u, 0u },
+    { 98596u, 1u },
+    { 98836u, 0u },
+    { 98852u, 1u },
+    { 99092u, 0u },
+    { 99108u, 1u },
+    { 99348u, 0u },
+    { 99364u, 1u },
+    { 99604u, 0u },
+    { 99620u, 1u },
+    { 99860u, 0u },
+    { 99876u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_256 = {
     .n = 256, .img_off = 483328u, .img_len = 102400u,
     .blob = s600__prog_pow_256_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_256_bufs, .nbuf = 4,
     .patches = s600__prog_pow_256_patches, .npatches = 29u,
     .params = s600__prog_pow_256_params, .nparams = 0,
+    .reloc = s600__prog_pow_256_reloc, .nreloc = 82u,
 };
 static const uint64_t s600__prog_pow_512_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53533,12 +59121,97 @@ static const s600_patch_t s600__prog_pow_512_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_512_reloc[82] = {
+    { 8008u, 0u },
+    { 9632u, 0u },
+    { 10552u, 0u },
+    { 11472u, 0u },
+    { 12712u, 0u },
+    { 14016u, 0u },
+    { 14936u, 0u },
+    { 15856u, 0u },
+    { 16776u, 0u },
+    { 17088u, 0u },
+    { 18936u, 0u },
+    { 21200u, 0u },
+    { 22152u, 0u },
+    { 24640u, 0u },
+    { 25592u, 0u },
+    { 26512u, 0u },
+    { 27752u, 0u },
+    { 28704u, 0u },
+    { 29624u, 0u },
+    { 30544u, 0u },
+    { 31464u, 0u },
+    { 32384u, 0u },
+    { 33624u, 0u },
+    { 34928u, 0u },
+    { 36168u, 0u },
+    { 38048u, 0u },
+    { 38968u, 0u },
+    { 39888u, 0u },
+    { 40808u, 0u },
+    { 41728u, 0u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+    { 94740u, 0u },
+    { 94756u, 1u },
+    { 94996u, 0u },
+    { 95012u, 1u },
+    { 95252u, 0u },
+    { 95268u, 1u },
+    { 95508u, 0u },
+    { 95524u, 1u },
+    { 95764u, 0u },
+    { 95780u, 1u },
+    { 96020u, 0u },
+    { 96036u, 1u },
+    { 96276u, 0u },
+    { 96292u, 1u },
+    { 96532u, 0u },
+    { 96548u, 1u },
+    { 96788u, 0u },
+    { 96804u, 1u },
+    { 97044u, 0u },
+    { 97060u, 1u },
+    { 97300u, 0u },
+    { 97316u, 1u },
+    { 97556u, 0u },
+    { 97572u, 1u },
+    { 97812u, 0u },
+    { 97828u, 1u },
+    { 98068u, 0u },
+    { 98084u, 1u },
+    { 98324u, 0u },
+    { 98340u, 1u },
+    { 98580u, 0u },
+    { 98596u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_512 = {
     .n = 512, .img_off = 585728u, .img_len = 102400u,
     .blob = s600__prog_pow_512_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_512_bufs, .nbuf = 4,
     .patches = s600__prog_pow_512_patches, .npatches = 29u,
     .params = s600__prog_pow_512_params, .nparams = 0,
+    .reloc = s600__prog_pow_512_reloc, .nreloc = 82u,
 };
 static const uint64_t s600__prog_pow_1024_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53625,12 +59298,97 @@ static const s600_patch_t s600__prog_pow_1024_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_1024_reloc[82] = {
+    { 8008u, 0u },
+    { 9632u, 0u },
+    { 10552u, 0u },
+    { 11472u, 0u },
+    { 12712u, 0u },
+    { 14016u, 0u },
+    { 14936u, 0u },
+    { 15856u, 0u },
+    { 16776u, 0u },
+    { 17088u, 0u },
+    { 18936u, 0u },
+    { 21200u, 0u },
+    { 22152u, 0u },
+    { 24640u, 0u },
+    { 25592u, 0u },
+    { 26512u, 0u },
+    { 27752u, 0u },
+    { 28704u, 0u },
+    { 29624u, 0u },
+    { 30544u, 0u },
+    { 31464u, 0u },
+    { 32384u, 0u },
+    { 33624u, 0u },
+    { 35280u, 0u },
+    { 36520u, 0u },
+    { 38048u, 0u },
+    { 38968u, 0u },
+    { 39888u, 0u },
+    { 40808u, 0u },
+    { 41728u, 0u },
+    { 88084u, 0u },
+    { 88100u, 1u },
+    { 88340u, 0u },
+    { 88356u, 1u },
+    { 88596u, 0u },
+    { 88612u, 1u },
+    { 88852u, 0u },
+    { 88868u, 1u },
+    { 89108u, 0u },
+    { 89124u, 1u },
+    { 89364u, 0u },
+    { 89380u, 1u },
+    { 89620u, 0u },
+    { 89636u, 1u },
+    { 89876u, 0u },
+    { 89892u, 1u },
+    { 90132u, 0u },
+    { 90148u, 1u },
+    { 90388u, 0u },
+    { 90404u, 1u },
+    { 90644u, 0u },
+    { 90660u, 1u },
+    { 90900u, 0u },
+    { 90916u, 1u },
+    { 91156u, 0u },
+    { 91172u, 1u },
+    { 91412u, 0u },
+    { 91428u, 1u },
+    { 91668u, 0u },
+    { 91684u, 1u },
+    { 91924u, 0u },
+    { 91940u, 1u },
+    { 92180u, 0u },
+    { 92196u, 1u },
+    { 92436u, 0u },
+    { 92452u, 1u },
+    { 92692u, 0u },
+    { 92708u, 1u },
+    { 92948u, 0u },
+    { 92964u, 1u },
+    { 93204u, 0u },
+    { 93220u, 1u },
+    { 93460u, 0u },
+    { 93476u, 1u },
+    { 93716u, 0u },
+    { 93732u, 1u },
+    { 93972u, 0u },
+    { 93988u, 1u },
+    { 94228u, 0u },
+    { 94244u, 1u },
+    { 94484u, 0u },
+    { 94500u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_1024 = {
     .n = 1024, .img_off = 688128u, .img_len = 98304u,
     .blob = s600__prog_pow_1024_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_1024_bufs, .nbuf = 4,
     .patches = s600__prog_pow_1024_patches, .npatches = 29u,
     .params = s600__prog_pow_1024_params, .nparams = 0,
+    .reloc = s600__prog_pow_1024_reloc, .nreloc = 82u,
 };
 static const uint64_t s600__prog_pow_2048_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53717,12 +59475,97 @@ static const s600_patch_t s600__prog_pow_2048_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_2048_reloc[82] = {
+    { 8008u, 0u },
+    { 9632u, 0u },
+    { 10552u, 0u },
+    { 11472u, 0u },
+    { 13064u, 0u },
+    { 14016u, 0u },
+    { 14936u, 0u },
+    { 15856u, 0u },
+    { 16776u, 0u },
+    { 17088u, 0u },
+    { 18936u, 0u },
+    { 21200u, 0u },
+    { 22152u, 0u },
+    { 24640u, 0u },
+    { 25592u, 0u },
+    { 26512u, 0u },
+    { 27752u, 0u },
+    { 28704u, 0u },
+    { 29624u, 0u },
+    { 30544u, 0u },
+    { 31464u, 0u },
+    { 32384u, 0u },
+    { 33624u, 0u },
+    { 35280u, 0u },
+    { 36520u, 0u },
+    { 38048u, 0u },
+    { 38968u, 0u },
+    { 39888u, 0u },
+    { 40808u, 0u },
+    { 41728u, 0u },
+    { 79892u, 0u },
+    { 79908u, 1u },
+    { 80148u, 0u },
+    { 80164u, 1u },
+    { 80404u, 0u },
+    { 80420u, 1u },
+    { 80660u, 0u },
+    { 80676u, 1u },
+    { 80916u, 0u },
+    { 80932u, 1u },
+    { 81172u, 0u },
+    { 81188u, 1u },
+    { 81428u, 0u },
+    { 81444u, 1u },
+    { 81684u, 0u },
+    { 81700u, 1u },
+    { 81940u, 0u },
+    { 81956u, 1u },
+    { 82196u, 0u },
+    { 82212u, 1u },
+    { 82452u, 0u },
+    { 82468u, 1u },
+    { 82708u, 0u },
+    { 82724u, 1u },
+    { 82964u, 0u },
+    { 82980u, 1u },
+    { 83220u, 0u },
+    { 83236u, 1u },
+    { 83476u, 0u },
+    { 83492u, 1u },
+    { 83732u, 0u },
+    { 83748u, 1u },
+    { 83988u, 0u },
+    { 84004u, 1u },
+    { 84244u, 0u },
+    { 84260u, 1u },
+    { 84500u, 0u },
+    { 84516u, 1u },
+    { 84756u, 0u },
+    { 84772u, 1u },
+    { 85012u, 0u },
+    { 85028u, 1u },
+    { 85268u, 0u },
+    { 85284u, 1u },
+    { 85524u, 0u },
+    { 85540u, 1u },
+    { 85780u, 0u },
+    { 85796u, 1u },
+    { 86036u, 0u },
+    { 86052u, 1u },
+    { 86292u, 0u },
+    { 86308u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_2048 = {
     .n = 2048, .img_off = 786432u, .img_len = 90112u,
     .blob = s600__prog_pow_2048_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_2048_bufs, .nbuf = 4,
     .patches = s600__prog_pow_2048_patches, .npatches = 29u,
     .params = s600__prog_pow_2048_params, .nparams = 0,
+    .reloc = s600__prog_pow_2048_reloc, .nreloc = 82u,
 };
 static const uint64_t s600__prog_pow_3072_blob_w[176] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53809,12 +59652,97 @@ static const s600_patch_t s600__prog_pow_3072_patches[29] = {
     { 4, 776u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_3072_reloc[82] = {
+    { 8008u, 0u },
+    { 9632u, 0u },
+    { 10552u, 0u },
+    { 11472u, 0u },
+    { 13064u, 0u },
+    { 14016u, 0u },
+    { 14936u, 0u },
+    { 15856u, 0u },
+    { 16776u, 0u },
+    { 17088u, 0u },
+    { 18936u, 0u },
+    { 21200u, 0u },
+    { 22152u, 0u },
+    { 24640u, 0u },
+    { 25592u, 0u },
+    { 26512u, 0u },
+    { 27752u, 0u },
+    { 28704u, 0u },
+    { 29624u, 0u },
+    { 30544u, 0u },
+    { 31464u, 0u },
+    { 32384u, 0u },
+    { 33624u, 0u },
+    { 35280u, 0u },
+    { 36520u, 0u },
+    { 38048u, 0u },
+    { 38968u, 0u },
+    { 39888u, 0u },
+    { 40808u, 0u },
+    { 41728u, 0u },
+    { 71700u, 0u },
+    { 71716u, 1u },
+    { 71956u, 0u },
+    { 71972u, 1u },
+    { 72212u, 0u },
+    { 72228u, 1u },
+    { 72468u, 0u },
+    { 72484u, 1u },
+    { 72724u, 0u },
+    { 72740u, 1u },
+    { 72980u, 0u },
+    { 72996u, 1u },
+    { 73236u, 0u },
+    { 73252u, 1u },
+    { 73492u, 0u },
+    { 73508u, 1u },
+    { 73748u, 0u },
+    { 73764u, 1u },
+    { 74004u, 0u },
+    { 74020u, 1u },
+    { 74260u, 0u },
+    { 74276u, 1u },
+    { 74516u, 0u },
+    { 74532u, 1u },
+    { 74772u, 0u },
+    { 74788u, 1u },
+    { 75028u, 0u },
+    { 75044u, 1u },
+    { 75284u, 0u },
+    { 75300u, 1u },
+    { 75540u, 0u },
+    { 75556u, 1u },
+    { 75796u, 0u },
+    { 75812u, 1u },
+    { 76052u, 0u },
+    { 76068u, 1u },
+    { 76308u, 0u },
+    { 76324u, 1u },
+    { 76564u, 0u },
+    { 76580u, 1u },
+    { 76820u, 0u },
+    { 76836u, 1u },
+    { 77076u, 0u },
+    { 77092u, 1u },
+    { 77332u, 0u },
+    { 77348u, 1u },
+    { 77588u, 0u },
+    { 77604u, 1u },
+    { 77844u, 0u },
+    { 77860u, 1u },
+    { 78100u, 0u },
+    { 78116u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_3072 = {
     .n = 3072, .img_off = 876544u, .img_len = 81920u,
     .blob = s600__prog_pow_3072_blob, .blob_len = 1408u,
     .bufs = s600__prog_pow_3072_bufs, .nbuf = 4,
     .patches = s600__prog_pow_3072_patches, .npatches = 29u,
     .params = s600__prog_pow_3072_params, .nparams = 0,
+    .reloc = s600__prog_pow_3072_reloc, .nreloc = 82u,
 };
 static const uint64_t s600__prog_pow_4096_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53892,12 +59820,91 @@ static const s600_patch_t s600__prog_pow_4096_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_4096_reloc[76] = {
+    { 7368u, 0u },
+    { 8640u, 0u },
+    { 9880u, 0u },
+    { 10832u, 0u },
+    { 11752u, 0u },
+    { 12672u, 0u },
+    { 13592u, 0u },
+    { 14512u, 0u },
+    { 15432u, 0u },
+    { 15488u, 0u },
+    { 16120u, 0u },
+    { 16880u, 0u },
+    { 17512u, 0u },
+    { 18432u, 0u },
+    { 18776u, 0u },
+    { 19408u, 0u },
+    { 19752u, 0u },
+    { 20384u, 0u },
+    { 20728u, 0u },
+    { 21360u, 0u },
+    { 21704u, 0u },
+    { 22336u, 0u },
+    { 22680u, 0u },
+    { 23312u, 0u },
+    { 23656u, 0u },
+    { 24288u, 0u },
+    { 24632u, 0u },
+    { 25264u, 0u },
+    { 25608u, 0u },
+    { 26240u, 0u },
+    { 49172u, 0u },
+    { 49188u, 1u },
+    { 49428u, 0u },
+    { 49444u, 1u },
+    { 49684u, 0u },
+    { 49700u, 1u },
+    { 49940u, 0u },
+    { 49956u, 1u },
+    { 50196u, 0u },
+    { 50212u, 1u },
+    { 50452u, 0u },
+    { 50468u, 1u },
+    { 50708u, 0u },
+    { 50724u, 1u },
+    { 50964u, 0u },
+    { 50980u, 1u },
+    { 51220u, 0u },
+    { 51236u, 1u },
+    { 51476u, 0u },
+    { 51492u, 1u },
+    { 51732u, 0u },
+    { 51748u, 1u },
+    { 51988u, 0u },
+    { 52004u, 1u },
+    { 52244u, 0u },
+    { 52260u, 1u },
+    { 52500u, 0u },
+    { 52516u, 1u },
+    { 52756u, 0u },
+    { 52772u, 1u },
+    { 53012u, 0u },
+    { 53028u, 1u },
+    { 53268u, 0u },
+    { 53284u, 1u },
+    { 53524u, 0u },
+    { 53540u, 1u },
+    { 53780u, 0u },
+    { 53796u, 1u },
+    { 54036u, 0u },
+    { 54052u, 1u },
+    { 54292u, 0u },
+    { 54308u, 1u },
+    { 54548u, 0u },
+    { 54564u, 1u },
+    { 54804u, 0u },
+    { 54820u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_4096 = {
     .n = 4096, .img_off = 958464u, .img_len = 57344u,
     .blob = s600__prog_pow_4096_blob, .blob_len = 1288u,
     .bufs = s600__prog_pow_4096_bufs, .nbuf = 3,
     .patches = s600__prog_pow_4096_patches, .npatches = 24u,
     .params = s600__prog_pow_4096_params, .nparams = 0,
+    .reloc = s600__prog_pow_4096_reloc, .nreloc = 76u,
 };
 static const uint64_t s600__prog_pow_6144_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -53975,12 +59982,111 @@ static const s600_patch_t s600__prog_pow_6144_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_6144_reloc[96] = {
+    { 7336u, 0u },
+    { 8288u, 0u },
+    { 9528u, 0u },
+    { 10480u, 0u },
+    { 11400u, 0u },
+    { 12320u, 0u },
+    { 13240u, 0u },
+    { 14160u, 0u },
+    { 15080u, 0u },
+    { 15136u, 0u },
+    { 15768u, 0u },
+    { 15800u, 0u },
+    { 16584u, 0u },
+    { 16616u, 0u },
+    { 17272u, 0u },
+    { 18192u, 0u },
+    { 18536u, 0u },
+    { 18568u, 0u },
+    { 19224u, 0u },
+    { 19568u, 0u },
+    { 19600u, 0u },
+    { 20256u, 0u },
+    { 20600u, 0u },
+    { 20632u, 0u },
+    { 21288u, 0u },
+    { 21632u, 0u },
+    { 21664u, 0u },
+    { 22320u, 0u },
+    { 22664u, 0u },
+    { 22696u, 0u },
+    { 23352u, 0u },
+    { 23696u, 0u },
+    { 23728u, 0u },
+    { 24384u, 0u },
+    { 24728u, 0u },
+    { 24760u, 0u },
+    { 25416u, 0u },
+    { 25760u, 0u },
+    { 25792u, 0u },
+    { 26448u, 0u },
+    { 40980u, 0u },
+    { 40996u, 1u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+    { 41492u, 0u },
+    { 41508u, 1u },
+    { 41748u, 0u },
+    { 41764u, 1u },
+    { 42004u, 0u },
+    { 42020u, 1u },
+    { 42260u, 0u },
+    { 42276u, 1u },
+    { 42516u, 0u },
+    { 42532u, 1u },
+    { 42772u, 0u },
+    { 42788u, 1u },
+    { 43028u, 0u },
+    { 43044u, 1u },
+    { 43284u, 0u },
+    { 43300u, 1u },
+    { 43540u, 0u },
+    { 43556u, 1u },
+    { 43796u, 0u },
+    { 43812u, 1u },
+    { 44052u, 0u },
+    { 44068u, 1u },
+    { 44308u, 0u },
+    { 44324u, 1u },
+    { 44564u, 0u },
+    { 44580u, 1u },
+    { 44820u, 0u },
+    { 44836u, 1u },
+    { 45076u, 0u },
+    { 45092u, 1u },
+    { 45332u, 0u },
+    { 45348u, 1u },
+    { 45588u, 0u },
+    { 45604u, 1u },
+    { 45844u, 0u },
+    { 45860u, 1u },
+    { 46100u, 0u },
+    { 46116u, 1u },
+    { 46356u, 0u },
+    { 46372u, 1u },
+    { 46612u, 0u },
+    { 46628u, 1u },
+    { 46868u, 0u },
+    { 46884u, 1u },
+    { 47124u, 0u },
+    { 47140u, 1u },
+    { 47380u, 0u },
+    { 47396u, 1u },
+    { 47636u, 0u },
+    { 47652u, 1u },
+    { 47892u, 0u },
+    { 47908u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_6144 = {
     .n = 6144, .img_off = 1015808u, .img_len = 49152u,
     .blob = s600__prog_pow_6144_blob, .blob_len = 1288u,
     .bufs = s600__prog_pow_6144_bufs, .nbuf = 3,
     .patches = s600__prog_pow_6144_patches, .npatches = 24u,
     .params = s600__prog_pow_6144_params, .nparams = 0,
+    .reloc = s600__prog_pow_6144_reloc, .nreloc = 96u,
 };
 static const uint64_t s600__prog_pow_8192_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -54050,12 +60156,88 @@ static const s600_patch_t s600__prog_pow_8192_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_8192_reloc[73] = {
+    { 5680u, 0u },
+    { 6088u, 0u },
+    { 6144u, 0u },
+    { 6176u, 0u },
+    { 6256u, 0u },
+    { 6288u, 0u },
+    { 6368u, 0u },
+    { 6424u, 0u },
+    { 6456u, 0u },
+    { 6536u, 0u },
+    { 6592u, 0u },
+    { 6624u, 0u },
+    { 6704u, 0u },
+    { 6760u, 0u },
+    { 6792u, 0u },
+    { 6872u, 0u },
+    { 6928u, 0u },
+    { 6960u, 0u },
+    { 7040u, 0u },
+    { 7096u, 0u },
+    { 7128u, 0u },
+    { 7208u, 0u },
+    { 7264u, 0u },
+    { 7296u, 0u },
+    { 7376u, 0u },
+    { 7432u, 0u },
+    { 7464u, 0u },
+    { 7544u, 0u },
+    { 7600u, 0u },
+    { 7632u, 0u },
+    { 7712u, 0u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15124u, 0u },
+    { 15140u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+    { 15636u, 0u },
+    { 15652u, 1u },
+    { 15892u, 0u },
+    { 15908u, 1u },
+    { 16148u, 0u },
+    { 16164u, 1u },
+    { 16404u, 0u },
+    { 16420u, 1u },
+    { 16660u, 0u },
+    { 16676u, 1u },
+    { 16916u, 0u },
+    { 16932u, 1u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17428u, 0u },
+    { 17444u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+    { 17940u, 0u },
+    { 17956u, 1u },
+    { 18196u, 0u },
+    { 18212u, 1u },
+    { 18452u, 0u },
+    { 18468u, 1u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 18964u, 0u },
+    { 18980u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+    { 19476u, 0u },
+    { 19492u, 1u },
+    { 19732u, 0u },
+    { 19748u, 1u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_8192 = {
     .n = 8192, .img_off = 1064960u, .img_len = 20480u,
     .blob = s600__prog_pow_8192_blob, .blob_len = 1176u,
     .bufs = s600__prog_pow_8192_bufs, .nbuf = 3,
     .patches = s600__prog_pow_8192_patches, .npatches = 20u,
     .params = s600__prog_pow_8192_params, .nparams = 0,
+    .reloc = s600__prog_pow_8192_reloc, .nreloc = 73u,
 };
 static const uint64_t s600__prog_pow_12288_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -54125,12 +60307,121 @@ static const s600_patch_t s600__prog_pow_12288_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_12288_reloc[106] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 6136u, 0u },
+    { 6168u, 0u },
+    { 6248u, 0u },
+    { 6280u, 0u },
+    { 6360u, 0u },
+    { 6392u, 0u },
+    { 6472u, 0u },
+    { 6504u, 0u },
+    { 6584u, 0u },
+    { 6616u, 0u },
+    { 6696u, 0u },
+    { 6728u, 0u },
+    { 6808u, 0u },
+    { 6840u, 0u },
+    { 6920u, 0u },
+    { 6952u, 0u },
+    { 7032u, 0u },
+    { 7064u, 0u },
+    { 7144u, 0u },
+    { 7176u, 0u },
+    { 7256u, 0u },
+    { 7288u, 0u },
+    { 7368u, 0u },
+    { 7400u, 0u },
+    { 7480u, 0u },
+    { 7512u, 0u },
+    { 7592u, 0u },
+    { 7624u, 0u },
+    { 7704u, 0u },
+    { 7736u, 0u },
+    { 7816u, 0u },
+    { 7848u, 0u },
+    { 7928u, 0u },
+    { 7960u, 0u },
+    { 8040u, 0u },
+    { 8072u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 8264u, 0u },
+    { 8296u, 0u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+    { 15636u, 0u },
+    { 15652u, 1u },
+    { 15892u, 0u },
+    { 15908u, 1u },
+    { 16148u, 0u },
+    { 16164u, 1u },
+    { 16404u, 0u },
+    { 16420u, 1u },
+    { 16660u, 0u },
+    { 16676u, 1u },
+    { 16916u, 0u },
+    { 16932u, 1u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17428u, 0u },
+    { 17444u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+    { 17940u, 0u },
+    { 17956u, 1u },
+    { 18196u, 0u },
+    { 18212u, 1u },
+    { 18452u, 0u },
+    { 18468u, 1u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 18964u, 0u },
+    { 18980u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+    { 19476u, 0u },
+    { 19492u, 1u },
+    { 19732u, 0u },
+    { 19748u, 1u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+    { 20244u, 0u },
+    { 20260u, 1u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 20756u, 0u },
+    { 20772u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21268u, 0u },
+    { 21284u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 21780u, 0u },
+    { 21796u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22292u, 0u },
+    { 22308u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 22804u, 0u },
+    { 22820u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_12288 = {
     .n = 12288, .img_off = 1085440u, .img_len = 24576u,
     .blob = s600__prog_pow_12288_blob, .blob_len = 1176u,
     .bufs = s600__prog_pow_12288_bufs, .nbuf = 3,
     .patches = s600__prog_pow_12288_patches, .npatches = 20u,
     .params = s600__prog_pow_12288_params, .nparams = 0,
+    .reloc = s600__prog_pow_12288_reloc, .nreloc = 106u,
 };
 static const uint64_t s600__prog_pow_16384_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -54200,12 +60491,121 @@ static const s600_patch_t s600__prog_pow_16384_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_16384_reloc[106] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 6136u, 0u },
+    { 6168u, 0u },
+    { 6248u, 0u },
+    { 6280u, 0u },
+    { 6360u, 0u },
+    { 6392u, 0u },
+    { 6472u, 0u },
+    { 6504u, 0u },
+    { 6584u, 0u },
+    { 6616u, 0u },
+    { 6696u, 0u },
+    { 6728u, 0u },
+    { 6808u, 0u },
+    { 6840u, 0u },
+    { 6920u, 0u },
+    { 6952u, 0u },
+    { 7032u, 0u },
+    { 7064u, 0u },
+    { 7144u, 0u },
+    { 7176u, 0u },
+    { 7256u, 0u },
+    { 7288u, 0u },
+    { 7368u, 0u },
+    { 7400u, 0u },
+    { 7480u, 0u },
+    { 7512u, 0u },
+    { 7592u, 0u },
+    { 7624u, 0u },
+    { 7704u, 0u },
+    { 7736u, 0u },
+    { 7816u, 0u },
+    { 7848u, 0u },
+    { 7928u, 0u },
+    { 7960u, 0u },
+    { 8040u, 0u },
+    { 8072u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 8264u, 0u },
+    { 8296u, 0u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+    { 15636u, 0u },
+    { 15652u, 1u },
+    { 15892u, 0u },
+    { 15908u, 1u },
+    { 16148u, 0u },
+    { 16164u, 1u },
+    { 16404u, 0u },
+    { 16420u, 1u },
+    { 16660u, 0u },
+    { 16676u, 1u },
+    { 16916u, 0u },
+    { 16932u, 1u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17428u, 0u },
+    { 17444u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+    { 17940u, 0u },
+    { 17956u, 1u },
+    { 18196u, 0u },
+    { 18212u, 1u },
+    { 18452u, 0u },
+    { 18468u, 1u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 18964u, 0u },
+    { 18980u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+    { 19476u, 0u },
+    { 19492u, 1u },
+    { 19732u, 0u },
+    { 19748u, 1u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+    { 20244u, 0u },
+    { 20260u, 1u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 20756u, 0u },
+    { 20772u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21268u, 0u },
+    { 21284u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 21780u, 0u },
+    { 21796u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22292u, 0u },
+    { 22308u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 22804u, 0u },
+    { 22820u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_16384 = {
     .n = 16384, .img_off = 1110016u, .img_len = 24576u,
     .blob = s600__prog_pow_16384_blob, .blob_len = 1176u,
     .bufs = s600__prog_pow_16384_bufs, .nbuf = 3,
     .patches = s600__prog_pow_16384_patches, .npatches = 20u,
     .params = s600__prog_pow_16384_params, .nparams = 0,
+    .reloc = s600__prog_pow_16384_reloc, .nreloc = 106u,
 };
 static const uint64_t s600__prog_pow_24576_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -54275,12 +60675,121 @@ static const s600_patch_t s600__prog_pow_24576_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_24576_reloc[106] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 6136u, 0u },
+    { 6168u, 0u },
+    { 6248u, 0u },
+    { 6280u, 0u },
+    { 6360u, 0u },
+    { 6392u, 0u },
+    { 6472u, 0u },
+    { 6504u, 0u },
+    { 6584u, 0u },
+    { 6616u, 0u },
+    { 6696u, 0u },
+    { 6728u, 0u },
+    { 6808u, 0u },
+    { 6840u, 0u },
+    { 6920u, 0u },
+    { 6952u, 0u },
+    { 7032u, 0u },
+    { 7064u, 0u },
+    { 7144u, 0u },
+    { 7176u, 0u },
+    { 7256u, 0u },
+    { 7288u, 0u },
+    { 7368u, 0u },
+    { 7400u, 0u },
+    { 7480u, 0u },
+    { 7512u, 0u },
+    { 7592u, 0u },
+    { 7624u, 0u },
+    { 7704u, 0u },
+    { 7736u, 0u },
+    { 7816u, 0u },
+    { 7848u, 0u },
+    { 7928u, 0u },
+    { 7960u, 0u },
+    { 8040u, 0u },
+    { 8072u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 8264u, 0u },
+    { 8296u, 0u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 22804u, 0u },
+    { 22820u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+    { 23572u, 0u },
+    { 23588u, 1u },
+    { 24084u, 0u },
+    { 24100u, 1u },
+    { 24596u, 0u },
+    { 24612u, 1u },
+    { 24852u, 0u },
+    { 24868u, 1u },
+    { 25108u, 0u },
+    { 25124u, 1u },
+    { 25620u, 0u },
+    { 25636u, 1u },
+    { 26132u, 0u },
+    { 26148u, 1u },
+    { 26644u, 0u },
+    { 26660u, 1u },
+    { 27156u, 0u },
+    { 27172u, 1u },
+    { 27668u, 0u },
+    { 27684u, 1u },
+    { 28180u, 0u },
+    { 28196u, 1u },
+    { 28692u, 0u },
+    { 28708u, 1u },
+    { 29204u, 0u },
+    { 29220u, 1u },
+    { 29716u, 0u },
+    { 29732u, 1u },
+    { 30228u, 0u },
+    { 30244u, 1u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+    { 31252u, 0u },
+    { 31268u, 1u },
+    { 31508u, 0u },
+    { 31524u, 1u },
+    { 31764u, 0u },
+    { 31780u, 1u },
+    { 32276u, 0u },
+    { 32292u, 1u },
+    { 32788u, 0u },
+    { 32804u, 1u },
+    { 33044u, 0u },
+    { 33060u, 1u },
+    { 33300u, 0u },
+    { 33316u, 1u },
+    { 33812u, 0u },
+    { 33828u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_24576 = {
     .n = 24576, .img_off = 1134592u, .img_len = 36864u,
     .blob = s600__prog_pow_24576_blob, .blob_len = 1176u,
     .bufs = s600__prog_pow_24576_bufs, .nbuf = 3,
     .patches = s600__prog_pow_24576_patches, .npatches = 20u,
     .params = s600__prog_pow_24576_params, .nparams = 0,
+    .reloc = s600__prog_pow_24576_reloc, .nreloc = 106u,
 };
 static const uint64_t s600__prog_pow_32768_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -54350,12 +60859,121 @@ static const s600_patch_t s600__prog_pow_32768_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_32768_reloc[106] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 6136u, 0u },
+    { 6168u, 0u },
+    { 6248u, 0u },
+    { 6280u, 0u },
+    { 6360u, 0u },
+    { 6392u, 0u },
+    { 6472u, 0u },
+    { 6504u, 0u },
+    { 6584u, 0u },
+    { 6616u, 0u },
+    { 6696u, 0u },
+    { 6728u, 0u },
+    { 6808u, 0u },
+    { 6840u, 0u },
+    { 6920u, 0u },
+    { 6952u, 0u },
+    { 7032u, 0u },
+    { 7064u, 0u },
+    { 7144u, 0u },
+    { 7176u, 0u },
+    { 7256u, 0u },
+    { 7288u, 0u },
+    { 7368u, 0u },
+    { 7400u, 0u },
+    { 7480u, 0u },
+    { 7512u, 0u },
+    { 7592u, 0u },
+    { 7624u, 0u },
+    { 7704u, 0u },
+    { 7736u, 0u },
+    { 7816u, 0u },
+    { 7848u, 0u },
+    { 7928u, 0u },
+    { 7960u, 0u },
+    { 8040u, 0u },
+    { 8072u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 8264u, 0u },
+    { 8296u, 0u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+    { 23828u, 0u },
+    { 23844u, 1u },
+    { 24340u, 0u },
+    { 24356u, 1u },
+    { 24852u, 0u },
+    { 24868u, 1u },
+    { 25364u, 0u },
+    { 25380u, 1u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+    { 26388u, 0u },
+    { 26404u, 1u },
+    { 26900u, 0u },
+    { 26916u, 1u },
+    { 27412u, 0u },
+    { 27428u, 1u },
+    { 27924u, 0u },
+    { 27940u, 1u },
+    { 28436u, 0u },
+    { 28452u, 1u },
+    { 28948u, 0u },
+    { 28964u, 1u },
+    { 29460u, 0u },
+    { 29476u, 1u },
+    { 29972u, 0u },
+    { 29988u, 1u },
+    { 30484u, 0u },
+    { 30500u, 1u },
+    { 30996u, 0u },
+    { 31012u, 1u },
+    { 31508u, 0u },
+    { 31524u, 1u },
+    { 32020u, 0u },
+    { 32036u, 1u },
+    { 32532u, 0u },
+    { 32548u, 1u },
+    { 33044u, 0u },
+    { 33060u, 1u },
+    { 33556u, 0u },
+    { 33572u, 1u },
+    { 34068u, 0u },
+    { 34084u, 1u },
+    { 34580u, 0u },
+    { 34596u, 1u },
+    { 35092u, 0u },
+    { 35108u, 1u },
+    { 35604u, 0u },
+    { 35620u, 1u },
+    { 36116u, 0u },
+    { 36132u, 1u },
+    { 36628u, 0u },
+    { 36644u, 1u },
+    { 37140u, 0u },
+    { 37156u, 1u },
+    { 37652u, 0u },
+    { 37668u, 1u },
+    { 38164u, 0u },
+    { 38180u, 1u },
+    { 38676u, 0u },
+    { 38692u, 1u },
+    { 39188u, 0u },
+    { 39204u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_32768 = {
     .n = 32768, .img_off = 1171456u, .img_len = 40960u,
     .blob = s600__prog_pow_32768_blob, .blob_len = 1176u,
     .bufs = s600__prog_pow_32768_bufs, .nbuf = 3,
     .patches = s600__prog_pow_32768_patches, .npatches = 20u,
     .params = s600__prog_pow_32768_params, .nparams = 0,
+    .reloc = s600__prog_pow_32768_reloc, .nreloc = 106u,
 };
 static const uint64_t s600__prog_pow_49152_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -54425,12 +61043,121 @@ static const s600_patch_t s600__prog_pow_49152_patches[20] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_pow_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_pow_49152_reloc[106] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 6136u, 0u },
+    { 6168u, 0u },
+    { 6248u, 0u },
+    { 6280u, 0u },
+    { 6360u, 0u },
+    { 6392u, 0u },
+    { 6472u, 0u },
+    { 6504u, 0u },
+    { 6584u, 0u },
+    { 6616u, 0u },
+    { 6696u, 0u },
+    { 6728u, 0u },
+    { 6808u, 0u },
+    { 6840u, 0u },
+    { 6920u, 0u },
+    { 6952u, 0u },
+    { 7032u, 0u },
+    { 7064u, 0u },
+    { 7144u, 0u },
+    { 7176u, 0u },
+    { 7256u, 0u },
+    { 7288u, 0u },
+    { 7368u, 0u },
+    { 7400u, 0u },
+    { 7480u, 0u },
+    { 7512u, 0u },
+    { 7592u, 0u },
+    { 7624u, 0u },
+    { 7704u, 0u },
+    { 7736u, 0u },
+    { 7816u, 0u },
+    { 7848u, 0u },
+    { 7928u, 0u },
+    { 7960u, 0u },
+    { 8040u, 0u },
+    { 8072u, 0u },
+    { 8152u, 0u },
+    { 8184u, 0u },
+    { 8264u, 0u },
+    { 8296u, 0u },
+    { 23316u, 0u },
+    { 23332u, 1u },
+    { 23828u, 0u },
+    { 23844u, 1u },
+    { 24340u, 0u },
+    { 24356u, 1u },
+    { 24852u, 0u },
+    { 24868u, 1u },
+    { 25364u, 0u },
+    { 25380u, 1u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+    { 26388u, 0u },
+    { 26404u, 1u },
+    { 26900u, 0u },
+    { 26916u, 1u },
+    { 27412u, 0u },
+    { 27428u, 1u },
+    { 27924u, 0u },
+    { 27940u, 1u },
+    { 28436u, 0u },
+    { 28452u, 1u },
+    { 28948u, 0u },
+    { 28964u, 1u },
+    { 29460u, 0u },
+    { 29476u, 1u },
+    { 29972u, 0u },
+    { 29988u, 1u },
+    { 30484u, 0u },
+    { 30500u, 1u },
+    { 30996u, 0u },
+    { 31012u, 1u },
+    { 31508u, 0u },
+    { 31524u, 1u },
+    { 32020u, 0u },
+    { 32036u, 1u },
+    { 32532u, 0u },
+    { 32548u, 1u },
+    { 33044u, 0u },
+    { 33060u, 1u },
+    { 33556u, 0u },
+    { 33572u, 1u },
+    { 34068u, 0u },
+    { 34084u, 1u },
+    { 34580u, 0u },
+    { 34596u, 1u },
+    { 35092u, 0u },
+    { 35108u, 1u },
+    { 35604u, 0u },
+    { 35620u, 1u },
+    { 36116u, 0u },
+    { 36132u, 1u },
+    { 36628u, 0u },
+    { 36644u, 1u },
+    { 37140u, 0u },
+    { 37156u, 1u },
+    { 37652u, 0u },
+    { 37668u, 1u },
+    { 38164u, 0u },
+    { 38180u, 1u },
+    { 38676u, 0u },
+    { 38692u, 1u },
+    { 39188u, 0u },
+    { 39204u, 1u },
+};
 static const vpu_prog_t s600__prog_pow_49152 = {
     .n = 49152, .img_off = 1212416u, .img_len = 40960u,
     .blob = s600__prog_pow_49152_blob, .blob_len = 1176u,
     .bufs = s600__prog_pow_49152_bufs, .nbuf = 3,
     .patches = s600__prog_pow_49152_patches, .npatches = 20u,
     .params = s600__prog_pow_49152_params, .nparams = 0,
+    .reloc = s600__prog_pow_49152_reloc, .nreloc = 106u,
 };
 static const vpu_prog_t s600__prog_pow_buckets[18] = {
     s600__prog_pow_8,
@@ -54456,7 +61183,8 @@ const s600_kernel_t s600_kernel_vpu_pow = {
     "vpu_pow",
     s600__prog_pow_1024_blob, (size_t)1408u,
     s600__prog_img_pow, (size_t)98304u,
-    s600__prog_pow_1024_bufs, 4, s600__prog_pow_1024_patches, 29
+    s600__prog_pow_1024_bufs, 4, s600__prog_pow_1024_patches, 29,
+    s600__prog_pow_1024_reloc, 82u,
 };
 
 /* ---- program op reciprocal ---- */
@@ -54895,12 +61623,18 @@ static const s600_patch_t s600__prog_reciprocal_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_reciprocal_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_reciprocal_8_reloc[3] = {
+    { 6680u, 0u },
+    { 40980u, 0u },
+    { 40996u, 1u },
+};
 static const vpu_prog_t s600__prog_reciprocal_8 = {
     .n = 8, .img_off = 0u, .img_len = 45056u,
     .blob = s600__prog_reciprocal_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_reciprocal_8_bufs, .nbuf = 2,
     .patches = s600__prog_reciprocal_8_patches, .npatches = 19u,
     .params = s600__prog_reciprocal_8_params, .nparams = 0,
+    .reloc = s600__prog_reciprocal_8_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_reciprocal_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -54968,12 +61702,18 @@ static const s600_patch_t s600__prog_reciprocal_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_reciprocal_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_reciprocal_16_reloc[3] = {
+    { 6824u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_reciprocal_16 = {
     .n = 16, .img_off = 45056u, .img_len = 45056u,
     .blob = s600__prog_reciprocal_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_reciprocal_16_bufs, .nbuf = 2,
     .patches = s600__prog_reciprocal_16_patches, .npatches = 19u,
     .params = s600__prog_reciprocal_16_params, .nparams = 0,
+    .reloc = s600__prog_reciprocal_16_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_reciprocal_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -55041,12 +61781,18 @@ static const s600_patch_t s600__prog_reciprocal_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_reciprocal_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_reciprocal_32_reloc[3] = {
+    { 7176u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_reciprocal_32 = {
     .n = 32, .img_off = 90112u, .img_len = 45056u,
     .blob = s600__prog_reciprocal_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_reciprocal_32_bufs, .nbuf = 2,
     .patches = s600__prog_reciprocal_32_patches, .npatches = 19u,
     .params = s600__prog_reciprocal_32_params, .nparams = 0,
+    .reloc = s600__prog_reciprocal_32_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_reciprocal_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -55114,12 +61860,18 @@ static const s600_patch_t s600__prog_reciprocal_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_reciprocal_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_reciprocal_64_reloc[3] = {
+    { 7248u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_reciprocal_64 = {
     .n = 64, .img_off = 135168u, .img_len = 45056u,
     .blob = s600__prog_reciprocal_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_reciprocal_64_bufs, .nbuf = 2,
     .patches = s600__prog_reciprocal_64_patches, .npatches = 19u,
     .params = s600__prog_reciprocal_64_params, .nparams = 0,
+    .reloc = s600__prog_reciprocal_64_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_reciprocal_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -55187,12 +61939,18 @@ static const s600_patch_t s600__prog_reciprocal_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_reciprocal_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_reciprocal_128_reloc[3] = {
+    { 7392u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_reciprocal_128 = {
     .n = 128, .img_off = 180224u, .img_len = 45056u,
     .blob = s600__prog_reciprocal_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_reciprocal_128_bufs, .nbuf = 2,
     .patches = s600__prog_reciprocal_128_patches, .npatches = 19u,
     .params = s600__prog_reciprocal_128_params, .nparams = 0,
+    .reloc = s600__prog_reciprocal_128_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_reciprocal_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -55260,12 +62018,18 @@ static const s600_patch_t s600__prog_reciprocal_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_reciprocal_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_reciprocal_256_reloc[3] = {
+    { 7392u, 0u },
+    { 40724u, 0u },
+    { 40740u, 1u },
+};
 static const vpu_prog_t s600__prog_reciprocal_256 = {
     .n = 256, .img_off = 225280u, .img_len = 40960u,
     .blob = s600__prog_reciprocal_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_reciprocal_256_bufs, .nbuf = 2,
     .patches = s600__prog_reciprocal_256_patches, .npatches = 19u,
     .params = s600__prog_reciprocal_256_params, .nparams = 0,
+    .reloc = s600__prog_reciprocal_256_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_reciprocal_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -55333,12 +62097,18 @@ static const s600_patch_t s600__prog_reciprocal_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_reciprocal_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_reciprocal_512_reloc[3] = {
+    { 7664u, 0u },
+    { 40980u, 0u },
+    { 40996u, 1u },
+};
 static const vpu_prog_t s600__prog_reciprocal_512 = {
     .n = 512, .img_off = 266240u, .img_len = 45056u,
     .blob = s600__prog_reciprocal_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_reciprocal_512_bufs, .nbuf = 2,
     .patches = s600__prog_reciprocal_512_patches, .npatches = 19u,
     .params = s600__prog_reciprocal_512_params, .nparams = 0,
+    .reloc = s600__prog_reciprocal_512_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_reciprocal_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -55406,12 +62176,18 @@ static const s600_patch_t s600__prog_reciprocal_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_reciprocal_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_reciprocal_1024_reloc[3] = {
+    { 7664u, 0u },
+    { 38932u, 0u },
+    { 38948u, 1u },
+};
 static const vpu_prog_t s600__prog_reciprocal_1024 = {
     .n = 1024, .img_off = 311296u, .img_len = 40960u,
     .blob = s600__prog_reciprocal_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_reciprocal_1024_bufs, .nbuf = 2,
     .patches = s600__prog_reciprocal_1024_patches, .npatches = 19u,
     .params = s600__prog_reciprocal_1024_params, .nparams = 0,
+    .reloc = s600__prog_reciprocal_1024_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_reciprocal_buckets[8] = {
     s600__prog_reciprocal_8,
@@ -55427,7 +62203,8 @@ const s600_kernel_t s600_kernel_vpu_reciprocal = {
     "vpu_reciprocal",
     s600__prog_reciprocal_1024_blob, (size_t)1176u,
     s600__prog_img_reciprocal, (size_t)40960u,
-    s600__prog_reciprocal_1024_bufs, 2, s600__prog_reciprocal_1024_patches, 19
+    s600__prog_reciprocal_1024_bufs, 2, s600__prog_reciprocal_1024_patches, 19,
+    s600__prog_reciprocal_1024_reloc, 3u,
 };
 
 /* ---- program op red.max.128x1024 ---- */
@@ -55623,12 +62400,24 @@ static const s600_patch_t s600__prog_red_max_128x1024_131072_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_128x1024_131072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_128x1024_131072_reloc[9] = {
+    { 7280u, 0u },
+    { 8232u, 0u },
+    { 9408u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+    { 13332u, 0u },
+    { 13348u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_128x1024_131072 = {
     .n = 131072, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_max_128x1024_131072_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_128x1024_131072_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_128x1024_131072_patches, .npatches = 15u,
     .params = s600__prog_red_max_128x1024_131072_params, .nparams = 0,
+    .reloc = s600__prog_red_max_128x1024_131072_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_red_max_128x1024_buckets[1] = {
     s600__prog_red_max_128x1024_131072,
@@ -55807,12 +62596,18 @@ static const s600_patch_t s600__prog_red_max_128x128_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_128x128_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_128x128_16384_reloc[3] = {
+    { 10576u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_128x128_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_max_128x128_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_128x128_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_128x128_16384_patches, .npatches = 15u,
     .params = s600__prog_red_max_128x128_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_max_128x128_16384_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_128x128_buckets[1] = {
     s600__prog_red_max_128x128_16384,
@@ -55982,12 +62777,18 @@ static const s600_patch_t s600__prog_red_max_128x64_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_128x64_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_128x64_8192_reloc[3] = {
+    { 8432u, 0u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_128x64_8192 = {
     .n = 8192, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_128x64_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_128x64_8192_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_128x64_8192_patches, .npatches = 15u,
     .params = s600__prog_red_max_128x64_8192_params, .nparams = 0,
+    .reloc = s600__prog_red_max_128x64_8192_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_128x64_buckets[1] = {
     s600__prog_red_max_128x64_8192,
@@ -56170,12 +62971,21 @@ static const s600_patch_t s600__prog_red_max_16x1024_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_16x1024_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_16x1024_16384_reloc[6] = {
+    { 8432u, 0u },
+    { 9752u, 0u },
+    { 11284u, 0u },
+    { 11300u, 1u },
+    { 11796u, 0u },
+    { 11812u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_16x1024_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_16x1024_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_16x1024_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_16x1024_16384_patches, .npatches = 15u,
     .params = s600__prog_red_max_16x1024_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_max_16x1024_16384_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_max_16x1024_buckets[1] = {
     s600__prog_red_max_16x1024_16384,
@@ -56333,12 +63143,18 @@ static const s600_patch_t s600__prog_red_max_16x128_2048_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_16x128_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_16x128_2048_reloc[3] = {
+    { 7496u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_16x128_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_16x128_2048_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_16x128_2048_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_16x128_2048_patches, .npatches = 15u,
     .params = s600__prog_red_max_16x128_2048_params, .nparams = 0,
+    .reloc = s600__prog_red_max_16x128_2048_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_16x128_buckets[1] = {
     s600__prog_red_max_16x128_2048,
@@ -56500,12 +63316,18 @@ static const s600_patch_t s600__prog_red_max_16x17_272_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_16x17_272_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_16x17_272_reloc[3] = {
+    { 7688u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_16x17_272 = {
     .n = 272, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_16x17_272_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_16x17_272_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_16x17_272_patches, .npatches = 15u,
     .params = s600__prog_red_max_16x17_272_params, .nparams = 0,
+    .reloc = s600__prog_red_max_16x17_272_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_16x17_buckets[1] = {
     s600__prog_red_max_16x17_272,
@@ -56664,12 +63486,18 @@ static const s600_patch_t s600__prog_red_max_16x64_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_16x64_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_16x64_1024_reloc[3] = {
+    { 7496u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_16x64_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_16x64_1024_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_16x64_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_16x64_1024_patches, .npatches = 15u,
     .params = s600__prog_red_max_16x64_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_max_16x64_1024_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_16x64_buckets[1] = {
     s600__prog_red_max_16x64_1024,
@@ -56841,12 +63669,21 @@ static const s600_patch_t s600__prog_red_max_1x1024_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_1x1024_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_1x1024_1024_reloc[6] = {
+    { 7496u, 0u },
+    { 8600u, 0u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+    { 10772u, 0u },
+    { 10788u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_1x1024_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_1x1024_1024_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_1x1024_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_1x1024_1024_patches, .npatches = 15u,
     .params = s600__prog_red_max_1x1024_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_max_1x1024_1024_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_max_1x1024_buckets[1] = {
     s600__prog_red_max_1x1024_1024,
@@ -56988,12 +63825,18 @@ static const s600_patch_t s600__prog_red_max_1x128_128_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_1x128_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_1x128_128_reloc[3] = {
+    { 6328u, 0u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_1x128_128 = {
     .n = 128, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_1x128_128_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_1x128_128_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_1x128_128_patches, .npatches = 15u,
     .params = s600__prog_red_max_1x128_128_params, .nparams = 0,
+    .reloc = s600__prog_red_max_1x128_128_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_1x128_buckets[1] = {
     s600__prog_red_max_1x128_128,
@@ -57133,12 +63976,18 @@ static const s600_patch_t s600__prog_red_max_1x64_64_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_1x64_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_1x64_64_reloc[3] = {
+    { 6184u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_1x64_64 = {
     .n = 64, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_1x64_64_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_1x64_64_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_1x64_64_patches, .npatches = 15u,
     .params = s600__prog_red_max_1x64_64_params, .nparams = 0,
+    .reloc = s600__prog_red_max_1x64_64_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_1x64_buckets[1] = {
     s600__prog_red_max_1x64_64,
@@ -57321,12 +64170,24 @@ static const s600_patch_t s600__prog_red_max_256x1024_262144_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_256x1024_262144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_256x1024_262144_reloc[9] = {
+    { 7280u, 0u },
+    { 8520u, 0u },
+    { 9696u, 0u },
+    { 11540u, 0u },
+    { 11556u, 1u },
+    { 12052u, 0u },
+    { 12068u, 1u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_256x1024_262144 = {
     .n = 262144, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_max_256x1024_262144_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_256x1024_262144_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_256x1024_262144_patches, .npatches = 15u,
     .params = s600__prog_red_max_256x1024_262144_params, .nparams = 0,
+    .reloc = s600__prog_red_max_256x1024_262144_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_red_max_256x1024_buckets[1] = {
     s600__prog_red_max_256x1024_262144,
@@ -57518,12 +64379,18 @@ static const s600_patch_t s600__prog_red_max_256x128_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_256x128_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_256x128_32768_reloc[3] = {
+    { 14288u, 0u },
+    { 16148u, 0u },
+    { 16164u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_256x128_32768 = {
     .n = 32768, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_max_256x128_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_256x128_32768_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_256x128_32768_patches, .npatches = 15u,
     .params = s600__prog_red_max_256x128_32768_params, .nparams = 0,
+    .reloc = s600__prog_red_max_256x128_32768_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_256x128_buckets[1] = {
     s600__prog_red_max_256x128_32768,
@@ -57685,12 +64552,18 @@ static const s600_patch_t s600__prog_red_max_256x16_4096_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_256x16_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_256x16_4096_reloc[3] = {
+    { 7504u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_256x16_4096 = {
     .n = 4096, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_256x16_4096_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_256x16_4096_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_256x16_4096_patches, .npatches = 15u,
     .params = s600__prog_red_max_256x16_4096_params, .nparams = 0,
+    .reloc = s600__prog_red_max_256x16_4096_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_256x16_buckets[1] = {
     s600__prog_red_max_256x16_4096,
@@ -57859,12 +64732,18 @@ static const s600_patch_t s600__prog_red_max_256x64_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_256x64_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_256x64_16384_reloc[3] = {
+    { 8432u, 0u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_256x64_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_256x64_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_256x64_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_256x64_16384_patches, .npatches = 15u,
     .params = s600__prog_red_max_256x64_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_max_256x64_16384_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_256x64_buckets[1] = {
     s600__prog_red_max_256x64_16384,
@@ -58038,12 +64917,21 @@ static const s600_patch_t s600__prog_red_max_8x1024_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_8x1024_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_8x1024_8192_reloc[6] = {
+    { 7504u, 0u },
+    { 8680u, 0u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+    { 10772u, 0u },
+    { 10788u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_8x1024_8192 = {
     .n = 8192, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_8x1024_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_8x1024_8192_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_8x1024_8192_patches, .npatches = 15u,
     .params = s600__prog_red_max_8x1024_8192_params, .nparams = 0,
+    .reloc = s600__prog_red_max_8x1024_8192_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_max_8x1024_buckets[1] = {
     s600__prog_red_max_8x1024_8192,
@@ -58202,12 +65090,18 @@ static const s600_patch_t s600__prog_red_max_8x128_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_8x128_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_8x128_1024_reloc[3] = {
+    { 7496u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_8x128_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_8x128_1024_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_8x128_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_8x128_1024_patches, .npatches = 15u,
     .params = s600__prog_red_max_8x128_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_max_8x128_1024_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_8x128_buckets[1] = {
     s600__prog_red_max_8x128_1024,
@@ -58366,12 +65260,18 @@ static const s600_patch_t s600__prog_red_max_8x64_512_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_max_8x64_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_max_8x64_512_reloc[3] = {
+    { 7496u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_max_8x64_512 = {
     .n = 512, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_max_8x64_512_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_max_8x64_512_bufs, .nbuf = 2,
     .patches = s600__prog_red_max_8x64_512_patches, .npatches = 15u,
     .params = s600__prog_red_max_8x64_512_params, .nparams = 0,
+    .reloc = s600__prog_red_max_8x64_512_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_max_8x64_buckets[1] = {
     s600__prog_red_max_8x64_512,
@@ -58584,12 +65484,30 @@ static const s600_patch_t s600__prog_red_mean_128x1024_131072_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_128x1024_131072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_128x1024_131072_reloc[15] = {
+    { 7280u, 0u },
+    { 8552u, 0u },
+    { 9824u, 0u },
+    { 10776u, 0u },
+    { 11952u, 0u },
+    { 15892u, 0u },
+    { 15908u, 1u },
+    { 16404u, 0u },
+    { 16420u, 1u },
+    { 16916u, 0u },
+    { 16932u, 1u },
+    { 17428u, 0u },
+    { 17444u, 1u },
+    { 17940u, 0u },
+    { 17956u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_128x1024_131072 = {
     .n = 131072, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_mean_128x1024_131072_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_128x1024_131072_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_128x1024_131072_patches, .npatches = 15u,
     .params = s600__prog_red_mean_128x1024_131072_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_128x1024_131072_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_red_mean_128x1024_buckets[1] = {
     s600__prog_red_mean_128x1024_131072,
@@ -58806,12 +65724,27 @@ static const s600_patch_t s600__prog_red_mean_128x128_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_128x128_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_128x128_16384_reloc[12] = {
+    { 8520u, 0u },
+    { 11392u, 0u },
+    { 12888u, 0u },
+    { 12944u, 0u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+    { 18196u, 0u },
+    { 18212u, 1u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_128x128_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_mean_128x128_16384_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_128x128_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_128x128_16384_patches, .npatches = 15u,
     .params = s600__prog_red_mean_128x128_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_128x128_16384_reloc, .nreloc = 12u,
 };
 static const vpu_prog_t s600__prog_red_mean_128x128_buckets[1] = {
     s600__prog_red_mean_128x128_16384,
@@ -59005,12 +65938,21 @@ static const s600_patch_t s600__prog_red_mean_128x64_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_128x64_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_128x64_8192_reloc[6] = {
+    { 7848u, 0u },
+    { 9312u, 0u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_128x64_8192 = {
     .n = 8192, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_128x64_8192_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_128x64_8192_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_128x64_8192_patches, .npatches = 15u,
     .params = s600__prog_red_mean_128x64_8192_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_128x64_8192_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_mean_128x64_buckets[1] = {
     s600__prog_red_mean_128x64_8192,
@@ -59240,12 +66182,30 @@ static const s600_patch_t s600__prog_red_mean_16x1024_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_16x1024_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_16x1024_16384_reloc[15] = {
+    { 8520u, 0u },
+    { 11392u, 0u },
+    { 12888u, 0u },
+    { 12944u, 0u },
+    { 14552u, 0u },
+    { 18196u, 0u },
+    { 18212u, 1u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+    { 19732u, 0u },
+    { 19748u, 1u },
+    { 20244u, 0u },
+    { 20260u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_16x1024_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 24576u,
     .blob = s600__prog_red_mean_16x1024_16384_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_16x1024_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_16x1024_16384_patches, .npatches = 15u,
     .params = s600__prog_red_mean_16x1024_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_16x1024_16384_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_red_mean_16x1024_buckets[1] = {
     s600__prog_red_mean_16x1024_16384,
@@ -59435,12 +66395,21 @@ static const s600_patch_t s600__prog_red_mean_16x128_2048_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_16x128_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_16x128_2048_reloc[6] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_16x128_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_16x128_2048_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_16x128_2048_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_16x128_2048_patches, .npatches = 15u,
     .params = s600__prog_red_mean_16x128_2048_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_16x128_2048_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_mean_16x128_buckets[1] = {
     s600__prog_red_mean_16x128_2048,
@@ -59603,12 +66572,18 @@ static const s600_patch_t s600__prog_red_mean_16x17_272_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_16x17_272_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_16x17_272_reloc[3] = {
+    { 7688u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_16x17_272 = {
     .n = 272, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_mean_16x17_272_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_16x17_272_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_16x17_272_patches, .npatches = 15u,
     .params = s600__prog_red_mean_16x17_272_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_16x17_272_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_mean_16x17_buckets[1] = {
     s600__prog_red_mean_16x17_272,
@@ -59798,12 +66773,21 @@ static const s600_patch_t s600__prog_red_mean_16x64_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_16x64_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_16x64_1024_reloc[6] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_16x64_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_16x64_1024_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_16x64_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_16x64_1024_patches, .npatches = 15u,
     .params = s600__prog_red_mean_16x64_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_16x64_1024_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_mean_16x64_buckets[1] = {
     s600__prog_red_mean_16x64_1024,
@@ -60013,12 +66997,24 @@ static const s600_patch_t s600__prog_red_mean_1x1024_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_1x1024_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_1x1024_1024_reloc[9] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 10712u, 0u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_1x1024_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_1x1024_1024_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_1x1024_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_1x1024_1024_patches, .npatches = 15u,
     .params = s600__prog_red_mean_1x1024_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_1x1024_1024_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_red_mean_1x1024_buckets[1] = {
     s600__prog_red_mean_1x1024_1024,
@@ -60188,12 +67184,21 @@ static const s600_patch_t s600__prog_red_mean_1x128_128_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_1x128_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_1x128_128_reloc[6] = {
+    { 6272u, 0u },
+    { 7592u, 0u },
+    { 10772u, 0u },
+    { 10788u, 1u },
+    { 11284u, 0u },
+    { 11300u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_1x128_128 = {
     .n = 128, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_mean_1x128_128_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_1x128_128_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_1x128_128_patches, .npatches = 15u,
     .params = s600__prog_red_mean_1x128_128_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_1x128_128_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_mean_1x128_buckets[1] = {
     s600__prog_red_mean_1x128_128,
@@ -60359,12 +67364,21 @@ static const s600_patch_t s600__prog_red_mean_1x64_64_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_1x64_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_1x64_64_reloc[6] = {
+    { 6200u, 0u },
+    { 7448u, 0u },
+    { 10516u, 0u },
+    { 10532u, 1u },
+    { 11028u, 0u },
+    { 11044u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_1x64_64 = {
     .n = 64, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_mean_1x64_64_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_1x64_64_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_1x64_64_patches, .npatches = 15u,
     .params = s600__prog_red_mean_1x64_64_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_1x64_64_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_mean_1x64_buckets[1] = {
     s600__prog_red_mean_1x64_64,
@@ -60545,12 +67559,24 @@ static const s600_patch_t s600__prog_red_mean_256x1024_262144_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_256x1024_262144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_256x1024_262144_reloc[9] = {
+    { 8176u, 0u },
+    { 8208u, 0u },
+    { 9120u, 0u },
+    { 12052u, 0u },
+    { 12068u, 1u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_256x1024_262144 = {
     .n = 262144, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_256x1024_262144_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_256x1024_262144_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_256x1024_262144_patches, .npatches = 15u,
     .params = s600__prog_red_mean_256x1024_262144_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_256x1024_262144_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_red_mean_256x1024_buckets[1] = {
     s600__prog_red_mean_256x1024_262144,
@@ -60771,12 +67797,27 @@ static const s600_patch_t s600__prog_red_mean_256x128_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_256x128_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_256x128_32768_reloc[12] = {
+    { 8168u, 0u },
+    { 11392u, 0u },
+    { 12888u, 0u },
+    { 12944u, 0u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+    { 18196u, 0u },
+    { 18212u, 1u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_256x128_32768 = {
     .n = 32768, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_mean_256x128_32768_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_256x128_32768_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_256x128_32768_patches, .npatches = 15u,
     .params = s600__prog_red_mean_256x128_32768_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_256x128_32768_reloc, .nreloc = 12u,
 };
 static const vpu_prog_t s600__prog_red_mean_256x128_buckets[1] = {
     s600__prog_red_mean_256x128_32768,
@@ -60938,12 +67979,18 @@ static const s600_patch_t s600__prog_red_mean_256x16_4096_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_256x16_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_256x16_4096_reloc[3] = {
+    { 7504u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_256x16_4096 = {
     .n = 4096, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_mean_256x16_4096_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_256x16_4096_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_256x16_4096_patches, .npatches = 15u,
     .params = s600__prog_red_mean_256x16_4096_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_256x16_4096_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_mean_256x16_buckets[1] = {
     s600__prog_red_mean_256x16_4096,
@@ -61137,12 +68184,21 @@ static const s600_patch_t s600__prog_red_mean_256x64_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_256x64_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_256x64_16384_reloc[6] = {
+    { 7848u, 0u },
+    { 9312u, 0u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_256x64_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_256x64_16384_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_256x64_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_256x64_16384_patches, .npatches = 15u,
     .params = s600__prog_red_mean_256x64_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_256x64_16384_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_mean_256x64_buckets[1] = {
     s600__prog_red_mean_256x64_16384,
@@ -61354,12 +68410,24 @@ static const s600_patch_t s600__prog_red_mean_8x1024_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_8x1024_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_8x1024_8192_reloc[9] = {
+    { 7848u, 0u },
+    { 9312u, 0u },
+    { 10776u, 0u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_8x1024_8192 = {
     .n = 8192, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_8x1024_8192_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_8x1024_8192_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_8x1024_8192_patches, .npatches = 15u,
     .params = s600__prog_red_mean_8x1024_8192_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_8x1024_8192_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_red_mean_8x1024_buckets[1] = {
     s600__prog_red_mean_8x1024_8192,
@@ -61552,12 +68620,21 @@ static const s600_patch_t s600__prog_red_mean_8x128_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_8x128_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_8x128_1024_reloc[6] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_8x128_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_8x128_1024_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_8x128_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_8x128_1024_patches, .npatches = 15u,
     .params = s600__prog_red_mean_8x128_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_8x128_1024_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_mean_8x128_buckets[1] = {
     s600__prog_red_mean_8x128_1024,
@@ -61746,12 +68823,21 @@ static const s600_patch_t s600__prog_red_mean_8x64_512_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_mean_8x64_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_mean_8x64_512_reloc[6] = {
+    { 7712u, 0u },
+    { 9032u, 0u },
+    { 12052u, 0u },
+    { 12068u, 1u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+};
 static const vpu_prog_t s600__prog_red_mean_8x64_512 = {
     .n = 512, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_mean_8x64_512_blob, .blob_len = 1056u,
     .bufs = s600__prog_red_mean_8x64_512_bufs, .nbuf = 2,
     .patches = s600__prog_red_mean_8x64_512_patches, .npatches = 15u,
     .params = s600__prog_red_mean_8x64_512_params, .nparams = 0,
+    .reloc = s600__prog_red_mean_8x64_512_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_mean_8x64_buckets[1] = {
     s600__prog_red_mean_8x64_512,
@@ -61960,12 +69046,30 @@ static const s600_patch_t s600__prog_red_sum_128x1024_131072_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_128x1024_131072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_128x1024_131072_reloc[15] = {
+    { 7280u, 0u },
+    { 8552u, 0u },
+    { 9824u, 0u },
+    { 10776u, 0u },
+    { 11952u, 0u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+    { 15892u, 0u },
+    { 15908u, 1u },
+    { 16404u, 0u },
+    { 16420u, 1u },
+    { 16916u, 0u },
+    { 16932u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_128x1024_131072 = {
     .n = 131072, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_sum_128x1024_131072_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_128x1024_131072_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_128x1024_131072_patches, .npatches = 15u,
     .params = s600__prog_red_sum_128x1024_131072_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_128x1024_131072_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_red_sum_128x1024_buckets[1] = {
     s600__prog_red_sum_128x1024_131072,
@@ -62177,12 +69281,27 @@ static const s600_patch_t s600__prog_red_sum_128x128_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_128x128_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_128x128_16384_reloc[12] = {
+    { 8520u, 0u },
+    { 11392u, 0u },
+    { 12888u, 0u },
+    { 12944u, 0u },
+    { 16148u, 0u },
+    { 16164u, 1u },
+    { 16660u, 0u },
+    { 16676u, 1u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_128x128_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_sum_128x128_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_128x128_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_128x128_16384_patches, .npatches = 15u,
     .params = s600__prog_red_sum_128x128_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_128x128_16384_reloc, .nreloc = 12u,
 };
 static const vpu_prog_t s600__prog_red_sum_128x128_buckets[1] = {
     s600__prog_red_sum_128x128_16384,
@@ -62346,12 +69465,18 @@ static const s600_patch_t s600__prog_red_sum_128x17_2176_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_128x17_2176_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_128x17_2176_reloc[3] = {
+    { 7760u, 0u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_128x17_2176 = {
     .n = 2176, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_sum_128x17_2176_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_128x17_2176_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_128x17_2176_patches, .npatches = 15u,
     .params = s600__prog_red_sum_128x17_2176_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_128x17_2176_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_sum_128x17_buckets[1] = {
     s600__prog_red_sum_128x17_2176,
@@ -62544,12 +69669,21 @@ static const s600_patch_t s600__prog_red_sum_128x64_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_128x64_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_128x64_8192_reloc[6] = {
+    { 7848u, 0u },
+    { 9312u, 0u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_128x64_8192 = {
     .n = 8192, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_128x64_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_128x64_8192_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_128x64_8192_patches, .npatches = 15u,
     .params = s600__prog_red_sum_128x64_8192_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_128x64_8192_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_128x64_buckets[1] = {
     s600__prog_red_sum_128x64_8192,
@@ -62776,12 +69910,30 @@ static const s600_patch_t s600__prog_red_sum_16x1024_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_16x1024_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_16x1024_16384_reloc[15] = {
+    { 8520u, 0u },
+    { 11392u, 0u },
+    { 12888u, 0u },
+    { 12944u, 0u },
+    { 14552u, 0u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+    { 18196u, 0u },
+    { 18212u, 1u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+    { 19220u, 0u },
+    { 19236u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_16x1024_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_sum_16x1024_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_16x1024_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_16x1024_16384_patches, .npatches = 15u,
     .params = s600__prog_red_sum_16x1024_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_16x1024_16384_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_red_sum_16x1024_buckets[1] = {
     s600__prog_red_sum_16x1024_16384,
@@ -62971,12 +70123,21 @@ static const s600_patch_t s600__prog_red_sum_16x128_2048_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_16x128_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_16x128_2048_reloc[6] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_16x128_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_16x128_2048_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_16x128_2048_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_16x128_2048_patches, .npatches = 15u,
     .params = s600__prog_red_sum_16x128_2048_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_16x128_2048_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_16x128_buckets[1] = {
     s600__prog_red_sum_16x128_2048,
@@ -63138,12 +70299,18 @@ static const s600_patch_t s600__prog_red_sum_16x17_272_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_16x17_272_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_16x17_272_reloc[3] = {
+    { 7688u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_16x17_272 = {
     .n = 272, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_sum_16x17_272_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_16x17_272_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_16x17_272_patches, .npatches = 15u,
     .params = s600__prog_red_sum_16x17_272_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_16x17_272_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_sum_16x17_buckets[1] = {
     s600__prog_red_sum_16x17_272,
@@ -63333,12 +70500,21 @@ static const s600_patch_t s600__prog_red_sum_16x64_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_16x64_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_16x64_1024_reloc[6] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_16x64_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_16x64_1024_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_16x64_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_16x64_1024_patches, .npatches = 15u,
     .params = s600__prog_red_sum_16x64_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_16x64_1024_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_16x64_buckets[1] = {
     s600__prog_red_sum_16x64_1024,
@@ -63531,12 +70707,21 @@ static const s600_patch_t s600__prog_red_sum_17x128_2176_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_17x128_2176_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_17x128_2176_reloc[6] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_17x128_2176 = {
     .n = 2176, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_17x128_2176_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_17x128_2176_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_17x128_2176_patches, .npatches = 15u,
     .params = s600__prog_red_sum_17x128_2176_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_17x128_2176_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_17x128_buckets[1] = {
     s600__prog_red_sum_17x128_2176,
@@ -63743,12 +70928,24 @@ static const s600_patch_t s600__prog_red_sum_1x1024_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_1x1024_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_1x1024_1024_reloc[9] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 10712u, 0u },
+    { 13332u, 0u },
+    { 13348u, 1u },
+    { 13844u, 0u },
+    { 13860u, 1u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_1x1024_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_1x1024_1024_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_1x1024_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_1x1024_1024_patches, .npatches = 15u,
     .params = s600__prog_red_sum_1x1024_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_1x1024_1024_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_red_sum_1x1024_buckets[1] = {
     s600__prog_red_sum_1x1024_1024,
@@ -63918,12 +71115,21 @@ static const s600_patch_t s600__prog_red_sum_1x128_128_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_1x128_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_1x128_128_reloc[6] = {
+    { 6272u, 0u },
+    { 7592u, 0u },
+    { 10772u, 0u },
+    { 10788u, 1u },
+    { 11284u, 0u },
+    { 11300u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_1x128_128 = {
     .n = 128, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_sum_1x128_128_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_1x128_128_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_1x128_128_patches, .npatches = 15u,
     .params = s600__prog_red_sum_1x128_128_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_1x128_128_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_1x128_buckets[1] = {
     s600__prog_red_sum_1x128_128,
@@ -64089,12 +71295,21 @@ static const s600_patch_t s600__prog_red_sum_1x64_64_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_1x64_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_1x64_64_reloc[6] = {
+    { 6200u, 0u },
+    { 7448u, 0u },
+    { 10516u, 0u },
+    { 10532u, 1u },
+    { 11028u, 0u },
+    { 11044u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_1x64_64 = {
     .n = 64, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_sum_1x64_64_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_1x64_64_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_1x64_64_patches, .npatches = 15u,
     .params = s600__prog_red_sum_1x64_64_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_1x64_64_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_1x64_buckets[1] = {
     s600__prog_red_sum_1x64_64,
@@ -64273,12 +71488,21 @@ static const s600_patch_t s600__prog_red_sum_2048x128_262144_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_2048x128_262144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_2048x128_262144_reloc[6] = {
+    { 7272u, 0u },
+    { 9568u, 0u },
+    { 11028u, 0u },
+    { 11044u, 1u },
+    { 11540u, 0u },
+    { 11556u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_2048x128_262144 = {
     .n = 262144, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_sum_2048x128_262144_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_2048x128_262144_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_2048x128_262144_patches, .npatches = 15u,
     .params = s600__prog_red_sum_2048x128_262144_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_2048x128_262144_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_2048x128_buckets[1] = {
     s600__prog_red_sum_2048x128_262144,
@@ -64458,12 +71682,21 @@ static const s600_patch_t s600__prog_red_sum_2048x16_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_2048x16_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_2048x16_32768_reloc[6] = {
+    { 7272u, 0u },
+    { 9568u, 0u },
+    { 11028u, 0u },
+    { 11044u, 1u },
+    { 11540u, 0u },
+    { 11556u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_2048x16_32768 = {
     .n = 32768, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_sum_2048x16_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_2048x16_32768_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_2048x16_32768_patches, .npatches = 15u,
     .params = s600__prog_red_sum_2048x16_32768_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_2048x16_32768_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_2048x16_buckets[1] = {
     s600__prog_red_sum_2048x16_32768,
@@ -64655,12 +71888,21 @@ static const s600_patch_t s600__prog_red_sum_2048x17_34816_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_2048x17_34816_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_2048x17_34816_reloc[6] = {
+    { 7816u, 0u },
+    { 10656u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_2048x17_34816 = {
     .n = 34816, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_2048x17_34816_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_2048x17_34816_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_2048x17_34816_patches, .npatches = 15u,
     .params = s600__prog_red_sum_2048x17_34816_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_2048x17_34816_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_2048x17_buckets[1] = {
     s600__prog_red_sum_2048x17_34816,
@@ -64840,12 +72082,21 @@ static const s600_patch_t s600__prog_red_sum_2048x64_131072_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_2048x64_131072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_2048x64_131072_reloc[6] = {
+    { 7272u, 0u },
+    { 9568u, 0u },
+    { 11028u, 0u },
+    { 11044u, 1u },
+    { 11540u, 0u },
+    { 11556u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_2048x64_131072 = {
     .n = 131072, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_sum_2048x64_131072_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_2048x64_131072_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_2048x64_131072_patches, .npatches = 15u,
     .params = s600__prog_red_sum_2048x64_131072_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_2048x64_131072_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_2048x64_buckets[1] = {
     s600__prog_red_sum_2048x64_131072,
@@ -65023,12 +72274,24 @@ static const s600_patch_t s600__prog_red_sum_256x1024_262144_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_256x1024_262144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_256x1024_262144_reloc[9] = {
+    { 8176u, 0u },
+    { 8208u, 0u },
+    { 9120u, 0u },
+    { 11028u, 0u },
+    { 11044u, 1u },
+    { 11540u, 0u },
+    { 11556u, 1u },
+    { 12052u, 0u },
+    { 12068u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_256x1024_262144 = {
     .n = 262144, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_256x1024_262144_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_256x1024_262144_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_256x1024_262144_patches, .npatches = 15u,
     .params = s600__prog_red_sum_256x1024_262144_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_256x1024_262144_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_red_sum_256x1024_buckets[1] = {
     s600__prog_red_sum_256x1024_262144,
@@ -65244,12 +72507,27 @@ static const s600_patch_t s600__prog_red_sum_256x128_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_256x128_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_256x128_32768_reloc[12] = {
+    { 8168u, 0u },
+    { 11392u, 0u },
+    { 12888u, 0u },
+    { 12944u, 0u },
+    { 16148u, 0u },
+    { 16164u, 1u },
+    { 16660u, 0u },
+    { 16676u, 1u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_256x128_32768 = {
     .n = 32768, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_sum_256x128_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_256x128_32768_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_256x128_32768_patches, .npatches = 15u,
     .params = s600__prog_red_sum_256x128_32768_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_256x128_32768_reloc, .nreloc = 12u,
 };
 static const vpu_prog_t s600__prog_red_sum_256x128_buckets[1] = {
     s600__prog_red_sum_256x128_32768,
@@ -65411,12 +72689,18 @@ static const s600_patch_t s600__prog_red_sum_256x16_4096_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_256x16_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_256x16_4096_reloc[3] = {
+    { 7504u, 0u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_256x16_4096 = {
     .n = 4096, .img_off = 0u, .img_len = 12288u,
     .blob = s600__prog_red_sum_256x16_4096_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_256x16_4096_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_256x16_4096_patches, .npatches = 15u,
     .params = s600__prog_red_sum_256x16_4096_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_256x16_4096_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_red_sum_256x16_buckets[1] = {
     s600__prog_red_sum_256x16_4096,
@@ -65610,12 +72894,21 @@ static const s600_patch_t s600__prog_red_sum_256x64_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_256x64_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_256x64_16384_reloc[6] = {
+    { 7848u, 0u },
+    { 9312u, 0u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_256x64_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_256x64_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_256x64_16384_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_256x64_16384_patches, .npatches = 15u,
     .params = s600__prog_red_sum_256x64_16384_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_256x64_16384_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_256x64_buckets[1] = {
     s600__prog_red_sum_256x64_16384,
@@ -65833,12 +73126,27 @@ static const s600_patch_t s600__prog_red_sum_272x128_34816_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_272x128_34816_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_272x128_34816_reloc[12] = {
+    { 8168u, 0u },
+    { 11392u, 0u },
+    { 12888u, 0u },
+    { 12944u, 0u },
+    { 16148u, 0u },
+    { 16164u, 1u },
+    { 16660u, 0u },
+    { 16676u, 1u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_272x128_34816 = {
     .n = 34816, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_sum_272x128_34816_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_272x128_34816_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_272x128_34816_patches, .npatches = 15u,
     .params = s600__prog_red_sum_272x128_34816_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_272x128_34816_reloc, .nreloc = 12u,
 };
 static const vpu_prog_t s600__prog_red_sum_272x128_buckets[1] = {
     s600__prog_red_sum_272x128_34816,
@@ -66066,12 +73374,43 @@ static const s600_patch_t s600__prog_red_sum_32768x16_524288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_32768x16_524288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_32768x16_524288_reloc[28] = {
+    { 7560u, 0u },
+    { 7592u, 0u },
+    { 10520u, 0u },
+    { 10552u, 0u },
+    { 12456u, 0u },
+    { 12488u, 0u },
+    { 14392u, 0u },
+    { 14424u, 0u },
+    { 16328u, 0u },
+    { 16360u, 0u },
+    { 17912u, 0u },
+    { 17944u, 0u },
+    { 19476u, 0u },
+    { 19492u, 1u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_32768x16_524288 = {
     .n = 524288, .img_off = 0u, .img_len = 24576u,
     .blob = s600__prog_red_sum_32768x16_524288_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_32768x16_524288_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_32768x16_524288_patches, .npatches = 15u,
     .params = s600__prog_red_sum_32768x16_524288_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_32768x16_524288_reloc, .nreloc = 28u,
 };
 static const vpu_prog_t s600__prog_red_sum_32768x16_buckets[1] = {
     s600__prog_red_sum_32768x16_524288,
@@ -66262,12 +73601,25 @@ static const s600_patch_t s600__prog_red_sum_4096x128_524288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_4096x128_524288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_4096x128_524288_reloc[10] = {
+    { 7272u, 0u },
+    { 9888u, 0u },
+    { 11480u, 0u },
+    { 12752u, 0u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+    { 14868u, 0u },
+    { 14884u, 1u },
+    { 15380u, 0u },
+    { 15396u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_4096x128_524288 = {
     .n = 524288, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_4096x128_524288_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_4096x128_524288_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_4096x128_524288_patches, .npatches = 15u,
     .params = s600__prog_red_sum_4096x128_524288_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_4096x128_524288_reloc, .nreloc = 10u,
 };
 static const vpu_prog_t s600__prog_red_sum_4096x128_buckets[1] = {
     s600__prog_red_sum_4096x128_524288,
@@ -66501,12 +73853,27 @@ static const s600_patch_t s600__prog_red_sum_512x128_65536_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_512x128_65536_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_512x128_65536_reloc[12] = {
+    { 7816u, 0u },
+    { 9632u, 0u },
+    { 12024u, 0u },
+    { 12944u, 0u },
+    { 17172u, 0u },
+    { 17188u, 1u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+    { 18196u, 0u },
+    { 18212u, 1u },
+    { 18708u, 0u },
+    { 18724u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_512x128_65536 = {
     .n = 65536, .img_off = 0u, .img_len = 20480u,
     .blob = s600__prog_red_sum_512x128_65536_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_512x128_65536_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_512x128_65536_patches, .npatches = 15u,
     .params = s600__prog_red_sum_512x128_65536_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_512x128_65536_reloc, .nreloc = 12u,
 };
 static const vpu_prog_t s600__prog_red_sum_512x128_buckets[1] = {
     s600__prog_red_sum_512x128_65536,
@@ -66715,12 +74082,24 @@ static const s600_patch_t s600__prog_red_sum_8x1024_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_8x1024_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_8x1024_8192_reloc[9] = {
+    { 7848u, 0u },
+    { 9312u, 0u },
+    { 10776u, 0u },
+    { 13332u, 0u },
+    { 13348u, 1u },
+    { 13844u, 0u },
+    { 13860u, 1u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_8x1024_8192 = {
     .n = 8192, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_8x1024_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_8x1024_8192_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_8x1024_8192_patches, .npatches = 15u,
     .params = s600__prog_red_sum_8x1024_8192_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_8x1024_8192_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_red_sum_8x1024_buckets[1] = {
     s600__prog_red_sum_8x1024_8192,
@@ -66913,12 +74292,21 @@ static const s600_patch_t s600__prog_red_sum_8x128_1024_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_8x128_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_8x128_1024_reloc[6] = {
+    { 7856u, 0u },
+    { 9320u, 0u },
+    { 12308u, 0u },
+    { 12324u, 1u },
+    { 12820u, 0u },
+    { 12836u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_8x128_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_8x128_1024_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_8x128_1024_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_8x128_1024_patches, .npatches = 15u,
     .params = s600__prog_red_sum_8x128_1024_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_8x128_1024_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_8x128_buckets[1] = {
     s600__prog_red_sum_8x128_1024,
@@ -67106,12 +74494,21 @@ static const s600_patch_t s600__prog_red_sum_8x64_512_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_red_sum_8x64_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_red_sum_8x64_512_reloc[6] = {
+    { 7712u, 0u },
+    { 9032u, 0u },
+    { 12052u, 0u },
+    { 12068u, 1u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+};
 static const vpu_prog_t s600__prog_red_sum_8x64_512 = {
     .n = 512, .img_off = 0u, .img_len = 16384u,
     .blob = s600__prog_red_sum_8x64_512_blob, .blob_len = 1048u,
     .bufs = s600__prog_red_sum_8x64_512_bufs, .nbuf = 2,
     .patches = s600__prog_red_sum_8x64_512_patches, .npatches = 15u,
     .params = s600__prog_red_sum_8x64_512_params, .nparams = 0,
+    .reloc = s600__prog_red_sum_8x64_512_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_red_sum_8x64_buckets[1] = {
     s600__prog_red_sum_8x64_512,
@@ -67551,12 +74948,18 @@ static const s600_patch_t s600__prog_round_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_round_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_round_8_reloc[3] = {
+    { 6680u, 0u },
+    { 40980u, 0u },
+    { 40996u, 1u },
+};
 static const vpu_prog_t s600__prog_round_8 = {
     .n = 8, .img_off = 0u, .img_len = 45056u,
     .blob = s600__prog_round_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_round_8_bufs, .nbuf = 2,
     .patches = s600__prog_round_8_patches, .npatches = 19u,
     .params = s600__prog_round_8_params, .nparams = 0,
+    .reloc = s600__prog_round_8_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_round_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -67624,12 +75027,18 @@ static const s600_patch_t s600__prog_round_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_round_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_round_16_reloc[3] = {
+    { 6824u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_round_16 = {
     .n = 16, .img_off = 45056u, .img_len = 45056u,
     .blob = s600__prog_round_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_round_16_bufs, .nbuf = 2,
     .patches = s600__prog_round_16_patches, .npatches = 19u,
     .params = s600__prog_round_16_params, .nparams = 0,
+    .reloc = s600__prog_round_16_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_round_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -67697,12 +75106,18 @@ static const s600_patch_t s600__prog_round_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_round_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_round_32_reloc[3] = {
+    { 7176u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_round_32 = {
     .n = 32, .img_off = 90112u, .img_len = 45056u,
     .blob = s600__prog_round_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_round_32_bufs, .nbuf = 2,
     .patches = s600__prog_round_32_patches, .npatches = 19u,
     .params = s600__prog_round_32_params, .nparams = 0,
+    .reloc = s600__prog_round_32_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_round_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -67770,12 +75185,18 @@ static const s600_patch_t s600__prog_round_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_round_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_round_64_reloc[3] = {
+    { 7248u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_round_64 = {
     .n = 64, .img_off = 135168u, .img_len = 45056u,
     .blob = s600__prog_round_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_round_64_bufs, .nbuf = 2,
     .patches = s600__prog_round_64_patches, .npatches = 19u,
     .params = s600__prog_round_64_params, .nparams = 0,
+    .reloc = s600__prog_round_64_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_round_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -67843,12 +75264,18 @@ static const s600_patch_t s600__prog_round_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_round_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_round_128_reloc[3] = {
+    { 7392u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_round_128 = {
     .n = 128, .img_off = 180224u, .img_len = 45056u,
     .blob = s600__prog_round_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_round_128_bufs, .nbuf = 2,
     .patches = s600__prog_round_128_patches, .npatches = 19u,
     .params = s600__prog_round_128_params, .nparams = 0,
+    .reloc = s600__prog_round_128_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_round_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -67916,12 +75343,18 @@ static const s600_patch_t s600__prog_round_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_round_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_round_256_reloc[3] = {
+    { 7392u, 0u },
+    { 40724u, 0u },
+    { 40740u, 1u },
+};
 static const vpu_prog_t s600__prog_round_256 = {
     .n = 256, .img_off = 225280u, .img_len = 40960u,
     .blob = s600__prog_round_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_round_256_bufs, .nbuf = 2,
     .patches = s600__prog_round_256_patches, .npatches = 19u,
     .params = s600__prog_round_256_params, .nparams = 0,
+    .reloc = s600__prog_round_256_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_round_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -67989,12 +75422,18 @@ static const s600_patch_t s600__prog_round_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_round_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_round_512_reloc[3] = {
+    { 7664u, 0u },
+    { 40980u, 0u },
+    { 40996u, 1u },
+};
 static const vpu_prog_t s600__prog_round_512 = {
     .n = 512, .img_off = 266240u, .img_len = 45056u,
     .blob = s600__prog_round_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_round_512_bufs, .nbuf = 2,
     .patches = s600__prog_round_512_patches, .npatches = 19u,
     .params = s600__prog_round_512_params, .nparams = 0,
+    .reloc = s600__prog_round_512_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_round_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -68062,12 +75501,18 @@ static const s600_patch_t s600__prog_round_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_round_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_round_1024_reloc[3] = {
+    { 7664u, 0u },
+    { 38932u, 0u },
+    { 38948u, 1u },
+};
 static const vpu_prog_t s600__prog_round_1024 = {
     .n = 1024, .img_off = 311296u, .img_len = 40960u,
     .blob = s600__prog_round_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_round_1024_bufs, .nbuf = 2,
     .patches = s600__prog_round_1024_patches, .npatches = 19u,
     .params = s600__prog_round_1024_params, .nparams = 0,
+    .reloc = s600__prog_round_1024_reloc, .nreloc = 3u,
 };
 static const vpu_prog_t s600__prog_round_buckets[8] = {
     s600__prog_round_8,
@@ -68083,7 +75528,8 @@ const s600_kernel_t s600_kernel_vpu_round = {
     "vpu_round",
     s600__prog_round_1024_blob, (size_t)1176u,
     s600__prog_img_round, (size_t)40960u,
-    s600__prog_round_1024_bufs, 2, s600__prog_round_1024_patches, 19
+    s600__prog_round_1024_bufs, 2, s600__prog_round_1024_patches, 19,
+    s600__prog_round_1024_reloc, 3u,
 };
 
 /* ---- program op rsqrt ---- */
@@ -68767,12 +76213,18 @@ static const s600_patch_t s600__prog_rsqrt_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_8_reloc[3] = {
+    { 6680u, 0u },
+    { 40980u, 0u },
+    { 40996u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_8 = {
     .n = 8, .img_off = 0u, .img_len = 45056u,
     .blob = s600__prog_rsqrt_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_8_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_8_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_8_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_8_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -68840,12 +76292,18 @@ static const s600_patch_t s600__prog_rsqrt_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_16_reloc[3] = {
+    { 6824u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_16 = {
     .n = 16, .img_off = 45056u, .img_len = 45056u,
     .blob = s600__prog_rsqrt_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_16_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_16_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_16_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_16_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -68913,12 +76371,18 @@ static const s600_patch_t s600__prog_rsqrt_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_32_reloc[3] = {
+    { 7176u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_32 = {
     .n = 32, .img_off = 90112u, .img_len = 45056u,
     .blob = s600__prog_rsqrt_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_32_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_32_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_32_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_32_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -68986,12 +76450,18 @@ static const s600_patch_t s600__prog_rsqrt_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_64_reloc[3] = {
+    { 7248u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_64 = {
     .n = 64, .img_off = 135168u, .img_len = 45056u,
     .blob = s600__prog_rsqrt_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_64_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_64_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_64_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_64_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69059,12 +76529,18 @@ static const s600_patch_t s600__prog_rsqrt_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_128_reloc[3] = {
+    { 7392u, 0u },
+    { 41236u, 0u },
+    { 41252u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_128 = {
     .n = 128, .img_off = 180224u, .img_len = 45056u,
     .blob = s600__prog_rsqrt_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_128_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_128_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_128_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_128_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69132,12 +76608,18 @@ static const s600_patch_t s600__prog_rsqrt_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_256_reloc[3] = {
+    { 7392u, 0u },
+    { 40724u, 0u },
+    { 40740u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_256 = {
     .n = 256, .img_off = 225280u, .img_len = 40960u,
     .blob = s600__prog_rsqrt_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_256_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_256_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_256_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_256_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69205,12 +76687,18 @@ static const s600_patch_t s600__prog_rsqrt_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_512_reloc[3] = {
+    { 7664u, 0u },
+    { 40980u, 0u },
+    { 40996u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_512 = {
     .n = 512, .img_off = 266240u, .img_len = 45056u,
     .blob = s600__prog_rsqrt_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_512_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_512_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_512_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_512_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69278,12 +76766,18 @@ static const s600_patch_t s600__prog_rsqrt_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_1024_reloc[3] = {
+    { 7664u, 0u },
+    { 38932u, 0u },
+    { 38948u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_1024 = {
     .n = 1024, .img_off = 311296u, .img_len = 40960u,
     .blob = s600__prog_rsqrt_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_1024_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_1024_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_1024_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_1024_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_2048_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69351,12 +76845,18 @@ static const s600_patch_t s600__prog_rsqrt_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 34836u, 0u },
+    { 34852u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_2048 = {
     .n = 2048, .img_off = 352256u, .img_len = 36864u,
     .blob = s600__prog_rsqrt_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_2048_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_2048_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_2048_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69424,12 +76924,18 @@ static const s600_patch_t s600__prog_rsqrt_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_3072_reloc[3] = {
+    { 7664u, 0u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_3072 = {
     .n = 3072, .img_off = 389120u, .img_len = 32768u,
     .blob = s600__prog_rsqrt_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_3072_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_3072_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_3072_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69497,12 +77003,18 @@ static const s600_patch_t s600__prog_rsqrt_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_4096_reloc[3] = {
+    { 7024u, 0u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_4096 = {
     .n = 4096, .img_off = 421888u, .img_len = 28672u,
     .blob = s600__prog_rsqrt_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_4096_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_4096_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_4096_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69570,12 +77082,18 @@ static const s600_patch_t s600__prog_rsqrt_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_6144_reloc[3] = {
+    { 7024u, 0u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_6144 = {
     .n = 6144, .img_off = 450560u, .img_len = 20480u,
     .blob = s600__prog_rsqrt_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_rsqrt_6144_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_6144_patches, .npatches = 19u,
     .params = s600__prog_rsqrt_6144_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_6144_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_8192_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69635,12 +77153,18 @@ static const s600_patch_t s600__prog_rsqrt_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_8192_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_8192 = {
     .n = 8192, .img_off = 471040u, .img_len = 8192u,
     .blob = s600__prog_rsqrt_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_rsqrt_8192_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_8192_patches, .npatches = 15u,
     .params = s600__prog_rsqrt_8192_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_8192_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_rsqrt_12288_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69700,12 +77224,21 @@ static const s600_patch_t s600__prog_rsqrt_12288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_12288_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_12288 = {
     .n = 12288, .img_off = 479232u, .img_len = 12288u,
     .blob = s600__prog_rsqrt_12288_blob, .blob_len = 1048u,
     .bufs = s600__prog_rsqrt_12288_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_12288_patches, .npatches = 15u,
     .params = s600__prog_rsqrt_12288_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_rsqrt_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69765,12 +77298,21 @@ static const s600_patch_t s600__prog_rsqrt_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_16384_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_16384 = {
     .n = 16384, .img_off = 491520u, .img_len = 12288u,
     .blob = s600__prog_rsqrt_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_rsqrt_16384_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_16384_patches, .npatches = 15u,
     .params = s600__prog_rsqrt_16384_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_rsqrt_24576_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69830,12 +77372,21 @@ static const s600_patch_t s600__prog_rsqrt_24576_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_24576_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_24576 = {
     .n = 24576, .img_off = 503808u, .img_len = 12288u,
     .blob = s600__prog_rsqrt_24576_blob, .blob_len = 1048u,
     .bufs = s600__prog_rsqrt_24576_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_24576_patches, .npatches = 15u,
     .params = s600__prog_rsqrt_24576_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_rsqrt_32768_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69895,12 +77446,21 @@ static const s600_patch_t s600__prog_rsqrt_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_32768_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_32768 = {
     .n = 32768, .img_off = 516096u, .img_len = 12288u,
     .blob = s600__prog_rsqrt_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_rsqrt_32768_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_32768_patches, .npatches = 15u,
     .params = s600__prog_rsqrt_32768_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_rsqrt_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -69960,12 +77520,21 @@ static const s600_patch_t s600__prog_rsqrt_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_rsqrt_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_rsqrt_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_rsqrt_49152 = {
     .n = 49152, .img_off = 528384u, .img_len = 12288u,
     .blob = s600__prog_rsqrt_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_rsqrt_49152_bufs, .nbuf = 2,
     .patches = s600__prog_rsqrt_49152_patches, .npatches = 15u,
     .params = s600__prog_rsqrt_49152_params, .nparams = 0,
+    .reloc = s600__prog_rsqrt_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_rsqrt_buckets[18] = {
     s600__prog_rsqrt_8,
@@ -69991,7 +77560,8 @@ const s600_kernel_t s600_kernel_vpu_rsqrt = {
     "vpu_rsqrt",
     s600__prog_rsqrt_1024_blob, (size_t)1176u,
     s600__prog_img_rsqrt, (size_t)40960u,
-    s600__prog_rsqrt_1024_bufs, 2, s600__prog_rsqrt_1024_patches, 19
+    s600__prog_rsqrt_1024_bufs, 2, s600__prog_rsqrt_1024_patches, 19,
+    s600__prog_rsqrt_1024_reloc, 3u,
 };
 
 /* ---- program op sigmoid ---- */
@@ -70548,12 +78118,27 @@ static const s600_patch_t s600__prog_sigmoid_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sigmoid_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sigmoid_8_reloc[12] = {
+    { 6688u, 0u },
+    { 7320u, 0u },
+    { 7952u, 0u },
+    { 8584u, 0u },
+    { 45076u, 0u },
+    { 45092u, 1u },
+    { 45332u, 0u },
+    { 45348u, 1u },
+    { 45588u, 0u },
+    { 45604u, 1u },
+    { 45844u, 0u },
+    { 45860u, 1u },
+};
 static const vpu_prog_t s600__prog_sigmoid_8 = {
     .n = 8, .img_off = 0u, .img_len = 49152u,
     .blob = s600__prog_sigmoid_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_sigmoid_8_bufs, .nbuf = 2,
     .patches = s600__prog_sigmoid_8_patches, .npatches = 19u,
     .params = s600__prog_sigmoid_8_params, .nparams = 0,
+    .reloc = s600__prog_sigmoid_8_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_sigmoid_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -70621,12 +78206,27 @@ static const s600_patch_t s600__prog_sigmoid_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sigmoid_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sigmoid_16_reloc[12] = {
+    { 6832u, 0u },
+    { 7752u, 0u },
+    { 8672u, 0u },
+    { 9592u, 0u },
+    { 46356u, 0u },
+    { 46372u, 1u },
+    { 46612u, 0u },
+    { 46628u, 1u },
+    { 46868u, 0u },
+    { 46884u, 1u },
+    { 47124u, 0u },
+    { 47140u, 1u },
+};
 static const vpu_prog_t s600__prog_sigmoid_16 = {
     .n = 16, .img_off = 49152u, .img_len = 49152u,
     .blob = s600__prog_sigmoid_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_sigmoid_16_bufs, .nbuf = 2,
     .patches = s600__prog_sigmoid_16_patches, .npatches = 19u,
     .params = s600__prog_sigmoid_16_params, .nparams = 0,
+    .reloc = s600__prog_sigmoid_16_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_sigmoid_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -70694,12 +78294,27 @@ static const s600_patch_t s600__prog_sigmoid_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sigmoid_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sigmoid_32_reloc[12] = {
+    { 7536u, 0u },
+    { 8024u, 0u },
+    { 8512u, 0u },
+    { 9000u, 0u },
+    { 45332u, 0u },
+    { 45348u, 1u },
+    { 45588u, 0u },
+    { 45604u, 1u },
+    { 45844u, 0u },
+    { 45860u, 1u },
+    { 46100u, 0u },
+    { 46116u, 1u },
+};
 static const vpu_prog_t s600__prog_sigmoid_32 = {
     .n = 32, .img_off = 98304u, .img_len = 49152u,
     .blob = s600__prog_sigmoid_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_sigmoid_32_bufs, .nbuf = 2,
     .patches = s600__prog_sigmoid_32_patches, .npatches = 19u,
     .params = s600__prog_sigmoid_32_params, .nparams = 0,
+    .reloc = s600__prog_sigmoid_32_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_sigmoid_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -70767,12 +78382,27 @@ static const s600_patch_t s600__prog_sigmoid_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sigmoid_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sigmoid_64_reloc[12] = {
+    { 7608u, 0u },
+    { 8240u, 0u },
+    { 8872u, 0u },
+    { 9504u, 0u },
+    { 45844u, 0u },
+    { 45860u, 1u },
+    { 46100u, 0u },
+    { 46116u, 1u },
+    { 46356u, 0u },
+    { 46372u, 1u },
+    { 46612u, 0u },
+    { 46628u, 1u },
+};
 static const vpu_prog_t s600__prog_sigmoid_64 = {
     .n = 64, .img_off = 147456u, .img_len = 49152u,
     .blob = s600__prog_sigmoid_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_sigmoid_64_bufs, .nbuf = 2,
     .patches = s600__prog_sigmoid_64_patches, .npatches = 19u,
     .params = s600__prog_sigmoid_64_params, .nparams = 0,
+    .reloc = s600__prog_sigmoid_64_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_sigmoid_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -70840,12 +78470,27 @@ static const s600_patch_t s600__prog_sigmoid_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sigmoid_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sigmoid_128_reloc[12] = {
+    { 7752u, 0u },
+    { 8672u, 0u },
+    { 9592u, 0u },
+    { 10512u, 0u },
+    { 46612u, 0u },
+    { 46628u, 1u },
+    { 46868u, 0u },
+    { 46884u, 1u },
+    { 47124u, 0u },
+    { 47140u, 1u },
+    { 47380u, 0u },
+    { 47396u, 1u },
+};
 static const vpu_prog_t s600__prog_sigmoid_128 = {
     .n = 128, .img_off = 196608u, .img_len = 49152u,
     .blob = s600__prog_sigmoid_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_sigmoid_128_bufs, .nbuf = 2,
     .patches = s600__prog_sigmoid_128_patches, .npatches = 19u,
     .params = s600__prog_sigmoid_128_params, .nparams = 0,
+    .reloc = s600__prog_sigmoid_128_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_sigmoid_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -70913,12 +78558,27 @@ static const s600_patch_t s600__prog_sigmoid_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sigmoid_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sigmoid_256_reloc[12] = {
+    { 7752u, 0u },
+    { 8672u, 0u },
+    { 9592u, 0u },
+    { 10512u, 0u },
+    { 46100u, 0u },
+    { 46116u, 1u },
+    { 46356u, 0u },
+    { 46372u, 1u },
+    { 46612u, 0u },
+    { 46628u, 1u },
+    { 46868u, 0u },
+    { 46884u, 1u },
+};
 static const vpu_prog_t s600__prog_sigmoid_256 = {
     .n = 256, .img_off = 245760u, .img_len = 49152u,
     .blob = s600__prog_sigmoid_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_sigmoid_256_bufs, .nbuf = 2,
     .patches = s600__prog_sigmoid_256_patches, .npatches = 19u,
     .params = s600__prog_sigmoid_256_params, .nparams = 0,
+    .reloc = s600__prog_sigmoid_256_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_sigmoid_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -70986,12 +78646,27 @@ static const s600_patch_t s600__prog_sigmoid_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sigmoid_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sigmoid_512_reloc[12] = {
+    { 8008u, 0u },
+    { 8928u, 0u },
+    { 9848u, 0u },
+    { 10768u, 0u },
+    { 46356u, 0u },
+    { 46372u, 1u },
+    { 46612u, 0u },
+    { 46628u, 1u },
+    { 46868u, 0u },
+    { 46884u, 1u },
+    { 47124u, 0u },
+    { 47140u, 1u },
+};
 static const vpu_prog_t s600__prog_sigmoid_512 = {
     .n = 512, .img_off = 294912u, .img_len = 49152u,
     .blob = s600__prog_sigmoid_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_sigmoid_512_bufs, .nbuf = 2,
     .patches = s600__prog_sigmoid_512_patches, .npatches = 19u,
     .params = s600__prog_sigmoid_512_params, .nparams = 0,
+    .reloc = s600__prog_sigmoid_512_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_sigmoid_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -71059,12 +78734,27 @@ static const s600_patch_t s600__prog_sigmoid_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sigmoid_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sigmoid_1024_reloc[12] = {
+    { 8008u, 0u },
+    { 8928u, 0u },
+    { 9848u, 0u },
+    { 10768u, 0u },
+    { 44308u, 0u },
+    { 44324u, 1u },
+    { 44564u, 0u },
+    { 44580u, 1u },
+    { 44820u, 0u },
+    { 44836u, 1u },
+    { 45076u, 0u },
+    { 45092u, 1u },
+};
 static const vpu_prog_t s600__prog_sigmoid_1024 = {
     .n = 1024, .img_off = 344064u, .img_len = 49152u,
     .blob = s600__prog_sigmoid_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_sigmoid_1024_bufs, .nbuf = 2,
     .patches = s600__prog_sigmoid_1024_patches, .npatches = 19u,
     .params = s600__prog_sigmoid_1024_params, .nparams = 0,
+    .reloc = s600__prog_sigmoid_1024_reloc, .nreloc = 12u,
 };
 static const vpu_prog_t s600__prog_sigmoid_buckets[8] = {
     s600__prog_sigmoid_8,
@@ -71080,7 +78770,8 @@ const s600_kernel_t s600_kernel_vpu_sigmoid = {
     "vpu_sigmoid",
     s600__prog_sigmoid_1024_blob, (size_t)1176u,
     s600__prog_img_sigmoid, (size_t)49152u,
-    s600__prog_sigmoid_1024_bufs, 2, s600__prog_sigmoid_1024_patches, 19
+    s600__prog_sigmoid_1024_bufs, 2, s600__prog_sigmoid_1024_patches, 19,
+    s600__prog_sigmoid_1024_reloc, 12u,
 };
 
 /* ---- program op sign ---- */
@@ -73260,12 +80951,57 @@ static const s600_patch_t s600__prog_sign_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sign_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sign_8_reloc[42] = {
+    { 7328u, 0u },
+    { 8848u, 0u },
+    { 8880u, 0u },
+    { 10976u, 0u },
+    { 11160u, 0u },
+    { 11792u, 0u },
+    { 12424u, 0u },
+    { 12992u, 0u },
+    { 14256u, 0u },
+    { 14288u, 0u },
+    { 15392u, 0u },
+    { 15576u, 0u },
+    { 16656u, 0u },
+    { 17288u, 0u },
+    { 124180u, 0u },
+    { 124196u, 1u },
+    { 124692u, 0u },
+    { 124708u, 1u },
+    { 125204u, 0u },
+    { 125220u, 1u },
+    { 125716u, 0u },
+    { 125732u, 1u },
+    { 125972u, 0u },
+    { 125988u, 1u },
+    { 126228u, 0u },
+    { 126244u, 1u },
+    { 126484u, 0u },
+    { 126500u, 1u },
+    { 126996u, 0u },
+    { 127012u, 1u },
+    { 127252u, 0u },
+    { 127268u, 1u },
+    { 127764u, 0u },
+    { 127780u, 1u },
+    { 128276u, 0u },
+    { 128292u, 1u },
+    { 128532u, 0u },
+    { 128548u, 1u },
+    { 128788u, 0u },
+    { 128804u, 1u },
+    { 129044u, 0u },
+    { 129060u, 1u },
+};
 static const vpu_prog_t s600__prog_sign_8 = {
     .n = 8, .img_off = 0u, .img_len = 131072u,
     .blob = s600__prog_sign_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_sign_8_bufs, .nbuf = 2,
     .patches = s600__prog_sign_8_patches, .npatches = 19u,
     .params = s600__prog_sign_8_params, .nparams = 0,
+    .reloc = s600__prog_sign_8_reloc, .nreloc = 42u,
 };
 static const uint64_t s600__prog_sign_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -73333,12 +81069,57 @@ static const s600_patch_t s600__prog_sign_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sign_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sign_16_reloc[42] = {
+    { 7472u, 0u },
+    { 8984u, 0u },
+    { 9016u, 0u },
+    { 10904u, 0u },
+    { 11216u, 0u },
+    { 12136u, 0u },
+    { 13056u, 0u },
+    { 13784u, 0u },
+    { 14816u, 0u },
+    { 14848u, 0u },
+    { 16256u, 0u },
+    { 16568u, 0u },
+    { 18096u, 0u },
+    { 19016u, 0u },
+    { 109844u, 0u },
+    { 109860u, 1u },
+    { 110356u, 0u },
+    { 110372u, 1u },
+    { 110868u, 0u },
+    { 110884u, 1u },
+    { 111380u, 0u },
+    { 111396u, 1u },
+    { 111636u, 0u },
+    { 111652u, 1u },
+    { 111892u, 0u },
+    { 111908u, 1u },
+    { 112148u, 0u },
+    { 112164u, 1u },
+    { 112660u, 0u },
+    { 112676u, 1u },
+    { 112916u, 0u },
+    { 112932u, 1u },
+    { 113428u, 0u },
+    { 113444u, 1u },
+    { 113940u, 0u },
+    { 113956u, 1u },
+    { 114196u, 0u },
+    { 114212u, 1u },
+    { 114452u, 0u },
+    { 114468u, 1u },
+    { 114708u, 0u },
+    { 114724u, 1u },
+};
 static const vpu_prog_t s600__prog_sign_16 = {
     .n = 16, .img_off = 131072u, .img_len = 118784u,
     .blob = s600__prog_sign_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_sign_16_bufs, .nbuf = 2,
     .patches = s600__prog_sign_16_patches, .npatches = 19u,
     .params = s600__prog_sign_16_params, .nparams = 0,
+    .reloc = s600__prog_sign_16_reloc, .nreloc = 42u,
 };
 static const uint64_t s600__prog_sign_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -73406,12 +81187,57 @@ static const s600_patch_t s600__prog_sign_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sign_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sign_32_reloc[42] = {
+    { 6896u, 0u },
+    { 8760u, 0u },
+    { 8792u, 0u },
+    { 9640u, 0u },
+    { 10160u, 0u },
+    { 10648u, 0u },
+    { 11136u, 0u },
+    { 11624u, 0u },
+    { 11656u, 0u },
+    { 12168u, 0u },
+    { 12656u, 0u },
+    { 12720u, 0u },
+    { 14000u, 0u },
+    { 14488u, 0u },
+    { 104724u, 0u },
+    { 104740u, 1u },
+    { 105236u, 0u },
+    { 105252u, 1u },
+    { 105748u, 0u },
+    { 105764u, 1u },
+    { 106260u, 0u },
+    { 106276u, 1u },
+    { 106772u, 0u },
+    { 106788u, 1u },
+    { 107028u, 0u },
+    { 107044u, 1u },
+    { 107284u, 0u },
+    { 107300u, 1u },
+    { 107540u, 0u },
+    { 107556u, 1u },
+    { 108052u, 0u },
+    { 108068u, 1u },
+    { 108564u, 0u },
+    { 108580u, 1u },
+    { 108820u, 0u },
+    { 108836u, 1u },
+    { 109076u, 0u },
+    { 109092u, 1u },
+    { 109332u, 0u },
+    { 109348u, 1u },
+    { 109588u, 0u },
+    { 109604u, 1u },
+};
 static const vpu_prog_t s600__prog_sign_32 = {
     .n = 32, .img_off = 249856u, .img_len = 110592u,
     .blob = s600__prog_sign_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_sign_32_bufs, .nbuf = 2,
     .patches = s600__prog_sign_32_patches, .npatches = 19u,
     .params = s600__prog_sign_32_params, .nparams = 0,
+    .reloc = s600__prog_sign_32_reloc, .nreloc = 42u,
 };
 static const uint64_t s600__prog_sign_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -73479,12 +81305,57 @@ static const s600_patch_t s600__prog_sign_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sign_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sign_64_reloc[42] = {
+    { 6968u, 0u },
+    { 8832u, 0u },
+    { 8864u, 0u },
+    { 9776u, 0u },
+    { 10376u, 0u },
+    { 10928u, 0u },
+    { 11560u, 0u },
+    { 12192u, 0u },
+    { 12224u, 0u },
+    { 12880u, 0u },
+    { 13512u, 0u },
+    { 13584u, 0u },
+    { 15224u, 0u },
+    { 15856u, 0u },
+    { 105748u, 0u },
+    { 105764u, 1u },
+    { 106260u, 0u },
+    { 106276u, 1u },
+    { 106772u, 0u },
+    { 106788u, 1u },
+    { 107284u, 0u },
+    { 107300u, 1u },
+    { 107796u, 0u },
+    { 107812u, 1u },
+    { 108052u, 0u },
+    { 108068u, 1u },
+    { 108308u, 0u },
+    { 108324u, 1u },
+    { 108564u, 0u },
+    { 108580u, 1u },
+    { 109076u, 0u },
+    { 109092u, 1u },
+    { 109588u, 0u },
+    { 109604u, 1u },
+    { 109844u, 0u },
+    { 109860u, 1u },
+    { 110100u, 0u },
+    { 110116u, 1u },
+    { 110356u, 0u },
+    { 110372u, 1u },
+    { 110612u, 0u },
+    { 110628u, 1u },
+};
 static const vpu_prog_t s600__prog_sign_64 = {
     .n = 64, .img_off = 360448u, .img_len = 114688u,
     .blob = s600__prog_sign_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_sign_64_bufs, .nbuf = 2,
     .patches = s600__prog_sign_64_patches, .npatches = 19u,
     .params = s600__prog_sign_64_params, .nparams = 0,
+    .reloc = s600__prog_sign_64_reloc, .nreloc = 42u,
 };
 static const uint64_t s600__prog_sign_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -73552,12 +81423,57 @@ static const s600_patch_t s600__prog_sign_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sign_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sign_128_reloc[42] = {
+    { 7112u, 0u },
+    { 8976u, 0u },
+    { 9008u, 0u },
+    { 10048u, 0u },
+    { 10808u, 0u },
+    { 11488u, 0u },
+    { 12408u, 0u },
+    { 13328u, 0u },
+    { 13360u, 0u },
+    { 14304u, 0u },
+    { 15224u, 0u },
+    { 15312u, 0u },
+    { 17672u, 0u },
+    { 18592u, 0u },
+    { 108308u, 0u },
+    { 108324u, 1u },
+    { 108820u, 0u },
+    { 108836u, 1u },
+    { 109332u, 0u },
+    { 109348u, 1u },
+    { 109844u, 0u },
+    { 109860u, 1u },
+    { 110356u, 0u },
+    { 110372u, 1u },
+    { 110612u, 0u },
+    { 110628u, 1u },
+    { 110868u, 0u },
+    { 110884u, 1u },
+    { 111124u, 0u },
+    { 111140u, 1u },
+    { 111636u, 0u },
+    { 111652u, 1u },
+    { 112148u, 0u },
+    { 112164u, 1u },
+    { 112404u, 0u },
+    { 112420u, 1u },
+    { 112660u, 0u },
+    { 112676u, 1u },
+    { 112916u, 0u },
+    { 112932u, 1u },
+    { 113172u, 0u },
+    { 113188u, 1u },
+};
 static const vpu_prog_t s600__prog_sign_128 = {
     .n = 128, .img_off = 475136u, .img_len = 114688u,
     .blob = s600__prog_sign_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_sign_128_bufs, .nbuf = 2,
     .patches = s600__prog_sign_128_patches, .npatches = 19u,
     .params = s600__prog_sign_128_params, .nparams = 0,
+    .reloc = s600__prog_sign_128_reloc, .nreloc = 42u,
 };
 static const uint64_t s600__prog_sign_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -73625,12 +81541,57 @@ static const s600_patch_t s600__prog_sign_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sign_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sign_256_reloc[42] = {
+    { 7112u, 0u },
+    { 9120u, 0u },
+    { 9152u, 0u },
+    { 10192u, 0u },
+    { 11016u, 0u },
+    { 11776u, 0u },
+    { 12696u, 0u },
+    { 13616u, 0u },
+    { 13648u, 0u },
+    { 14592u, 0u },
+    { 15512u, 0u },
+    { 15600u, 0u },
+    { 17960u, 0u },
+    { 18880u, 0u },
+    { 107540u, 0u },
+    { 107556u, 1u },
+    { 108052u, 0u },
+    { 108068u, 1u },
+    { 108564u, 0u },
+    { 108580u, 1u },
+    { 109076u, 0u },
+    { 109092u, 1u },
+    { 109588u, 0u },
+    { 109604u, 1u },
+    { 109844u, 0u },
+    { 109860u, 1u },
+    { 110100u, 0u },
+    { 110116u, 1u },
+    { 110356u, 0u },
+    { 110372u, 1u },
+    { 110868u, 0u },
+    { 110884u, 1u },
+    { 111380u, 0u },
+    { 111396u, 1u },
+    { 111636u, 0u },
+    { 111652u, 1u },
+    { 111892u, 0u },
+    { 111908u, 1u },
+    { 112148u, 0u },
+    { 112164u, 1u },
+    { 112404u, 0u },
+    { 112420u, 1u },
+};
 static const vpu_prog_t s600__prog_sign_256 = {
     .n = 256, .img_off = 589824u, .img_len = 114688u,
     .blob = s600__prog_sign_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_sign_256_bufs, .nbuf = 2,
     .patches = s600__prog_sign_256_patches, .npatches = 19u,
     .params = s600__prog_sign_256_params, .nparams = 0,
+    .reloc = s600__prog_sign_256_reloc, .nreloc = 42u,
 };
 static const uint64_t s600__prog_sign_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -73698,12 +81659,57 @@ static const s600_patch_t s600__prog_sign_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sign_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sign_512_reloc[42] = {
+    { 7368u, 0u },
+    { 9664u, 0u },
+    { 9696u, 0u },
+    { 10736u, 0u },
+    { 11688u, 0u },
+    { 12608u, 0u },
+    { 13528u, 0u },
+    { 14448u, 0u },
+    { 14480u, 0u },
+    { 15424u, 0u },
+    { 16344u, 0u },
+    { 16432u, 0u },
+    { 18792u, 0u },
+    { 19712u, 0u },
+    { 107028u, 0u },
+    { 107044u, 1u },
+    { 107540u, 0u },
+    { 107556u, 1u },
+    { 108052u, 0u },
+    { 108068u, 1u },
+    { 108564u, 0u },
+    { 108580u, 1u },
+    { 109076u, 0u },
+    { 109092u, 1u },
+    { 109332u, 0u },
+    { 109348u, 1u },
+    { 109588u, 0u },
+    { 109604u, 1u },
+    { 109844u, 0u },
+    { 109860u, 1u },
+    { 110356u, 0u },
+    { 110372u, 1u },
+    { 110868u, 0u },
+    { 110884u, 1u },
+    { 111124u, 0u },
+    { 111140u, 1u },
+    { 111380u, 0u },
+    { 111396u, 1u },
+    { 111636u, 0u },
+    { 111652u, 1u },
+    { 111892u, 0u },
+    { 111908u, 1u },
+};
 static const vpu_prog_t s600__prog_sign_512 = {
     .n = 512, .img_off = 704512u, .img_len = 114688u,
     .blob = s600__prog_sign_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_sign_512_bufs, .nbuf = 2,
     .patches = s600__prog_sign_512_patches, .npatches = 19u,
     .params = s600__prog_sign_512_params, .nparams = 0,
+    .reloc = s600__prog_sign_512_reloc, .nreloc = 42u,
 };
 static const uint64_t s600__prog_sign_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -73771,12 +81777,57 @@ static const s600_patch_t s600__prog_sign_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sign_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sign_1024_reloc[42] = {
+    { 7368u, 0u },
+    { 9664u, 0u },
+    { 9696u, 0u },
+    { 10736u, 0u },
+    { 11688u, 0u },
+    { 12608u, 0u },
+    { 13528u, 0u },
+    { 14448u, 0u },
+    { 14480u, 0u },
+    { 15424u, 0u },
+    { 16344u, 0u },
+    { 16432u, 0u },
+    { 18792u, 0u },
+    { 19712u, 0u },
+    { 102676u, 0u },
+    { 102692u, 1u },
+    { 103188u, 0u },
+    { 103204u, 1u },
+    { 103700u, 0u },
+    { 103716u, 1u },
+    { 104212u, 0u },
+    { 104228u, 1u },
+    { 104724u, 0u },
+    { 104740u, 1u },
+    { 104980u, 0u },
+    { 104996u, 1u },
+    { 105236u, 0u },
+    { 105252u, 1u },
+    { 105492u, 0u },
+    { 105508u, 1u },
+    { 106004u, 0u },
+    { 106020u, 1u },
+    { 106516u, 0u },
+    { 106532u, 1u },
+    { 106772u, 0u },
+    { 106788u, 1u },
+    { 107028u, 0u },
+    { 107044u, 1u },
+    { 107284u, 0u },
+    { 107300u, 1u },
+    { 107540u, 0u },
+    { 107556u, 1u },
+};
 static const vpu_prog_t s600__prog_sign_1024 = {
     .n = 1024, .img_off = 819200u, .img_len = 110592u,
     .blob = s600__prog_sign_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_sign_1024_bufs, .nbuf = 2,
     .patches = s600__prog_sign_1024_patches, .npatches = 19u,
     .params = s600__prog_sign_1024_params, .nparams = 0,
+    .reloc = s600__prog_sign_1024_reloc, .nreloc = 42u,
 };
 static const vpu_prog_t s600__prog_sign_buckets[8] = {
     s600__prog_sign_8,
@@ -73792,7 +81843,8 @@ const s600_kernel_t s600_kernel_vpu_sign = {
     "vpu_sign",
     s600__prog_sign_1024_blob, (size_t)1176u,
     s600__prog_img_sign, (size_t)110592u,
-    s600__prog_sign_1024_bufs, 2, s600__prog_sign_1024_patches, 19
+    s600__prog_sign_1024_bufs, 2, s600__prog_sign_1024_patches, 19,
+    s600__prog_sign_1024_reloc, 42u,
 };
 
 /* ---- program op sinh ---- */
@@ -74753,12 +82805,30 @@ static const s600_patch_t s600__prog_sinh_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sinh_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sinh_8_reloc[15] = {
+    { 7000u, 0u },
+    { 7216u, 0u },
+    { 7848u, 0u },
+    { 8928u, 0u },
+    { 9560u, 0u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+};
 static const vpu_prog_t s600__prog_sinh_8 = {
     .n = 8, .img_off = 0u, .img_len = 65536u,
     .blob = s600__prog_sinh_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_sinh_8_bufs, .nbuf = 2,
     .patches = s600__prog_sinh_8_patches, .npatches = 19u,
     .params = s600__prog_sinh_8_params, .nparams = 0,
+    .reloc = s600__prog_sinh_8_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_sinh_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -74826,12 +82896,30 @@ static const s600_patch_t s600__prog_sinh_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sinh_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sinh_16_reloc[15] = {
+    { 7144u, 0u },
+    { 7488u, 0u },
+    { 8408u, 0u },
+    { 9936u, 0u },
+    { 10856u, 0u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+    { 64276u, 0u },
+    { 64292u, 1u },
+    { 64532u, 0u },
+    { 64548u, 1u },
+    { 64788u, 0u },
+    { 64804u, 1u },
+    { 65044u, 0u },
+    { 65060u, 1u },
+};
 static const vpu_prog_t s600__prog_sinh_16 = {
     .n = 16, .img_off = 65536u, .img_len = 65536u,
     .blob = s600__prog_sinh_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_sinh_16_bufs, .nbuf = 2,
     .patches = s600__prog_sinh_16_patches, .npatches = 19u,
     .params = s600__prog_sinh_16_params, .nparams = 0,
+    .reloc = s600__prog_sinh_16_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_sinh_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -74899,12 +82987,30 @@ static const s600_patch_t s600__prog_sinh_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sinh_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sinh_32_reloc[15] = {
+    { 7176u, 0u },
+    { 8000u, 0u },
+    { 8488u, 0u },
+    { 9344u, 0u },
+    { 9832u, 0u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+};
 static const vpu_prog_t s600__prog_sinh_32 = {
     .n = 32, .img_off = 131072u, .img_len = 65536u,
     .blob = s600__prog_sinh_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_sinh_32_bufs, .nbuf = 2,
     .patches = s600__prog_sinh_32_patches, .npatches = 19u,
     .params = s600__prog_sinh_32_params, .nparams = 0,
+    .reloc = s600__prog_sinh_32_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_sinh_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -74972,12 +83078,30 @@ static const s600_patch_t s600__prog_sinh_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sinh_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sinh_64_reloc[15] = {
+    { 7248u, 0u },
+    { 8136u, 0u },
+    { 8768u, 0u },
+    { 9848u, 0u },
+    { 10480u, 0u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+};
 static const vpu_prog_t s600__prog_sinh_64 = {
     .n = 64, .img_off = 196608u, .img_len = 65536u,
     .blob = s600__prog_sinh_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_sinh_64_bufs, .nbuf = 2,
     .patches = s600__prog_sinh_64_patches, .npatches = 19u,
     .params = s600__prog_sinh_64_params, .nparams = 0,
+    .reloc = s600__prog_sinh_64_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_sinh_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -75045,12 +83169,30 @@ static const s600_patch_t s600__prog_sinh_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sinh_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sinh_128_reloc[15] = {
+    { 7392u, 0u },
+    { 8408u, 0u },
+    { 9328u, 0u },
+    { 10856u, 0u },
+    { 11776u, 0u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+    { 64276u, 0u },
+    { 64292u, 1u },
+    { 64532u, 0u },
+    { 64548u, 1u },
+    { 64788u, 0u },
+    { 64804u, 1u },
+};
 static const vpu_prog_t s600__prog_sinh_128 = {
     .n = 128, .img_off = 262144u, .img_len = 65536u,
     .blob = s600__prog_sinh_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_sinh_128_bufs, .nbuf = 2,
     .patches = s600__prog_sinh_128_patches, .npatches = 19u,
     .params = s600__prog_sinh_128_params, .nparams = 0,
+    .reloc = s600__prog_sinh_128_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_sinh_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -75118,12 +83260,30 @@ static const s600_patch_t s600__prog_sinh_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sinh_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sinh_256_reloc[15] = {
+    { 7392u, 0u },
+    { 8408u, 0u },
+    { 9328u, 0u },
+    { 10856u, 0u },
+    { 11776u, 0u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+};
 static const vpu_prog_t s600__prog_sinh_256 = {
     .n = 256, .img_off = 327680u, .img_len = 65536u,
     .blob = s600__prog_sinh_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_sinh_256_bufs, .nbuf = 2,
     .patches = s600__prog_sinh_256_patches, .npatches = 19u,
     .params = s600__prog_sinh_256_params, .nparams = 0,
+    .reloc = s600__prog_sinh_256_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_sinh_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -75191,12 +83351,30 @@ static const s600_patch_t s600__prog_sinh_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sinh_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sinh_512_reloc[15] = {
+    { 7664u, 0u },
+    { 8680u, 0u },
+    { 9600u, 0u },
+    { 11128u, 0u },
+    { 12048u, 0u },
+    { 61972u, 0u },
+    { 61988u, 1u },
+    { 62228u, 0u },
+    { 62244u, 1u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+};
 static const vpu_prog_t s600__prog_sinh_512 = {
     .n = 512, .img_off = 393216u, .img_len = 65536u,
     .blob = s600__prog_sinh_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_sinh_512_bufs, .nbuf = 2,
     .patches = s600__prog_sinh_512_patches, .npatches = 19u,
     .params = s600__prog_sinh_512_params, .nparams = 0,
+    .reloc = s600__prog_sinh_512_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_sinh_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -75264,12 +83442,30 @@ static const s600_patch_t s600__prog_sinh_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sinh_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sinh_1024_reloc[15] = {
+    { 7664u, 0u },
+    { 8680u, 0u },
+    { 9600u, 0u },
+    { 11128u, 0u },
+    { 12048u, 0u },
+    { 57876u, 0u },
+    { 57892u, 1u },
+    { 58132u, 0u },
+    { 58148u, 1u },
+    { 58388u, 0u },
+    { 58404u, 1u },
+    { 58644u, 0u },
+    { 58660u, 1u },
+    { 58900u, 0u },
+    { 58916u, 1u },
+};
 static const vpu_prog_t s600__prog_sinh_1024 = {
     .n = 1024, .img_off = 458752u, .img_len = 61440u,
     .blob = s600__prog_sinh_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_sinh_1024_bufs, .nbuf = 2,
     .patches = s600__prog_sinh_1024_patches, .npatches = 19u,
     .params = s600__prog_sinh_1024_params, .nparams = 0,
+    .reloc = s600__prog_sinh_1024_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_sinh_buckets[8] = {
     s600__prog_sinh_8,
@@ -75285,7 +83481,8 @@ const s600_kernel_t s600_kernel_vpu_sinh = {
     "vpu_sinh",
     s600__prog_sinh_1024_blob, (size_t)1176u,
     s600__prog_img_sinh, (size_t)61440u,
-    s600__prog_sinh_1024_bufs, 2, s600__prog_sinh_1024_patches, 19
+    s600__prog_sinh_1024_bufs, 2, s600__prog_sinh_1024_patches, 19,
+    s600__prog_sinh_1024_reloc, 15u,
 };
 
 /* ---- program op sm.128x64 ---- */
@@ -75564,12 +83761,39 @@ static const s600_patch_t s600__prog_sm_128x64_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_sm_128x64_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sm_128x64_8192_reloc[24] = {
+    { 8424u, 0u },
+    { 9344u, 0u },
+    { 9376u, 0u },
+    { 9456u, 0u },
+    { 10344u, 0u },
+    { 11232u, 0u },
+    { 12440u, 0u },
+    { 12472u, 0u },
+    { 19988u, 0u },
+    { 20004u, 1u },
+    { 20500u, 0u },
+    { 20516u, 1u },
+    { 20756u, 0u },
+    { 20772u, 1u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21268u, 0u },
+    { 21284u, 1u },
+    { 21780u, 0u },
+    { 21796u, 1u },
+    { 22292u, 0u },
+    { 22308u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+};
 static const vpu_prog_t s600__prog_sm_128x64_8192 = {
     .n = 8192, .img_off = 0u, .img_len = 24576u,
     .blob = s600__prog_sm_128x64_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_sm_128x64_8192_bufs, .nbuf = 2,
     .patches = s600__prog_sm_128x64_8192_patches, .npatches = 15u,
     .params = s600__prog_sm_128x64_8192_params, .nparams = 0,
+    .reloc = s600__prog_sm_128x64_8192_reloc, .nreloc = 24u,
 };
 static const vpu_prog_t s600__prog_sm_128x64_buckets[1] = {
     s600__prog_sm_128x64_8192,
@@ -75862,12 +84086,30 @@ static const s600_patch_t s600__prog_sm_16x64_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sm_16x64_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sm_16x64_1024_reloc[15] = {
+    { 8560u, 0u },
+    { 10560u, 0u },
+    { 11480u, 0u },
+    { 12944u, 0u },
+    { 14656u, 0u },
+    { 61972u, 0u },
+    { 61988u, 1u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+};
 static const vpu_prog_t s600__prog_sm_16x64_1024 = {
     .n = 1024, .img_off = 0u, .img_len = 65536u,
     .blob = s600__prog_sm_16x64_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_sm_16x64_1024_bufs, .nbuf = 2,
     .patches = s600__prog_sm_16x64_1024_patches, .npatches = 19u,
     .params = s600__prog_sm_16x64_1024_params, .nparams = 0,
+    .reloc = s600__prog_sm_16x64_1024_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_sm_16x64_buckets[1] = {
     s600__prog_sm_16x64_1024,
@@ -76125,12 +84367,30 @@ static const s600_patch_t s600__prog_sm_1x64_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sm_1x64_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sm_1x64_64_reloc[15] = {
+    { 7856u, 0u },
+    { 9456u, 0u },
+    { 10088u, 0u },
+    { 11552u, 0u },
+    { 13120u, 0u },
+    { 66836u, 0u },
+    { 66852u, 1u },
+    { 67348u, 0u },
+    { 67364u, 1u },
+    { 67604u, 0u },
+    { 67620u, 1u },
+    { 67860u, 0u },
+    { 67876u, 1u },
+    { 68372u, 0u },
+    { 68388u, 1u },
+};
 static const vpu_prog_t s600__prog_sm_1x64_64 = {
     .n = 64, .img_off = 0u, .img_len = 69632u,
     .blob = s600__prog_sm_1x64_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_sm_1x64_64_bufs, .nbuf = 2,
     .patches = s600__prog_sm_1x64_64_patches, .npatches = 19u,
     .params = s600__prog_sm_1x64_64_params, .nparams = 0,
+    .reloc = s600__prog_sm_1x64_64_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_sm_1x64_buckets[1] = {
     s600__prog_sm_1x64_64,
@@ -76417,12 +84677,42 @@ static const s600_patch_t s600__prog_sm_256x64_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_sm_256x64_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sm_256x64_16384_reloc[27] = {
+    { 8432u, 0u },
+    { 9352u, 0u },
+    { 9384u, 0u },
+    { 9464u, 0u },
+    { 9496u, 0u },
+    { 10408u, 0u },
+    { 11296u, 0u },
+    { 12504u, 0u },
+    { 12536u, 0u },
+    { 21012u, 0u },
+    { 21028u, 1u },
+    { 21524u, 0u },
+    { 21540u, 1u },
+    { 21780u, 0u },
+    { 21796u, 1u },
+    { 22036u, 0u },
+    { 22052u, 1u },
+    { 22292u, 0u },
+    { 22308u, 1u },
+    { 22548u, 0u },
+    { 22564u, 1u },
+    { 23060u, 0u },
+    { 23076u, 1u },
+    { 23572u, 0u },
+    { 23588u, 1u },
+    { 23828u, 0u },
+    { 23844u, 1u },
+};
 static const vpu_prog_t s600__prog_sm_256x64_16384 = {
     .n = 16384, .img_off = 0u, .img_len = 24576u,
     .blob = s600__prog_sm_256x64_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_sm_256x64_16384_bufs, .nbuf = 2,
     .patches = s600__prog_sm_256x64_16384_patches, .npatches = 15u,
     .params = s600__prog_sm_256x64_16384_params, .nparams = 0,
+    .reloc = s600__prog_sm_256x64_16384_reloc, .nreloc = 27u,
 };
 static const vpu_prog_t s600__prog_sm_256x64_buckets[1] = {
     s600__prog_sm_256x64_16384,
@@ -76715,12 +85005,30 @@ static const s600_patch_t s600__prog_sm_8x64_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_sm_8x64_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_sm_8x64_512_reloc[15] = {
+    { 8528u, 0u },
+    { 10560u, 0u },
+    { 11480u, 0u },
+    { 12944u, 0u },
+    { 14656u, 0u },
+    { 66068u, 0u },
+    { 66084u, 1u },
+    { 66580u, 0u },
+    { 66596u, 1u },
+    { 66836u, 0u },
+    { 66852u, 1u },
+    { 67092u, 0u },
+    { 67108u, 1u },
+    { 67604u, 0u },
+    { 67620u, 1u },
+};
 static const vpu_prog_t s600__prog_sm_8x64_512 = {
     .n = 512, .img_off = 0u, .img_len = 69632u,
     .blob = s600__prog_sm_8x64_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_sm_8x64_512_bufs, .nbuf = 2,
     .patches = s600__prog_sm_8x64_512_patches, .npatches = 19u,
     .params = s600__prog_sm_8x64_512_params, .nparams = 0,
+    .reloc = s600__prog_sm_8x64_512_reloc, .nreloc = 15u,
 };
 static const vpu_prog_t s600__prog_sm_8x64_buckets[1] = {
     s600__prog_sm_8x64_512,
@@ -79866,12 +88174,112 @@ static const s600_patch_t s600__prog_softplus_8_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_softplus_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_softplus_8_reloc[97] = {
+    { 7024u, 0u },
+    { 7656u, 0u },
+    { 8288u, 0u },
+    { 8920u, 0u },
+    { 9552u, 0u },
+    { 10184u, 0u },
+    { 11656u, 0u },
+    { 12992u, 0u },
+    { 13656u, 0u },
+    { 14288u, 0u },
+    { 14920u, 0u },
+    { 15104u, 0u },
+    { 16504u, 0u },
+    { 18224u, 0u },
+    { 18888u, 0u },
+    { 20944u, 0u },
+    { 21608u, 0u },
+    { 22240u, 0u },
+    { 23544u, 0u },
+    { 24528u, 0u },
+    { 25544u, 0u },
+    { 26176u, 0u },
+    { 26808u, 0u },
+    { 27440u, 0u },
+    { 28072u, 0u },
+    { 28704u, 0u },
+    { 29336u, 0u },
+    { 30288u, 0u },
+    { 31984u, 0u },
+    { 33256u, 0u },
+    { 34200u, 0u },
+    { 34232u, 0u },
+    { 34760u, 0u },
+    { 36256u, 0u },
+    { 36808u, 0u },
+    { 37952u, 0u },
+    { 38584u, 0u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147732u, 0u },
+    { 147748u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+    { 148756u, 0u },
+    { 148772u, 1u },
+    { 149012u, 0u },
+    { 149028u, 1u },
+    { 149268u, 0u },
+    { 149284u, 1u },
+    { 149524u, 0u },
+    { 149540u, 1u },
+    { 149780u, 0u },
+    { 149796u, 1u },
+    { 150036u, 0u },
+    { 150052u, 1u },
+    { 150292u, 0u },
+    { 150308u, 1u },
+    { 150548u, 0u },
+    { 150564u, 1u },
+    { 150804u, 0u },
+    { 150820u, 1u },
+    { 151060u, 0u },
+    { 151076u, 1u },
+    { 151316u, 0u },
+    { 151332u, 1u },
+    { 151572u, 0u },
+    { 151588u, 1u },
+    { 151828u, 0u },
+    { 151844u, 1u },
+    { 152084u, 0u },
+    { 152100u, 1u },
+    { 152340u, 0u },
+    { 152356u, 1u },
+    { 152596u, 0u },
+    { 152612u, 1u },
+    { 153108u, 0u },
+    { 153124u, 1u },
+    { 153364u, 0u },
+    { 153380u, 1u },
+    { 153876u, 0u },
+    { 153892u, 1u },
+    { 154388u, 0u },
+    { 154404u, 1u },
+    { 154644u, 0u },
+    { 154660u, 1u },
+    { 154900u, 0u },
+    { 154916u, 1u },
+    { 155156u, 0u },
+    { 155172u, 1u },
+    { 155412u, 0u },
+    { 155428u, 1u },
+};
 static const vpu_prog_t s600__prog_softplus_8 = {
     .n = 8, .img_off = 0u, .img_len = 155648u,
     .blob = s600__prog_softplus_8_blob, .blob_len = 1288u,
     .bufs = s600__prog_softplus_8_bufs, .nbuf = 3,
     .patches = s600__prog_softplus_8_patches, .npatches = 24u,
     .params = s600__prog_softplus_8_params, .nparams = 0,
+    .reloc = s600__prog_softplus_8_reloc, .nreloc = 97u,
 };
 static const uint64_t s600__prog_softplus_16_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -79949,12 +88357,112 @@ static const s600_patch_t s600__prog_softplus_16_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_softplus_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_softplus_16_reloc[97] = {
+    { 7160u, 0u },
+    { 8080u, 0u },
+    { 9000u, 0u },
+    { 9920u, 0u },
+    { 10840u, 0u },
+    { 11760u, 0u },
+    { 13520u, 0u },
+    { 15144u, 0u },
+    { 16096u, 0u },
+    { 17016u, 0u },
+    { 17936u, 0u },
+    { 18248u, 0u },
+    { 20096u, 0u },
+    { 22104u, 0u },
+    { 23056u, 0u },
+    { 25544u, 0u },
+    { 26496u, 0u },
+    { 27416u, 0u },
+    { 28656u, 0u },
+    { 29608u, 0u },
+    { 30528u, 0u },
+    { 31448u, 0u },
+    { 32368u, 0u },
+    { 33288u, 0u },
+    { 34528u, 0u },
+    { 35832u, 0u },
+    { 37072u, 0u },
+    { 39040u, 0u },
+    { 40472u, 0u },
+    { 41184u, 0u },
+    { 41216u, 0u },
+    { 41904u, 0u },
+    { 42824u, 0u },
+    { 44752u, 0u },
+    { 45448u, 0u },
+    { 47024u, 0u },
+    { 47944u, 0u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+    { 147732u, 0u },
+    { 147748u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+};
 static const vpu_prog_t s600__prog_softplus_16 = {
     .n = 16, .img_off = 155648u, .img_len = 151552u,
     .blob = s600__prog_softplus_16_blob, .blob_len = 1288u,
     .bufs = s600__prog_softplus_16_bufs, .nbuf = 3,
     .patches = s600__prog_softplus_16_patches, .npatches = 24u,
     .params = s600__prog_softplus_16_params, .nparams = 0,
+    .reloc = s600__prog_softplus_16_reloc, .nreloc = 97u,
 };
 static const uint64_t s600__prog_softplus_32_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -80032,12 +88540,116 @@ static const s600_patch_t s600__prog_softplus_32_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_softplus_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_softplus_32_reloc[101] = {
+    { 6544u, 0u },
+    { 7032u, 0u },
+    { 7520u, 0u },
+    { 8008u, 0u },
+    { 8496u, 0u },
+    { 10400u, 0u },
+    { 11912u, 0u },
+    { 12784u, 0u },
+    { 13272u, 0u },
+    { 13760u, 0u },
+    { 14248u, 0u },
+    { 14368u, 0u },
+    { 15544u, 0u },
+    { 17120u, 0u },
+    { 17640u, 0u },
+    { 19480u, 0u },
+    { 20000u, 0u },
+    { 20488u, 0u },
+    { 21296u, 0u },
+    { 22168u, 0u },
+    { 22976u, 0u },
+    { 24168u, 0u },
+    { 24688u, 0u },
+    { 25176u, 0u },
+    { 25664u, 0u },
+    { 26152u, 0u },
+    { 26640u, 0u },
+    { 27128u, 0u },
+    { 28024u, 0u },
+    { 29208u, 0u },
+    { 29728u, 0u },
+    { 30216u, 0u },
+    { 30248u, 0u },
+    { 31128u, 0u },
+    { 31608u, 0u },
+    { 32464u, 0u },
+    { 32952u, 0u },
+    { 124692u, 0u },
+    { 124708u, 1u },
+    { 124948u, 0u },
+    { 124964u, 1u },
+    { 125204u, 0u },
+    { 125220u, 1u },
+    { 125460u, 0u },
+    { 125476u, 1u },
+    { 125716u, 0u },
+    { 125732u, 1u },
+    { 125972u, 0u },
+    { 125988u, 1u },
+    { 126228u, 0u },
+    { 126244u, 1u },
+    { 126484u, 0u },
+    { 126500u, 1u },
+    { 126740u, 0u },
+    { 126756u, 1u },
+    { 126996u, 0u },
+    { 127012u, 1u },
+    { 127252u, 0u },
+    { 127268u, 1u },
+    { 127508u, 0u },
+    { 127524u, 1u },
+    { 127764u, 0u },
+    { 127780u, 1u },
+    { 128020u, 0u },
+    { 128036u, 1u },
+    { 128276u, 0u },
+    { 128292u, 1u },
+    { 128532u, 0u },
+    { 128548u, 1u },
+    { 128788u, 0u },
+    { 128804u, 1u },
+    { 129044u, 0u },
+    { 129060u, 1u },
+    { 129300u, 0u },
+    { 129316u, 1u },
+    { 129556u, 0u },
+    { 129572u, 1u },
+    { 129812u, 0u },
+    { 129828u, 1u },
+    { 130068u, 0u },
+    { 130084u, 1u },
+    { 130324u, 0u },
+    { 130340u, 1u },
+    { 130580u, 0u },
+    { 130596u, 1u },
+    { 130836u, 0u },
+    { 130852u, 1u },
+    { 131348u, 0u },
+    { 131364u, 1u },
+    { 131604u, 0u },
+    { 131620u, 1u },
+    { 132116u, 0u },
+    { 132132u, 1u },
+    { 132628u, 0u },
+    { 132644u, 1u },
+    { 132884u, 0u },
+    { 132900u, 1u },
+    { 133140u, 0u },
+    { 133156u, 1u },
+    { 133396u, 0u },
+    { 133412u, 1u },
+};
 static const vpu_prog_t s600__prog_softplus_32 = {
     .n = 32, .img_off = 307200u, .img_len = 135168u,
     .blob = s600__prog_softplus_32_blob, .blob_len = 1288u,
     .bufs = s600__prog_softplus_32_bufs, .nbuf = 3,
     .patches = s600__prog_softplus_32_patches, .npatches = 24u,
     .params = s600__prog_softplus_32_params, .nparams = 0,
+    .reloc = s600__prog_softplus_32_reloc, .nreloc = 101u,
 };
 static const uint64_t s600__prog_softplus_64_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -80115,12 +88727,116 @@ static const s600_patch_t s600__prog_softplus_64_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_softplus_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_softplus_64_reloc[101] = {
+    { 6608u, 0u },
+    { 7240u, 0u },
+    { 7872u, 0u },
+    { 8504u, 0u },
+    { 9136u, 0u },
+    { 11184u, 0u },
+    { 12840u, 0u },
+    { 13856u, 0u },
+    { 14488u, 0u },
+    { 15120u, 0u },
+    { 15752u, 0u },
+    { 15936u, 0u },
+    { 17336u, 0u },
+    { 19056u, 0u },
+    { 19720u, 0u },
+    { 21776u, 0u },
+    { 22440u, 0u },
+    { 23072u, 0u },
+    { 24024u, 0u },
+    { 25040u, 0u },
+    { 25992u, 0u },
+    { 27328u, 0u },
+    { 27992u, 0u },
+    { 28624u, 0u },
+    { 29256u, 0u },
+    { 29888u, 0u },
+    { 30520u, 0u },
+    { 31152u, 0u },
+    { 32192u, 0u },
+    { 33512u, 0u },
+    { 34112u, 0u },
+    { 34664u, 0u },
+    { 34696u, 0u },
+    { 35800u, 0u },
+    { 36416u, 0u },
+    { 37496u, 0u },
+    { 38128u, 0u },
+    { 129556u, 0u },
+    { 129572u, 1u },
+    { 129812u, 0u },
+    { 129828u, 1u },
+    { 130068u, 0u },
+    { 130084u, 1u },
+    { 130324u, 0u },
+    { 130340u, 1u },
+    { 130580u, 0u },
+    { 130596u, 1u },
+    { 130836u, 0u },
+    { 130852u, 1u },
+    { 131092u, 0u },
+    { 131108u, 1u },
+    { 131348u, 0u },
+    { 131364u, 1u },
+    { 131604u, 0u },
+    { 131620u, 1u },
+    { 131860u, 0u },
+    { 131876u, 1u },
+    { 132116u, 0u },
+    { 132132u, 1u },
+    { 132372u, 0u },
+    { 132388u, 1u },
+    { 132628u, 0u },
+    { 132644u, 1u },
+    { 132884u, 0u },
+    { 132900u, 1u },
+    { 133140u, 0u },
+    { 133156u, 1u },
+    { 133396u, 0u },
+    { 133412u, 1u },
+    { 133652u, 0u },
+    { 133668u, 1u },
+    { 133908u, 0u },
+    { 133924u, 1u },
+    { 134164u, 0u },
+    { 134180u, 1u },
+    { 134420u, 0u },
+    { 134436u, 1u },
+    { 134676u, 0u },
+    { 134692u, 1u },
+    { 134932u, 0u },
+    { 134948u, 1u },
+    { 135188u, 0u },
+    { 135204u, 1u },
+    { 135444u, 0u },
+    { 135460u, 1u },
+    { 135700u, 0u },
+    { 135716u, 1u },
+    { 136212u, 0u },
+    { 136228u, 1u },
+    { 136468u, 0u },
+    { 136484u, 1u },
+    { 136980u, 0u },
+    { 136996u, 1u },
+    { 137492u, 0u },
+    { 137508u, 1u },
+    { 137748u, 0u },
+    { 137764u, 1u },
+    { 138004u, 0u },
+    { 138020u, 1u },
+    { 138260u, 0u },
+    { 138276u, 1u },
+};
 static const vpu_prog_t s600__prog_softplus_64 = {
     .n = 64, .img_off = 442368u, .img_len = 139264u,
     .blob = s600__prog_softplus_64_blob, .blob_len = 1288u,
     .bufs = s600__prog_softplus_64_bufs, .nbuf = 3,
     .patches = s600__prog_softplus_64_patches, .npatches = 24u,
     .params = s600__prog_softplus_64_params, .nparams = 0,
+    .reloc = s600__prog_softplus_64_reloc, .nreloc = 101u,
 };
 static const uint64_t s600__prog_softplus_128_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -80198,12 +88914,116 @@ static const s600_patch_t s600__prog_softplus_128_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_softplus_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_softplus_128_reloc[101] = {
+    { 6752u, 0u },
+    { 7672u, 0u },
+    { 8592u, 0u },
+    { 9512u, 0u },
+    { 10432u, 0u },
+    { 12768u, 0u },
+    { 14712u, 0u },
+    { 16016u, 0u },
+    { 16936u, 0u },
+    { 17856u, 0u },
+    { 18776u, 0u },
+    { 19088u, 0u },
+    { 20936u, 0u },
+    { 22944u, 0u },
+    { 23896u, 0u },
+    { 26384u, 0u },
+    { 27336u, 0u },
+    { 28256u, 0u },
+    { 29496u, 0u },
+    { 30800u, 0u },
+    { 32040u, 0u },
+    { 33664u, 0u },
+    { 34616u, 0u },
+    { 35536u, 0u },
+    { 36456u, 0u },
+    { 37376u, 0u },
+    { 38296u, 0u },
+    { 39216u, 0u },
+    { 40544u, 0u },
+    { 42136u, 0u },
+    { 42896u, 0u },
+    { 43576u, 0u },
+    { 43608u, 0u },
+    { 45160u, 0u },
+    { 46048u, 0u },
+    { 47576u, 0u },
+    { 48496u, 0u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145172u, 0u },
+    { 145188u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147732u, 0u },
+    { 147748u, 1u },
+    { 147988u, 0u },
+    { 148004u, 1u },
+    { 148244u, 0u },
+    { 148260u, 1u },
+    { 148500u, 0u },
+    { 148516u, 1u },
+};
 static const vpu_prog_t s600__prog_softplus_128 = {
     .n = 128, .img_off = 581632u, .img_len = 151552u,
     .blob = s600__prog_softplus_128_blob, .blob_len = 1288u,
     .bufs = s600__prog_softplus_128_bufs, .nbuf = 3,
     .patches = s600__prog_softplus_128_patches, .npatches = 24u,
     .params = s600__prog_softplus_128_params, .nparams = 0,
+    .reloc = s600__prog_softplus_128_reloc, .nreloc = 101u,
 };
 static const uint64_t s600__prog_softplus_256_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -80281,12 +89101,116 @@ static const s600_patch_t s600__prog_softplus_256_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_softplus_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_softplus_256_reloc[101] = {
+    { 6752u, 0u },
+    { 7672u, 0u },
+    { 8592u, 0u },
+    { 9512u, 0u },
+    { 10432u, 0u },
+    { 12768u, 0u },
+    { 14712u, 0u },
+    { 16016u, 0u },
+    { 16936u, 0u },
+    { 17856u, 0u },
+    { 18776u, 0u },
+    { 19088u, 0u },
+    { 20936u, 0u },
+    { 22944u, 0u },
+    { 23896u, 0u },
+    { 26384u, 0u },
+    { 27336u, 0u },
+    { 28256u, 0u },
+    { 29496u, 0u },
+    { 30800u, 0u },
+    { 32040u, 0u },
+    { 33664u, 0u },
+    { 34616u, 0u },
+    { 35536u, 0u },
+    { 36456u, 0u },
+    { 37376u, 0u },
+    { 38296u, 0u },
+    { 39216u, 0u },
+    { 40544u, 0u },
+    { 42136u, 0u },
+    { 42960u, 0u },
+    { 43720u, 0u },
+    { 43752u, 0u },
+    { 45304u, 0u },
+    { 46192u, 0u },
+    { 47720u, 0u },
+    { 48640u, 0u },
+    { 138772u, 0u },
+    { 138788u, 1u },
+    { 139028u, 0u },
+    { 139044u, 1u },
+    { 139284u, 0u },
+    { 139300u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144404u, 0u },
+    { 144420u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145684u, 0u },
+    { 145700u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+    { 146964u, 0u },
+    { 146980u, 1u },
+    { 147220u, 0u },
+    { 147236u, 1u },
+    { 147476u, 0u },
+    { 147492u, 1u },
+};
 static const vpu_prog_t s600__prog_softplus_256 = {
     .n = 256, .img_off = 733184u, .img_len = 151552u,
     .blob = s600__prog_softplus_256_blob, .blob_len = 1288u,
     .bufs = s600__prog_softplus_256_bufs, .nbuf = 3,
     .patches = s600__prog_softplus_256_patches, .npatches = 24u,
     .params = s600__prog_softplus_256_params, .nparams = 0,
+    .reloc = s600__prog_softplus_256_reloc, .nreloc = 101u,
 };
 static const uint64_t s600__prog_softplus_512_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -80364,12 +89288,116 @@ static const s600_patch_t s600__prog_softplus_512_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_softplus_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_softplus_512_reloc[101] = {
+    { 7024u, 0u },
+    { 7944u, 0u },
+    { 8864u, 0u },
+    { 9784u, 0u },
+    { 10704u, 0u },
+    { 14312u, 0u },
+    { 16256u, 0u },
+    { 17560u, 0u },
+    { 18480u, 0u },
+    { 19400u, 0u },
+    { 20320u, 0u },
+    { 20632u, 0u },
+    { 22480u, 0u },
+    { 23720u, 0u },
+    { 24672u, 0u },
+    { 27160u, 0u },
+    { 28112u, 0u },
+    { 29032u, 0u },
+    { 30272u, 0u },
+    { 31576u, 0u },
+    { 32816u, 0u },
+    { 34472u, 0u },
+    { 35392u, 0u },
+    { 36312u, 0u },
+    { 37232u, 0u },
+    { 38152u, 0u },
+    { 39072u, 0u },
+    { 39992u, 0u },
+    { 41232u, 0u },
+    { 43176u, 0u },
+    { 44128u, 0u },
+    { 45048u, 0u },
+    { 45080u, 0u },
+    { 46632u, 0u },
+    { 47520u, 0u },
+    { 49048u, 0u },
+    { 49968u, 0u },
+    { 138004u, 0u },
+    { 138020u, 1u },
+    { 138260u, 0u },
+    { 138276u, 1u },
+    { 138516u, 0u },
+    { 138532u, 1u },
+    { 138772u, 0u },
+    { 138788u, 1u },
+    { 139028u, 0u },
+    { 139044u, 1u },
+    { 139284u, 0u },
+    { 139300u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140052u, 0u },
+    { 140068u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 140820u, 0u },
+    { 140836u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141332u, 0u },
+    { 141348u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+    { 142612u, 0u },
+    { 142628u, 1u },
+    { 142868u, 0u },
+    { 142884u, 1u },
+    { 143124u, 0u },
+    { 143140u, 1u },
+    { 143380u, 0u },
+    { 143396u, 1u },
+    { 143636u, 0u },
+    { 143652u, 1u },
+    { 143892u, 0u },
+    { 143908u, 1u },
+    { 144148u, 0u },
+    { 144164u, 1u },
+    { 144660u, 0u },
+    { 144676u, 1u },
+    { 144916u, 0u },
+    { 144932u, 1u },
+    { 145428u, 0u },
+    { 145444u, 1u },
+    { 145940u, 0u },
+    { 145956u, 1u },
+    { 146196u, 0u },
+    { 146212u, 1u },
+    { 146452u, 0u },
+    { 146468u, 1u },
+    { 146708u, 0u },
+    { 146724u, 1u },
+};
 static const vpu_prog_t s600__prog_softplus_512 = {
     .n = 512, .img_off = 884736u, .img_len = 147456u,
     .blob = s600__prog_softplus_512_blob, .blob_len = 1288u,
     .bufs = s600__prog_softplus_512_bufs, .nbuf = 3,
     .patches = s600__prog_softplus_512_patches, .npatches = 24u,
     .params = s600__prog_softplus_512_params, .nparams = 0,
+    .reloc = s600__prog_softplus_512_reloc, .nreloc = 101u,
 };
 static const uint64_t s600__prog_softplus_1024_blob_w[161] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -80447,12 +89475,116 @@ static const s600_patch_t s600__prog_softplus_1024_patches[24] = {
     { 4, 688u, -1, 4096u },
 };
 static const uint32_t s600__prog_softplus_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_softplus_1024_reloc[101] = {
+    { 7024u, 0u },
+    { 7944u, 0u },
+    { 8864u, 0u },
+    { 9784u, 0u },
+    { 10704u, 0u },
+    { 14312u, 0u },
+    { 16256u, 0u },
+    { 17560u, 0u },
+    { 18480u, 0u },
+    { 19400u, 0u },
+    { 20320u, 0u },
+    { 20632u, 0u },
+    { 22480u, 0u },
+    { 23720u, 0u },
+    { 24672u, 0u },
+    { 27160u, 0u },
+    { 28112u, 0u },
+    { 29032u, 0u },
+    { 30272u, 0u },
+    { 31576u, 0u },
+    { 32816u, 0u },
+    { 34472u, 0u },
+    { 35392u, 0u },
+    { 36312u, 0u },
+    { 37232u, 0u },
+    { 38152u, 0u },
+    { 39072u, 0u },
+    { 39992u, 0u },
+    { 41232u, 0u },
+    { 43176u, 0u },
+    { 44128u, 0u },
+    { 45048u, 0u },
+    { 45080u, 0u },
+    { 46632u, 0u },
+    { 47520u, 0u },
+    { 49048u, 0u },
+    { 49968u, 0u },
+    { 133652u, 0u },
+    { 133668u, 1u },
+    { 133908u, 0u },
+    { 133924u, 1u },
+    { 134164u, 0u },
+    { 134180u, 1u },
+    { 134420u, 0u },
+    { 134436u, 1u },
+    { 134676u, 0u },
+    { 134692u, 1u },
+    { 134932u, 0u },
+    { 134948u, 1u },
+    { 135188u, 0u },
+    { 135204u, 1u },
+    { 135444u, 0u },
+    { 135460u, 1u },
+    { 135700u, 0u },
+    { 135716u, 1u },
+    { 135956u, 0u },
+    { 135972u, 1u },
+    { 136212u, 0u },
+    { 136228u, 1u },
+    { 136468u, 0u },
+    { 136484u, 1u },
+    { 136724u, 0u },
+    { 136740u, 1u },
+    { 136980u, 0u },
+    { 136996u, 1u },
+    { 137236u, 0u },
+    { 137252u, 1u },
+    { 137492u, 0u },
+    { 137508u, 1u },
+    { 137748u, 0u },
+    { 137764u, 1u },
+    { 138004u, 0u },
+    { 138020u, 1u },
+    { 138260u, 0u },
+    { 138276u, 1u },
+    { 138516u, 0u },
+    { 138532u, 1u },
+    { 138772u, 0u },
+    { 138788u, 1u },
+    { 139028u, 0u },
+    { 139044u, 1u },
+    { 139284u, 0u },
+    { 139300u, 1u },
+    { 139540u, 0u },
+    { 139556u, 1u },
+    { 139796u, 0u },
+    { 139812u, 1u },
+    { 140308u, 0u },
+    { 140324u, 1u },
+    { 140564u, 0u },
+    { 140580u, 1u },
+    { 141076u, 0u },
+    { 141092u, 1u },
+    { 141588u, 0u },
+    { 141604u, 1u },
+    { 141844u, 0u },
+    { 141860u, 1u },
+    { 142100u, 0u },
+    { 142116u, 1u },
+    { 142356u, 0u },
+    { 142372u, 1u },
+};
 static const vpu_prog_t s600__prog_softplus_1024 = {
     .n = 1024, .img_off = 1032192u, .img_len = 143360u,
     .blob = s600__prog_softplus_1024_blob, .blob_len = 1288u,
     .bufs = s600__prog_softplus_1024_bufs, .nbuf = 3,
     .patches = s600__prog_softplus_1024_patches, .npatches = 24u,
     .params = s600__prog_softplus_1024_params, .nparams = 0,
+    .reloc = s600__prog_softplus_1024_reloc, .nreloc = 101u,
 };
 static const vpu_prog_t s600__prog_softplus_buckets[8] = {
     s600__prog_softplus_8,
@@ -80468,7 +89600,8 @@ const s600_kernel_t s600_kernel_vpu_softplus = {
     "vpu_softplus",
     s600__prog_softplus_1024_blob, (size_t)1288u,
     s600__prog_img_softplus, (size_t)143360u,
-    s600__prog_softplus_1024_bufs, 3, s600__prog_softplus_1024_patches, 24
+    s600__prog_softplus_1024_bufs, 3, s600__prog_softplus_1024_patches, 24,
+    s600__prog_softplus_1024_reloc, 101u,
 };
 
 /* ---- program op swish ---- */
@@ -81776,12 +90909,30 @@ static const s600_patch_t s600__prog_swish_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_8_reloc[15] = {
+    { 7000u, 0u },
+    { 8096u, 0u },
+    { 8728u, 0u },
+    { 9360u, 0u },
+    { 9992u, 0u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+    { 64276u, 0u },
+    { 64292u, 1u },
+    { 64532u, 0u },
+    { 64548u, 1u },
+    { 64788u, 0u },
+    { 64804u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_8 = {
     .n = 8, .img_off = 0u, .img_len = 65536u,
     .blob = s600__prog_swish_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_8_bufs, .nbuf = 2,
     .patches = s600__prog_swish_8_patches, .npatches = 19u,
     .params = s600__prog_swish_8_params, .nparams = 0,
+    .reloc = s600__prog_swish_8_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -81849,12 +91000,30 @@ static const s600_patch_t s600__prog_swish_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_16_reloc[15] = {
+    { 7144u, 0u },
+    { 8672u, 0u },
+    { 9592u, 0u },
+    { 10512u, 0u },
+    { 11432u, 0u },
+    { 65300u, 0u },
+    { 65316u, 1u },
+    { 65556u, 0u },
+    { 65572u, 1u },
+    { 65812u, 0u },
+    { 65828u, 1u },
+    { 66068u, 0u },
+    { 66084u, 1u },
+    { 66324u, 0u },
+    { 66340u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_16 = {
     .n = 16, .img_off = 65536u, .img_len = 69632u,
     .blob = s600__prog_swish_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_16_bufs, .nbuf = 2,
     .patches = s600__prog_swish_16_patches, .npatches = 19u,
     .params = s600__prog_swish_16_params, .nparams = 0,
+    .reloc = s600__prog_swish_16_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -81922,12 +91091,30 @@ static const s600_patch_t s600__prog_swish_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_32_reloc[15] = {
+    { 6864u, 0u },
+    { 7744u, 0u },
+    { 8232u, 0u },
+    { 8720u, 0u },
+    { 9208u, 0u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_32 = {
     .n = 32, .img_off = 135168u, .img_len = 65536u,
     .blob = s600__prog_swish_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_32_bufs, .nbuf = 2,
     .patches = s600__prog_swish_32_patches, .npatches = 19u,
     .params = s600__prog_swish_32_params, .nparams = 0,
+    .reloc = s600__prog_swish_32_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -81995,12 +91182,30 @@ static const s600_patch_t s600__prog_swish_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_64_reloc[15] = {
+    { 6928u, 0u },
+    { 8024u, 0u },
+    { 8656u, 0u },
+    { 9288u, 0u },
+    { 9920u, 0u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_64 = {
     .n = 64, .img_off = 200704u, .img_len = 65536u,
     .blob = s600__prog_swish_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_64_bufs, .nbuf = 2,
     .patches = s600__prog_swish_64_patches, .npatches = 19u,
     .params = s600__prog_swish_64_params, .nparams = 0,
+    .reloc = s600__prog_swish_64_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82068,12 +91273,30 @@ static const s600_patch_t s600__prog_swish_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_128_reloc[15] = {
+    { 7072u, 0u },
+    { 8600u, 0u },
+    { 9520u, 0u },
+    { 10440u, 0u },
+    { 11360u, 0u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+    { 64276u, 0u },
+    { 64292u, 1u },
+    { 64532u, 0u },
+    { 64548u, 1u },
+    { 64788u, 0u },
+    { 64804u, 1u },
+    { 65044u, 0u },
+    { 65060u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_128 = {
     .n = 128, .img_off = 266240u, .img_len = 65536u,
     .blob = s600__prog_swish_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_128_bufs, .nbuf = 2,
     .patches = s600__prog_swish_128_patches, .npatches = 19u,
     .params = s600__prog_swish_128_params, .nparams = 0,
+    .reloc = s600__prog_swish_128_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82141,12 +91364,30 @@ static const s600_patch_t s600__prog_swish_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_256_reloc[15] = {
+    { 7072u, 0u },
+    { 8600u, 0u },
+    { 9520u, 0u },
+    { 10440u, 0u },
+    { 11360u, 0u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+    { 63508u, 0u },
+    { 63524u, 1u },
+    { 63764u, 0u },
+    { 63780u, 1u },
+    { 64020u, 0u },
+    { 64036u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_256 = {
     .n = 256, .img_off = 331776u, .img_len = 65536u,
     .blob = s600__prog_swish_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_256_bufs, .nbuf = 2,
     .patches = s600__prog_swish_256_patches, .npatches = 19u,
     .params = s600__prog_swish_256_params, .nparams = 0,
+    .reloc = s600__prog_swish_256_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82214,12 +91455,30 @@ static const s600_patch_t s600__prog_swish_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_512_reloc[15] = {
+    { 7344u, 0u },
+    { 8872u, 0u },
+    { 9792u, 0u },
+    { 10712u, 0u },
+    { 11632u, 0u },
+    { 62228u, 0u },
+    { 62244u, 1u },
+    { 62484u, 0u },
+    { 62500u, 1u },
+    { 62740u, 0u },
+    { 62756u, 1u },
+    { 62996u, 0u },
+    { 63012u, 1u },
+    { 63252u, 0u },
+    { 63268u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_512 = {
     .n = 512, .img_off = 397312u, .img_len = 65536u,
     .blob = s600__prog_swish_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_512_bufs, .nbuf = 2,
     .patches = s600__prog_swish_512_patches, .npatches = 19u,
     .params = s600__prog_swish_512_params, .nparams = 0,
+    .reloc = s600__prog_swish_512_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82287,12 +91546,30 @@ static const s600_patch_t s600__prog_swish_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_1024_reloc[15] = {
+    { 7664u, 0u },
+    { 9864u, 0u },
+    { 10784u, 0u },
+    { 11704u, 0u },
+    { 12624u, 0u },
+    { 59156u, 0u },
+    { 59172u, 1u },
+    { 59412u, 0u },
+    { 59428u, 1u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+    { 59924u, 0u },
+    { 59940u, 1u },
+    { 60180u, 0u },
+    { 60196u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_1024 = {
     .n = 1024, .img_off = 462848u, .img_len = 61440u,
     .blob = s600__prog_swish_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_1024_bufs, .nbuf = 2,
     .patches = s600__prog_swish_1024_patches, .npatches = 19u,
     .params = s600__prog_swish_1024_params, .nparams = 0,
+    .reloc = s600__prog_swish_1024_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_2048_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82360,12 +91637,30 @@ static const s600_patch_t s600__prog_swish_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_2048_reloc[15] = {
+    { 7664u, 0u },
+    { 9864u, 0u },
+    { 10784u, 0u },
+    { 11704u, 0u },
+    { 12624u, 0u },
+    { 50964u, 0u },
+    { 50980u, 1u },
+    { 51220u, 0u },
+    { 51236u, 1u },
+    { 51476u, 0u },
+    { 51492u, 1u },
+    { 51732u, 0u },
+    { 51748u, 1u },
+    { 51988u, 0u },
+    { 52004u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_2048 = {
     .n = 2048, .img_off = 524288u, .img_len = 53248u,
     .blob = s600__prog_swish_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_2048_bufs, .nbuf = 2,
     .patches = s600__prog_swish_2048_patches, .npatches = 19u,
     .params = s600__prog_swish_2048_params, .nparams = 0,
+    .reloc = s600__prog_swish_2048_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82433,12 +91728,30 @@ static const s600_patch_t s600__prog_swish_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_3072_reloc[15] = {
+    { 7664u, 0u },
+    { 9864u, 0u },
+    { 10784u, 0u },
+    { 11704u, 0u },
+    { 12624u, 0u },
+    { 42772u, 0u },
+    { 42788u, 1u },
+    { 43028u, 0u },
+    { 43044u, 1u },
+    { 43284u, 0u },
+    { 43300u, 1u },
+    { 43540u, 0u },
+    { 43556u, 1u },
+    { 43796u, 0u },
+    { 43812u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_3072 = {
     .n = 3072, .img_off = 577536u, .img_len = 45056u,
     .blob = s600__prog_swish_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_3072_bufs, .nbuf = 2,
     .patches = s600__prog_swish_3072_patches, .npatches = 19u,
     .params = s600__prog_swish_3072_params, .nparams = 0,
+    .reloc = s600__prog_swish_3072_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82506,12 +91819,30 @@ static const s600_patch_t s600__prog_swish_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_4096_reloc[15] = {
+    { 7376u, 0u },
+    { 8296u, 0u },
+    { 9216u, 0u },
+    { 10136u, 0u },
+    { 10480u, 0u },
+    { 32276u, 0u },
+    { 32292u, 1u },
+    { 32532u, 0u },
+    { 32548u, 1u },
+    { 32788u, 0u },
+    { 32804u, 1u },
+    { 33044u, 0u },
+    { 33060u, 1u },
+    { 33300u, 0u },
+    { 33316u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_4096 = {
     .n = 4096, .img_off = 622592u, .img_len = 36864u,
     .blob = s600__prog_swish_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_4096_bufs, .nbuf = 2,
     .patches = s600__prog_swish_4096_patches, .npatches = 19u,
     .params = s600__prog_swish_4096_params, .nparams = 0,
+    .reloc = s600__prog_swish_4096_reloc, .nreloc = 15u,
 };
 static const uint64_t s600__prog_swish_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82579,12 +91910,33 @@ static const s600_patch_t s600__prog_swish_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_6144_reloc[18] = {
+    { 7016u, 0u },
+    { 7936u, 0u },
+    { 8856u, 0u },
+    { 9776u, 0u },
+    { 10120u, 0u },
+    { 10152u, 0u },
+    { 23828u, 0u },
+    { 23844u, 1u },
+    { 24084u, 0u },
+    { 24100u, 1u },
+    { 24340u, 0u },
+    { 24356u, 1u },
+    { 24596u, 0u },
+    { 24612u, 1u },
+    { 24852u, 0u },
+    { 24868u, 1u },
+    { 25108u, 0u },
+    { 25124u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_6144 = {
     .n = 6144, .img_off = 659456u, .img_len = 28672u,
     .blob = s600__prog_swish_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_swish_6144_bufs, .nbuf = 2,
     .patches = s600__prog_swish_6144_patches, .npatches = 19u,
     .params = s600__prog_swish_6144_params, .nparams = 0,
+    .reloc = s600__prog_swish_6144_reloc, .nreloc = 18u,
 };
 static const uint64_t s600__prog_swish_8192_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82644,12 +91996,24 @@ static const s600_patch_t s600__prog_swish_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_8192_reloc[9] = {
+    { 5680u, 0u },
+    { 5736u, 0u },
+    { 5768u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_8192 = {
     .n = 8192, .img_off = 688128u, .img_len = 12288u,
     .blob = s600__prog_swish_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_swish_8192_bufs, .nbuf = 2,
     .patches = s600__prog_swish_8192_patches, .npatches = 15u,
     .params = s600__prog_swish_8192_params, .nparams = 0,
+    .reloc = s600__prog_swish_8192_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_swish_12288_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82709,12 +92073,27 @@ static const s600_patch_t s600__prog_swish_12288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_12288_reloc[12] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 5784u, 0u },
+    { 5816u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+    { 9748u, 0u },
+    { 9764u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_12288 = {
     .n = 12288, .img_off = 700416u, .img_len = 12288u,
     .blob = s600__prog_swish_12288_blob, .blob_len = 1048u,
     .bufs = s600__prog_swish_12288_bufs, .nbuf = 2,
     .patches = s600__prog_swish_12288_patches, .npatches = 15u,
     .params = s600__prog_swish_12288_params, .nparams = 0,
+    .reloc = s600__prog_swish_12288_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_swish_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82774,12 +92153,27 @@ static const s600_patch_t s600__prog_swish_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_16384_reloc[12] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 5784u, 0u },
+    { 5816u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+    { 9748u, 0u },
+    { 9764u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_16384 = {
     .n = 16384, .img_off = 712704u, .img_len = 12288u,
     .blob = s600__prog_swish_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_swish_16384_bufs, .nbuf = 2,
     .patches = s600__prog_swish_16384_patches, .npatches = 15u,
     .params = s600__prog_swish_16384_params, .nparams = 0,
+    .reloc = s600__prog_swish_16384_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_swish_24576_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82839,12 +92233,27 @@ static const s600_patch_t s600__prog_swish_24576_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_24576_reloc[12] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 5784u, 0u },
+    { 5816u, 0u },
+    { 10260u, 0u },
+    { 10276u, 1u },
+    { 10772u, 0u },
+    { 10788u, 1u },
+    { 11284u, 0u },
+    { 11300u, 1u },
+    { 11540u, 0u },
+    { 11556u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_24576 = {
     .n = 24576, .img_off = 724992u, .img_len = 12288u,
     .blob = s600__prog_swish_24576_blob, .blob_len = 1048u,
     .bufs = s600__prog_swish_24576_bufs, .nbuf = 2,
     .patches = s600__prog_swish_24576_patches, .npatches = 15u,
     .params = s600__prog_swish_24576_params, .nparams = 0,
+    .reloc = s600__prog_swish_24576_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_swish_32768_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82904,12 +92313,27 @@ static const s600_patch_t s600__prog_swish_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_32768_reloc[12] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 5784u, 0u },
+    { 5816u, 0u },
+    { 11540u, 0u },
+    { 11556u, 1u },
+    { 12052u, 0u },
+    { 12068u, 1u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_32768 = {
     .n = 32768, .img_off = 737280u, .img_len = 16384u,
     .blob = s600__prog_swish_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_swish_32768_bufs, .nbuf = 2,
     .patches = s600__prog_swish_32768_patches, .npatches = 15u,
     .params = s600__prog_swish_32768_params, .nparams = 0,
+    .reloc = s600__prog_swish_32768_reloc, .nreloc = 12u,
 };
 static const uint64_t s600__prog_swish_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -82969,12 +92393,39 @@ static const s600_patch_t s600__prog_swish_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_swish_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_swish_49152_reloc[24] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 6136u, 0u },
+    { 6168u, 0u },
+    { 8232u, 0u },
+    { 8264u, 0u },
+    { 8696u, 0u },
+    { 8728u, 0u },
+    { 12052u, 0u },
+    { 12068u, 1u },
+    { 12564u, 0u },
+    { 12580u, 1u },
+    { 13076u, 0u },
+    { 13092u, 1u },
+    { 13332u, 0u },
+    { 13348u, 1u },
+    { 13588u, 0u },
+    { 13604u, 1u },
+    { 13844u, 0u },
+    { 13860u, 1u },
+    { 14100u, 0u },
+    { 14116u, 1u },
+    { 14356u, 0u },
+    { 14372u, 1u },
+};
 static const vpu_prog_t s600__prog_swish_49152 = {
     .n = 49152, .img_off = 753664u, .img_len = 16384u,
     .blob = s600__prog_swish_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_swish_49152_bufs, .nbuf = 2,
     .patches = s600__prog_swish_49152_patches, .npatches = 15u,
     .params = s600__prog_swish_49152_params, .nparams = 0,
+    .reloc = s600__prog_swish_49152_reloc, .nreloc = 24u,
 };
 static const vpu_prog_t s600__prog_swish_buckets[18] = {
     s600__prog_swish_8,
@@ -83000,7 +92451,8 @@ const s600_kernel_t s600_kernel_vpu_swish = {
     "vpu_swish",
     s600__prog_swish_1024_blob, (size_t)1176u,
     s600__prog_img_swish, (size_t)61440u,
-    s600__prog_swish_1024_bufs, 2, s600__prog_swish_1024_patches, 19
+    s600__prog_swish_1024_bufs, 2, s600__prog_swish_1024_patches, 19,
+    s600__prog_swish_1024_reloc, 15u,
 };
 
 /* ---- program op tan ---- */
@@ -83582,12 +93034,24 @@ static const s600_patch_t s600__prog_tan_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tan_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tan_8_reloc[9] = {
+    { 7000u, 0u },
+    { 7216u, 0u },
+    { 8296u, 0u },
+    { 60436u, 0u },
+    { 60452u, 1u },
+    { 60692u, 0u },
+    { 60708u, 1u },
+    { 60948u, 0u },
+    { 60964u, 1u },
+};
 static const vpu_prog_t s600__prog_tan_8 = {
     .n = 8, .img_off = 0u, .img_len = 61440u,
     .blob = s600__prog_tan_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_tan_8_bufs, .nbuf = 2,
     .patches = s600__prog_tan_8_patches, .npatches = 19u,
     .params = s600__prog_tan_8_params, .nparams = 0,
+    .reloc = s600__prog_tan_8_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_tan_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -83655,12 +93119,24 @@ static const s600_patch_t s600__prog_tan_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tan_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tan_16_reloc[9] = {
+    { 7144u, 0u },
+    { 7488u, 0u },
+    { 9016u, 0u },
+    { 61460u, 0u },
+    { 61476u, 1u },
+    { 61716u, 0u },
+    { 61732u, 1u },
+    { 61972u, 0u },
+    { 61988u, 1u },
+};
 static const vpu_prog_t s600__prog_tan_16 = {
     .n = 16, .img_off = 61440u, .img_len = 65536u,
     .blob = s600__prog_tan_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_tan_16_bufs, .nbuf = 2,
     .patches = s600__prog_tan_16_patches, .npatches = 19u,
     .params = s600__prog_tan_16_params, .nparams = 0,
+    .reloc = s600__prog_tan_16_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_tan_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -83728,12 +93204,24 @@ static const s600_patch_t s600__prog_tan_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tan_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tan_32_reloc[9] = {
+    { 7528u, 0u },
+    { 7648u, 0u },
+    { 8504u, 0u },
+    { 60180u, 0u },
+    { 60196u, 1u },
+    { 60436u, 0u },
+    { 60452u, 1u },
+    { 60692u, 0u },
+    { 60708u, 1u },
+};
 static const vpu_prog_t s600__prog_tan_32 = {
     .n = 32, .img_off = 126976u, .img_len = 61440u,
     .blob = s600__prog_tan_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_tan_32_bufs, .nbuf = 2,
     .patches = s600__prog_tan_32_patches, .npatches = 19u,
     .params = s600__prog_tan_32_params, .nparams = 0,
+    .reloc = s600__prog_tan_32_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_tan_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -83801,12 +93289,24 @@ static const s600_patch_t s600__prog_tan_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tan_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tan_64_reloc[9] = {
+    { 7600u, 0u },
+    { 7784u, 0u },
+    { 8864u, 0u },
+    { 60436u, 0u },
+    { 60452u, 1u },
+    { 60692u, 0u },
+    { 60708u, 1u },
+    { 60948u, 0u },
+    { 60964u, 1u },
+};
 static const vpu_prog_t s600__prog_tan_64 = {
     .n = 64, .img_off = 188416u, .img_len = 61440u,
     .blob = s600__prog_tan_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_tan_64_bufs, .nbuf = 2,
     .patches = s600__prog_tan_64_patches, .npatches = 19u,
     .params = s600__prog_tan_64_params, .nparams = 0,
+    .reloc = s600__prog_tan_64_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_tan_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -83874,12 +93374,24 @@ static const s600_patch_t s600__prog_tan_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tan_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tan_128_reloc[9] = {
+    { 7744u, 0u },
+    { 8056u, 0u },
+    { 9584u, 0u },
+    { 60948u, 0u },
+    { 60964u, 1u },
+    { 61204u, 0u },
+    { 61220u, 1u },
+    { 61460u, 0u },
+    { 61476u, 1u },
+};
 static const vpu_prog_t s600__prog_tan_128 = {
     .n = 128, .img_off = 249856u, .img_len = 65536u,
     .blob = s600__prog_tan_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_tan_128_bufs, .nbuf = 2,
     .patches = s600__prog_tan_128_patches, .npatches = 19u,
     .params = s600__prog_tan_128_params, .nparams = 0,
+    .reloc = s600__prog_tan_128_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_tan_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -83947,12 +93459,24 @@ static const s600_patch_t s600__prog_tan_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tan_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tan_256_reloc[9] = {
+    { 7744u, 0u },
+    { 8056u, 0u },
+    { 9584u, 0u },
+    { 59924u, 0u },
+    { 59940u, 1u },
+    { 60180u, 0u },
+    { 60196u, 1u },
+    { 60436u, 0u },
+    { 60452u, 1u },
+};
 static const vpu_prog_t s600__prog_tan_256 = {
     .n = 256, .img_off = 315392u, .img_len = 61440u,
     .blob = s600__prog_tan_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_tan_256_bufs, .nbuf = 2,
     .patches = s600__prog_tan_256_patches, .npatches = 19u,
     .params = s600__prog_tan_256_params, .nparams = 0,
+    .reloc = s600__prog_tan_256_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_tan_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -84020,12 +93544,24 @@ static const s600_patch_t s600__prog_tan_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tan_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tan_512_reloc[9] = {
+    { 8016u, 0u },
+    { 8328u, 0u },
+    { 9856u, 0u },
+    { 59156u, 0u },
+    { 59172u, 1u },
+    { 59412u, 0u },
+    { 59428u, 1u },
+    { 59668u, 0u },
+    { 59684u, 1u },
+};
 static const vpu_prog_t s600__prog_tan_512 = {
     .n = 512, .img_off = 376832u, .img_len = 61440u,
     .blob = s600__prog_tan_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_tan_512_bufs, .nbuf = 2,
     .patches = s600__prog_tan_512_patches, .npatches = 19u,
     .params = s600__prog_tan_512_params, .nparams = 0,
+    .reloc = s600__prog_tan_512_reloc, .nreloc = 9u,
 };
 static const uint64_t s600__prog_tan_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -84093,12 +93629,24 @@ static const s600_patch_t s600__prog_tan_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tan_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tan_1024_reloc[9] = {
+    { 8016u, 0u },
+    { 8328u, 0u },
+    { 9856u, 0u },
+    { 55060u, 0u },
+    { 55076u, 1u },
+    { 55316u, 0u },
+    { 55332u, 1u },
+    { 55572u, 0u },
+    { 55588u, 1u },
+};
 static const vpu_prog_t s600__prog_tan_1024 = {
     .n = 1024, .img_off = 438272u, .img_len = 57344u,
     .blob = s600__prog_tan_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_tan_1024_bufs, .nbuf = 2,
     .patches = s600__prog_tan_1024_patches, .npatches = 19u,
     .params = s600__prog_tan_1024_params, .nparams = 0,
+    .reloc = s600__prog_tan_1024_reloc, .nreloc = 9u,
 };
 static const vpu_prog_t s600__prog_tan_buckets[8] = {
     s600__prog_tan_8,
@@ -84114,7 +93662,8 @@ const s600_kernel_t s600_kernel_vpu_tan = {
     "vpu_tan",
     s600__prog_tan_1024_blob, (size_t)1176u,
     s600__prog_img_tan, (size_t)57344u,
-    s600__prog_tan_1024_bufs, 2, s600__prog_tan_1024_patches, 19
+    s600__prog_tan_1024_bufs, 2, s600__prog_tan_1024_patches, 19,
+    s600__prog_tan_1024_reloc, 9u,
 };
 
 /* ---- program op tanh ---- */
@@ -84693,12 +94242,34 @@ static const s600_patch_t s600__prog_tanh_8_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tanh_8_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tanh_8_reloc[19] = {
+    { 6680u, 0u },
+    { 7312u, 0u },
+    { 7944u, 0u },
+    { 8576u, 0u },
+    { 9208u, 0u },
+    { 9840u, 0u },
+    { 10472u, 0u },
+    { 47892u, 0u },
+    { 47908u, 1u },
+    { 48148u, 0u },
+    { 48164u, 1u },
+    { 48404u, 0u },
+    { 48420u, 1u },
+    { 48660u, 0u },
+    { 48676u, 1u },
+    { 48916u, 0u },
+    { 48932u, 1u },
+    { 49172u, 0u },
+    { 49188u, 1u },
+};
 static const vpu_prog_t s600__prog_tanh_8 = {
     .n = 8, .img_off = 0u, .img_len = 53248u,
     .blob = s600__prog_tanh_8_blob, .blob_len = 1176u,
     .bufs = s600__prog_tanh_8_bufs, .nbuf = 2,
     .patches = s600__prog_tanh_8_patches, .npatches = 19u,
     .params = s600__prog_tanh_8_params, .nparams = 0,
+    .reloc = s600__prog_tanh_8_reloc, .nreloc = 19u,
 };
 static const uint64_t s600__prog_tanh_16_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -84766,12 +94337,34 @@ static const s600_patch_t s600__prog_tanh_16_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tanh_16_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tanh_16_reloc[19] = {
+    { 6824u, 0u },
+    { 7744u, 0u },
+    { 8664u, 0u },
+    { 9584u, 0u },
+    { 10504u, 0u },
+    { 11424u, 0u },
+    { 12344u, 0u },
+    { 49940u, 0u },
+    { 49956u, 1u },
+    { 50196u, 0u },
+    { 50212u, 1u },
+    { 50452u, 0u },
+    { 50468u, 1u },
+    { 50708u, 0u },
+    { 50724u, 1u },
+    { 50964u, 0u },
+    { 50980u, 1u },
+    { 51220u, 0u },
+    { 51236u, 1u },
+};
 static const vpu_prog_t s600__prog_tanh_16 = {
     .n = 16, .img_off = 53248u, .img_len = 53248u,
     .blob = s600__prog_tanh_16_blob, .blob_len = 1176u,
     .bufs = s600__prog_tanh_16_bufs, .nbuf = 2,
     .patches = s600__prog_tanh_16_patches, .npatches = 19u,
     .params = s600__prog_tanh_16_params, .nparams = 0,
+    .reloc = s600__prog_tanh_16_reloc, .nreloc = 19u,
 };
 static const uint64_t s600__prog_tanh_32_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -84839,12 +94432,36 @@ static const s600_patch_t s600__prog_tanh_32_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tanh_32_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tanh_32_reloc[21] = {
+    { 7528u, 0u },
+    { 8016u, 0u },
+    { 8504u, 0u },
+    { 8992u, 0u },
+    { 9480u, 0u },
+    { 9968u, 0u },
+    { 10456u, 0u },
+    { 47636u, 0u },
+    { 47652u, 1u },
+    { 47892u, 0u },
+    { 47908u, 1u },
+    { 48148u, 0u },
+    { 48164u, 1u },
+    { 48404u, 0u },
+    { 48420u, 1u },
+    { 48660u, 0u },
+    { 48676u, 1u },
+    { 48916u, 0u },
+    { 48932u, 1u },
+    { 49172u, 0u },
+    { 49188u, 1u },
+};
 static const vpu_prog_t s600__prog_tanh_32 = {
     .n = 32, .img_off = 106496u, .img_len = 53248u,
     .blob = s600__prog_tanh_32_blob, .blob_len = 1176u,
     .bufs = s600__prog_tanh_32_bufs, .nbuf = 2,
     .patches = s600__prog_tanh_32_patches, .npatches = 19u,
     .params = s600__prog_tanh_32_params, .nparams = 0,
+    .reloc = s600__prog_tanh_32_reloc, .nreloc = 21u,
 };
 static const uint64_t s600__prog_tanh_64_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -84912,12 +94529,36 @@ static const s600_patch_t s600__prog_tanh_64_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tanh_64_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tanh_64_reloc[21] = {
+    { 7600u, 0u },
+    { 8232u, 0u },
+    { 8864u, 0u },
+    { 9496u, 0u },
+    { 10128u, 0u },
+    { 10760u, 0u },
+    { 11392u, 0u },
+    { 48404u, 0u },
+    { 48420u, 1u },
+    { 48660u, 0u },
+    { 48676u, 1u },
+    { 48916u, 0u },
+    { 48932u, 1u },
+    { 49172u, 0u },
+    { 49188u, 1u },
+    { 49428u, 0u },
+    { 49444u, 1u },
+    { 49684u, 0u },
+    { 49700u, 1u },
+    { 49940u, 0u },
+    { 49956u, 1u },
+};
 static const vpu_prog_t s600__prog_tanh_64 = {
     .n = 64, .img_off = 159744u, .img_len = 53248u,
     .blob = s600__prog_tanh_64_blob, .blob_len = 1176u,
     .bufs = s600__prog_tanh_64_bufs, .nbuf = 2,
     .patches = s600__prog_tanh_64_patches, .npatches = 19u,
     .params = s600__prog_tanh_64_params, .nparams = 0,
+    .reloc = s600__prog_tanh_64_reloc, .nreloc = 21u,
 };
 static const uint64_t s600__prog_tanh_128_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -84985,12 +94626,36 @@ static const s600_patch_t s600__prog_tanh_128_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tanh_128_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tanh_128_reloc[21] = {
+    { 7744u, 0u },
+    { 8664u, 0u },
+    { 9584u, 0u },
+    { 10504u, 0u },
+    { 11424u, 0u },
+    { 12344u, 0u },
+    { 13264u, 0u },
+    { 50196u, 0u },
+    { 50212u, 1u },
+    { 50452u, 0u },
+    { 50468u, 1u },
+    { 50708u, 0u },
+    { 50724u, 1u },
+    { 50964u, 0u },
+    { 50980u, 1u },
+    { 51220u, 0u },
+    { 51236u, 1u },
+    { 51476u, 0u },
+    { 51492u, 1u },
+    { 51732u, 0u },
+    { 51748u, 1u },
+};
 static const vpu_prog_t s600__prog_tanh_128 = {
     .n = 128, .img_off = 212992u, .img_len = 53248u,
     .blob = s600__prog_tanh_128_blob, .blob_len = 1176u,
     .bufs = s600__prog_tanh_128_bufs, .nbuf = 2,
     .patches = s600__prog_tanh_128_patches, .npatches = 19u,
     .params = s600__prog_tanh_128_params, .nparams = 0,
+    .reloc = s600__prog_tanh_128_reloc, .nreloc = 21u,
 };
 static const uint64_t s600__prog_tanh_256_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -85058,12 +94723,36 @@ static const s600_patch_t s600__prog_tanh_256_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tanh_256_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tanh_256_reloc[21] = {
+    { 7744u, 0u },
+    { 8664u, 0u },
+    { 9584u, 0u },
+    { 10504u, 0u },
+    { 11424u, 0u },
+    { 12344u, 0u },
+    { 13264u, 0u },
+    { 49684u, 0u },
+    { 49700u, 1u },
+    { 49940u, 0u },
+    { 49956u, 1u },
+    { 50196u, 0u },
+    { 50212u, 1u },
+    { 50452u, 0u },
+    { 50468u, 1u },
+    { 50708u, 0u },
+    { 50724u, 1u },
+    { 50964u, 0u },
+    { 50980u, 1u },
+    { 51220u, 0u },
+    { 51236u, 1u },
+};
 static const vpu_prog_t s600__prog_tanh_256 = {
     .n = 256, .img_off = 266240u, .img_len = 53248u,
     .blob = s600__prog_tanh_256_blob, .blob_len = 1176u,
     .bufs = s600__prog_tanh_256_bufs, .nbuf = 2,
     .patches = s600__prog_tanh_256_patches, .npatches = 19u,
     .params = s600__prog_tanh_256_params, .nparams = 0,
+    .reloc = s600__prog_tanh_256_reloc, .nreloc = 21u,
 };
 static const uint64_t s600__prog_tanh_512_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -85131,12 +94820,36 @@ static const s600_patch_t s600__prog_tanh_512_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tanh_512_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tanh_512_reloc[21] = {
+    { 8016u, 0u },
+    { 8936u, 0u },
+    { 9856u, 0u },
+    { 10776u, 0u },
+    { 11696u, 0u },
+    { 12616u, 0u },
+    { 13536u, 0u },
+    { 49940u, 0u },
+    { 49956u, 1u },
+    { 50196u, 0u },
+    { 50212u, 1u },
+    { 50452u, 0u },
+    { 50468u, 1u },
+    { 50708u, 0u },
+    { 50724u, 1u },
+    { 50964u, 0u },
+    { 50980u, 1u },
+    { 51220u, 0u },
+    { 51236u, 1u },
+    { 51476u, 0u },
+    { 51492u, 1u },
+};
 static const vpu_prog_t s600__prog_tanh_512 = {
     .n = 512, .img_off = 319488u, .img_len = 53248u,
     .blob = s600__prog_tanh_512_blob, .blob_len = 1176u,
     .bufs = s600__prog_tanh_512_bufs, .nbuf = 2,
     .patches = s600__prog_tanh_512_patches, .npatches = 19u,
     .params = s600__prog_tanh_512_params, .nparams = 0,
+    .reloc = s600__prog_tanh_512_reloc, .nreloc = 21u,
 };
 static const uint64_t s600__prog_tanh_1024_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -85204,12 +94917,36 @@ static const s600_patch_t s600__prog_tanh_1024_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_tanh_1024_params[1] = { 0 };
+static const s600_reloc_t s600__prog_tanh_1024_reloc[21] = {
+    { 8016u, 0u },
+    { 8936u, 0u },
+    { 9856u, 0u },
+    { 10776u, 0u },
+    { 11696u, 0u },
+    { 12616u, 0u },
+    { 13536u, 0u },
+    { 47892u, 0u },
+    { 47908u, 1u },
+    { 48148u, 0u },
+    { 48164u, 1u },
+    { 48404u, 0u },
+    { 48420u, 1u },
+    { 48660u, 0u },
+    { 48676u, 1u },
+    { 48916u, 0u },
+    { 48932u, 1u },
+    { 49172u, 0u },
+    { 49188u, 1u },
+    { 49428u, 0u },
+    { 49444u, 1u },
+};
 static const vpu_prog_t s600__prog_tanh_1024 = {
     .n = 1024, .img_off = 372736u, .img_len = 53248u,
     .blob = s600__prog_tanh_1024_blob, .blob_len = 1176u,
     .bufs = s600__prog_tanh_1024_bufs, .nbuf = 2,
     .patches = s600__prog_tanh_1024_patches, .npatches = 19u,
     .params = s600__prog_tanh_1024_params, .nparams = 0,
+    .reloc = s600__prog_tanh_1024_reloc, .nreloc = 21u,
 };
 static const vpu_prog_t s600__prog_tanh_buckets[8] = {
     s600__prog_tanh_8,
@@ -85225,7 +94962,8 @@ const s600_kernel_t s600_kernel_vpu_tanh = {
     "vpu_tanh",
     s600__prog_tanh_1024_blob, (size_t)1176u,
     s600__prog_img_tanh, (size_t)53248u,
-    s600__prog_tanh_1024_bufs, 2, s600__prog_tanh_1024_patches, 19
+    s600__prog_tanh_1024_bufs, 2, s600__prog_tanh_1024_patches, 19,
+    s600__prog_tanh_1024_reloc, 21u,
 };
 
 /* ---- program op unary528.neg ---- */
@@ -85603,12 +95341,18 @@ static const s600_patch_t s600__prog_unary528_neg_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 34836u, 0u },
+    { 34852u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 36864u,
     .blob = s600__prog_unary528_neg_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary528_neg_2048_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_2048_patches, .npatches = 19u,
     .params = s600__prog_unary528_neg_2048_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary528_neg_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -85676,12 +95420,18 @@ static const s600_patch_t s600__prog_unary528_neg_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_3072_reloc[3] = {
+    { 7664u, 0u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_3072 = {
     .n = 3072, .img_off = 36864u, .img_len = 32768u,
     .blob = s600__prog_unary528_neg_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary528_neg_3072_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_3072_patches, .npatches = 19u,
     .params = s600__prog_unary528_neg_3072_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary528_neg_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -85749,12 +95499,18 @@ static const s600_patch_t s600__prog_unary528_neg_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_4096_reloc[3] = {
+    { 7024u, 0u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_4096 = {
     .n = 4096, .img_off = 69632u, .img_len = 28672u,
     .blob = s600__prog_unary528_neg_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary528_neg_4096_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_4096_patches, .npatches = 19u,
     .params = s600__prog_unary528_neg_4096_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary528_neg_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -85822,12 +95578,18 @@ static const s600_patch_t s600__prog_unary528_neg_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_6144_reloc[3] = {
+    { 7024u, 0u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_6144 = {
     .n = 6144, .img_off = 98304u, .img_len = 20480u,
     .blob = s600__prog_unary528_neg_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary528_neg_6144_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_6144_patches, .npatches = 19u,
     .params = s600__prog_unary528_neg_6144_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_6144_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary528_neg_8192_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -85887,12 +95649,18 @@ static const s600_patch_t s600__prog_unary528_neg_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_8192_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_8192 = {
     .n = 8192, .img_off = 118784u, .img_len = 8192u,
     .blob = s600__prog_unary528_neg_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary528_neg_8192_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_8192_patches, .npatches = 15u,
     .params = s600__prog_unary528_neg_8192_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_8192_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary528_neg_12288_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -85952,12 +95720,21 @@ static const s600_patch_t s600__prog_unary528_neg_12288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_12288_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_12288 = {
     .n = 12288, .img_off = 126976u, .img_len = 12288u,
     .blob = s600__prog_unary528_neg_12288_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary528_neg_12288_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_12288_patches, .npatches = 15u,
     .params = s600__prog_unary528_neg_12288_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary528_neg_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86017,12 +95794,21 @@ static const s600_patch_t s600__prog_unary528_neg_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_16384_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_16384 = {
     .n = 16384, .img_off = 139264u, .img_len = 12288u,
     .blob = s600__prog_unary528_neg_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary528_neg_16384_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_16384_patches, .npatches = 15u,
     .params = s600__prog_unary528_neg_16384_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary528_neg_24576_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86082,12 +95868,21 @@ static const s600_patch_t s600__prog_unary528_neg_24576_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_24576_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_24576 = {
     .n = 24576, .img_off = 151552u, .img_len = 12288u,
     .blob = s600__prog_unary528_neg_24576_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary528_neg_24576_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_24576_patches, .npatches = 15u,
     .params = s600__prog_unary528_neg_24576_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary528_neg_32768_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86147,12 +95942,21 @@ static const s600_patch_t s600__prog_unary528_neg_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_32768_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_32768 = {
     .n = 32768, .img_off = 163840u, .img_len = 12288u,
     .blob = s600__prog_unary528_neg_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary528_neg_32768_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_32768_patches, .npatches = 15u,
     .params = s600__prog_unary528_neg_32768_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary528_neg_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86212,12 +96016,21 @@ static const s600_patch_t s600__prog_unary528_neg_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary528_neg_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary528_neg_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8724u, 0u },
+    { 8740u, 1u },
+    { 9236u, 0u },
+    { 9252u, 1u },
+};
 static const vpu_prog_t s600__prog_unary528_neg_49152 = {
     .n = 49152, .img_off = 176128u, .img_len = 12288u,
     .blob = s600__prog_unary528_neg_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary528_neg_49152_bufs, .nbuf = 2,
     .patches = s600__prog_unary528_neg_49152_patches, .npatches = 15u,
     .params = s600__prog_unary528_neg_49152_params, .nparams = 0,
+    .reloc = s600__prog_unary528_neg_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_unary528_neg_buckets[10] = {
     s600__prog_unary528_neg_2048,
@@ -86608,12 +96421,18 @@ static const s600_patch_t s600__prog_unary560_cos_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 34836u, 0u },
+    { 34852u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 36864u,
     .blob = s600__prog_unary560_cos_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_cos_2048_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_2048_patches, .npatches = 19u,
     .params = s600__prog_unary560_cos_2048_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_cos_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86681,12 +96500,18 @@ static const s600_patch_t s600__prog_unary560_cos_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_3072_reloc[3] = {
+    { 7664u, 0u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_3072 = {
     .n = 3072, .img_off = 36864u, .img_len = 32768u,
     .blob = s600__prog_unary560_cos_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_cos_3072_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_3072_patches, .npatches = 19u,
     .params = s600__prog_unary560_cos_3072_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_cos_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86754,12 +96579,18 @@ static const s600_patch_t s600__prog_unary560_cos_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_4096_reloc[3] = {
+    { 7024u, 0u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_4096 = {
     .n = 4096, .img_off = 69632u, .img_len = 28672u,
     .blob = s600__prog_unary560_cos_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_cos_4096_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_4096_patches, .npatches = 19u,
     .params = s600__prog_unary560_cos_4096_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_cos_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86827,12 +96658,18 @@ static const s600_patch_t s600__prog_unary560_cos_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_6144_reloc[3] = {
+    { 7024u, 0u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_6144 = {
     .n = 6144, .img_off = 98304u, .img_len = 20480u,
     .blob = s600__prog_unary560_cos_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_cos_6144_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_6144_patches, .npatches = 19u,
     .params = s600__prog_unary560_cos_6144_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_6144_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_cos_8192_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86892,12 +96729,18 @@ static const s600_patch_t s600__prog_unary560_cos_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_8192_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_8192 = {
     .n = 8192, .img_off = 118784u, .img_len = 8192u,
     .blob = s600__prog_unary560_cos_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_cos_8192_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_8192_patches, .npatches = 15u,
     .params = s600__prog_unary560_cos_8192_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_8192_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_cos_12288_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -86957,12 +96800,21 @@ static const s600_patch_t s600__prog_unary560_cos_12288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_12288_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_12288 = {
     .n = 12288, .img_off = 126976u, .img_len = 12288u,
     .blob = s600__prog_unary560_cos_12288_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_cos_12288_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_12288_patches, .npatches = 15u,
     .params = s600__prog_unary560_cos_12288_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_cos_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87022,12 +96874,21 @@ static const s600_patch_t s600__prog_unary560_cos_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_16384_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_16384 = {
     .n = 16384, .img_off = 139264u, .img_len = 12288u,
     .blob = s600__prog_unary560_cos_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_cos_16384_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_16384_patches, .npatches = 15u,
     .params = s600__prog_unary560_cos_16384_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_cos_24576_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87087,12 +96948,21 @@ static const s600_patch_t s600__prog_unary560_cos_24576_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_24576_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_24576 = {
     .n = 24576, .img_off = 151552u, .img_len = 12288u,
     .blob = s600__prog_unary560_cos_24576_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_cos_24576_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_24576_patches, .npatches = 15u,
     .params = s600__prog_unary560_cos_24576_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_cos_32768_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87152,12 +97022,21 @@ static const s600_patch_t s600__prog_unary560_cos_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_32768_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_32768 = {
     .n = 32768, .img_off = 163840u, .img_len = 12288u,
     .blob = s600__prog_unary560_cos_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_cos_32768_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_32768_patches, .npatches = 15u,
     .params = s600__prog_unary560_cos_32768_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_cos_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87217,12 +97096,21 @@ static const s600_patch_t s600__prog_unary560_cos_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_cos_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_cos_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_cos_49152 = {
     .n = 49152, .img_off = 176128u, .img_len = 12288u,
     .blob = s600__prog_unary560_cos_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_cos_49152_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_cos_49152_patches, .npatches = 15u,
     .params = s600__prog_unary560_cos_49152_params, .nparams = 0,
+    .reloc = s600__prog_unary560_cos_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_unary560_cos_buckets[10] = {
     s600__prog_unary560_cos_2048,
@@ -87613,12 +97501,18 @@ static const s600_patch_t s600__prog_unary560_exp_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 34836u, 0u },
+    { 34852u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 36864u,
     .blob = s600__prog_unary560_exp_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_exp_2048_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_2048_patches, .npatches = 19u,
     .params = s600__prog_unary560_exp_2048_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_exp_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87686,12 +97580,18 @@ static const s600_patch_t s600__prog_unary560_exp_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_3072_reloc[3] = {
+    { 7664u, 0u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_3072 = {
     .n = 3072, .img_off = 36864u, .img_len = 32768u,
     .blob = s600__prog_unary560_exp_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_exp_3072_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_3072_patches, .npatches = 19u,
     .params = s600__prog_unary560_exp_3072_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_exp_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87759,12 +97659,18 @@ static const s600_patch_t s600__prog_unary560_exp_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_4096_reloc[3] = {
+    { 7024u, 0u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_4096 = {
     .n = 4096, .img_off = 69632u, .img_len = 28672u,
     .blob = s600__prog_unary560_exp_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_exp_4096_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_4096_patches, .npatches = 19u,
     .params = s600__prog_unary560_exp_4096_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_exp_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87832,12 +97738,18 @@ static const s600_patch_t s600__prog_unary560_exp_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_6144_reloc[3] = {
+    { 7024u, 0u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_6144 = {
     .n = 6144, .img_off = 98304u, .img_len = 20480u,
     .blob = s600__prog_unary560_exp_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_exp_6144_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_6144_patches, .npatches = 19u,
     .params = s600__prog_unary560_exp_6144_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_6144_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_exp_8192_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87897,12 +97809,18 @@ static const s600_patch_t s600__prog_unary560_exp_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_8192_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_8192 = {
     .n = 8192, .img_off = 118784u, .img_len = 8192u,
     .blob = s600__prog_unary560_exp_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_exp_8192_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_8192_patches, .npatches = 15u,
     .params = s600__prog_unary560_exp_8192_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_8192_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_exp_12288_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -87962,12 +97880,21 @@ static const s600_patch_t s600__prog_unary560_exp_12288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_12288_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_12288 = {
     .n = 12288, .img_off = 126976u, .img_len = 12288u,
     .blob = s600__prog_unary560_exp_12288_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_exp_12288_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_12288_patches, .npatches = 15u,
     .params = s600__prog_unary560_exp_12288_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_exp_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88027,12 +97954,21 @@ static const s600_patch_t s600__prog_unary560_exp_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_16384_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_16384 = {
     .n = 16384, .img_off = 139264u, .img_len = 12288u,
     .blob = s600__prog_unary560_exp_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_exp_16384_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_16384_patches, .npatches = 15u,
     .params = s600__prog_unary560_exp_16384_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_exp_24576_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88092,12 +98028,21 @@ static const s600_patch_t s600__prog_unary560_exp_24576_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_24576_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_24576 = {
     .n = 24576, .img_off = 151552u, .img_len = 12288u,
     .blob = s600__prog_unary560_exp_24576_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_exp_24576_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_24576_patches, .npatches = 15u,
     .params = s600__prog_unary560_exp_24576_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_exp_32768_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88157,12 +98102,21 @@ static const s600_patch_t s600__prog_unary560_exp_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_32768_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_32768 = {
     .n = 32768, .img_off = 163840u, .img_len = 12288u,
     .blob = s600__prog_unary560_exp_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_exp_32768_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_32768_patches, .npatches = 15u,
     .params = s600__prog_unary560_exp_32768_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_exp_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88222,12 +98176,21 @@ static const s600_patch_t s600__prog_unary560_exp_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_exp_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_exp_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_exp_49152 = {
     .n = 49152, .img_off = 176128u, .img_len = 12288u,
     .blob = s600__prog_unary560_exp_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_exp_49152_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_exp_49152_patches, .npatches = 15u,
     .params = s600__prog_unary560_exp_49152_params, .nparams = 0,
+    .reloc = s600__prog_unary560_exp_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_unary560_exp_buckets[10] = {
     s600__prog_unary560_exp_2048,
@@ -88618,12 +98581,18 @@ static const s600_patch_t s600__prog_unary560_rec_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 34836u, 0u },
+    { 34852u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 36864u,
     .blob = s600__prog_unary560_rec_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_rec_2048_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_2048_patches, .npatches = 19u,
     .params = s600__prog_unary560_rec_2048_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_rec_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88691,12 +98660,18 @@ static const s600_patch_t s600__prog_unary560_rec_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_3072_reloc[3] = {
+    { 7664u, 0u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_3072 = {
     .n = 3072, .img_off = 36864u, .img_len = 32768u,
     .blob = s600__prog_unary560_rec_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_rec_3072_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_3072_patches, .npatches = 19u,
     .params = s600__prog_unary560_rec_3072_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_rec_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88764,12 +98739,18 @@ static const s600_patch_t s600__prog_unary560_rec_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_4096_reloc[3] = {
+    { 7024u, 0u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_4096 = {
     .n = 4096, .img_off = 69632u, .img_len = 28672u,
     .blob = s600__prog_unary560_rec_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_rec_4096_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_4096_patches, .npatches = 19u,
     .params = s600__prog_unary560_rec_4096_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_rec_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88837,12 +98818,18 @@ static const s600_patch_t s600__prog_unary560_rec_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_6144_reloc[3] = {
+    { 7024u, 0u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_6144 = {
     .n = 6144, .img_off = 98304u, .img_len = 20480u,
     .blob = s600__prog_unary560_rec_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_rec_6144_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_6144_patches, .npatches = 19u,
     .params = s600__prog_unary560_rec_6144_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_6144_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_rec_8192_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88902,12 +98889,18 @@ static const s600_patch_t s600__prog_unary560_rec_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_8192_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_8192 = {
     .n = 8192, .img_off = 118784u, .img_len = 8192u,
     .blob = s600__prog_unary560_rec_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_rec_8192_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_8192_patches, .npatches = 15u,
     .params = s600__prog_unary560_rec_8192_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_8192_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_rec_12288_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -88967,12 +98960,21 @@ static const s600_patch_t s600__prog_unary560_rec_12288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_12288_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_12288 = {
     .n = 12288, .img_off = 126976u, .img_len = 12288u,
     .blob = s600__prog_unary560_rec_12288_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_rec_12288_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_12288_patches, .npatches = 15u,
     .params = s600__prog_unary560_rec_12288_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_rec_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89032,12 +99034,21 @@ static const s600_patch_t s600__prog_unary560_rec_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_16384_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_16384 = {
     .n = 16384, .img_off = 139264u, .img_len = 12288u,
     .blob = s600__prog_unary560_rec_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_rec_16384_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_16384_patches, .npatches = 15u,
     .params = s600__prog_unary560_rec_16384_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_rec_24576_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89097,12 +99108,21 @@ static const s600_patch_t s600__prog_unary560_rec_24576_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_24576_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_24576 = {
     .n = 24576, .img_off = 151552u, .img_len = 12288u,
     .blob = s600__prog_unary560_rec_24576_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_rec_24576_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_24576_patches, .npatches = 15u,
     .params = s600__prog_unary560_rec_24576_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_rec_32768_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89162,12 +99182,21 @@ static const s600_patch_t s600__prog_unary560_rec_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_32768_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_32768 = {
     .n = 32768, .img_off = 163840u, .img_len = 12288u,
     .blob = s600__prog_unary560_rec_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_rec_32768_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_32768_patches, .npatches = 15u,
     .params = s600__prog_unary560_rec_32768_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_rec_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89227,12 +99256,21 @@ static const s600_patch_t s600__prog_unary560_rec_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_rec_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_rec_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_rec_49152 = {
     .n = 49152, .img_off = 176128u, .img_len = 12288u,
     .blob = s600__prog_unary560_rec_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_rec_49152_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_rec_49152_patches, .npatches = 15u,
     .params = s600__prog_unary560_rec_49152_params, .nparams = 0,
+    .reloc = s600__prog_unary560_rec_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_unary560_rec_buckets[10] = {
     s600__prog_unary560_rec_2048,
@@ -89623,12 +99661,18 @@ static const s600_patch_t s600__prog_unary560_sin_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 34836u, 0u },
+    { 34852u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 36864u,
     .blob = s600__prog_unary560_sin_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_sin_2048_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_2048_patches, .npatches = 19u,
     .params = s600__prog_unary560_sin_2048_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sin_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89696,12 +99740,18 @@ static const s600_patch_t s600__prog_unary560_sin_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_3072_reloc[3] = {
+    { 7664u, 0u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_3072 = {
     .n = 3072, .img_off = 36864u, .img_len = 32768u,
     .blob = s600__prog_unary560_sin_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_sin_3072_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_3072_patches, .npatches = 19u,
     .params = s600__prog_unary560_sin_3072_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sin_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89769,12 +99819,18 @@ static const s600_patch_t s600__prog_unary560_sin_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_4096_reloc[3] = {
+    { 7024u, 0u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_4096 = {
     .n = 4096, .img_off = 69632u, .img_len = 28672u,
     .blob = s600__prog_unary560_sin_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_sin_4096_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_4096_patches, .npatches = 19u,
     .params = s600__prog_unary560_sin_4096_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sin_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89842,12 +99898,18 @@ static const s600_patch_t s600__prog_unary560_sin_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_6144_reloc[3] = {
+    { 7024u, 0u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_6144 = {
     .n = 6144, .img_off = 98304u, .img_len = 20480u,
     .blob = s600__prog_unary560_sin_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_sin_6144_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_6144_patches, .npatches = 19u,
     .params = s600__prog_unary560_sin_6144_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_6144_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sin_8192_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89907,12 +99969,18 @@ static const s600_patch_t s600__prog_unary560_sin_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_8192_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_8192 = {
     .n = 8192, .img_off = 118784u, .img_len = 8192u,
     .blob = s600__prog_unary560_sin_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sin_8192_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_8192_patches, .npatches = 15u,
     .params = s600__prog_unary560_sin_8192_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_8192_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sin_12288_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -89972,12 +100040,21 @@ static const s600_patch_t s600__prog_unary560_sin_12288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_12288_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_12288 = {
     .n = 12288, .img_off = 126976u, .img_len = 12288u,
     .blob = s600__prog_unary560_sin_12288_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sin_12288_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_12288_patches, .npatches = 15u,
     .params = s600__prog_unary560_sin_12288_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_sin_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90037,12 +100114,21 @@ static const s600_patch_t s600__prog_unary560_sin_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_16384_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_16384 = {
     .n = 16384, .img_off = 139264u, .img_len = 12288u,
     .blob = s600__prog_unary560_sin_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sin_16384_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_16384_patches, .npatches = 15u,
     .params = s600__prog_unary560_sin_16384_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_sin_24576_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90102,12 +100188,21 @@ static const s600_patch_t s600__prog_unary560_sin_24576_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_24576_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_24576 = {
     .n = 24576, .img_off = 151552u, .img_len = 12288u,
     .blob = s600__prog_unary560_sin_24576_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sin_24576_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_24576_patches, .npatches = 15u,
     .params = s600__prog_unary560_sin_24576_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_sin_32768_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90167,12 +100262,21 @@ static const s600_patch_t s600__prog_unary560_sin_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_32768_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_32768 = {
     .n = 32768, .img_off = 163840u, .img_len = 12288u,
     .blob = s600__prog_unary560_sin_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sin_32768_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_32768_patches, .npatches = 15u,
     .params = s600__prog_unary560_sin_32768_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_sin_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90232,12 +100336,21 @@ static const s600_patch_t s600__prog_unary560_sin_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sin_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sin_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sin_49152 = {
     .n = 49152, .img_off = 176128u, .img_len = 12288u,
     .blob = s600__prog_unary560_sin_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sin_49152_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sin_49152_patches, .npatches = 15u,
     .params = s600__prog_unary560_sin_49152_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sin_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_unary560_sin_buckets[10] = {
     s600__prog_unary560_sin_2048,
@@ -90628,12 +100741,18 @@ static const s600_patch_t s600__prog_unary560_sqrt_2048_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_2048_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_2048_reloc[3] = {
+    { 7664u, 0u },
+    { 34836u, 0u },
+    { 34852u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_2048 = {
     .n = 2048, .img_off = 0u, .img_len = 36864u,
     .blob = s600__prog_unary560_sqrt_2048_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_sqrt_2048_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_2048_patches, .npatches = 19u,
     .params = s600__prog_unary560_sqrt_2048_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_2048_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sqrt_3072_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90701,12 +100820,18 @@ static const s600_patch_t s600__prog_unary560_sqrt_3072_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_3072_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_3072_reloc[3] = {
+    { 7664u, 0u },
+    { 30740u, 0u },
+    { 30756u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_3072 = {
     .n = 3072, .img_off = 36864u, .img_len = 32768u,
     .blob = s600__prog_unary560_sqrt_3072_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_sqrt_3072_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_3072_patches, .npatches = 19u,
     .params = s600__prog_unary560_sqrt_3072_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_3072_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sqrt_4096_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90774,12 +100899,18 @@ static const s600_patch_t s600__prog_unary560_sqrt_4096_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_4096_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_4096_reloc[3] = {
+    { 7024u, 0u },
+    { 25876u, 0u },
+    { 25892u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_4096 = {
     .n = 4096, .img_off = 69632u, .img_len = 28672u,
     .blob = s600__prog_unary560_sqrt_4096_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_sqrt_4096_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_4096_patches, .npatches = 19u,
     .params = s600__prog_unary560_sqrt_4096_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_4096_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sqrt_6144_blob_w[147] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90847,12 +100978,18 @@ static const s600_patch_t s600__prog_unary560_sqrt_6144_patches[19] = {
     { 4, 592u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_6144_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_6144_reloc[3] = {
+    { 7024u, 0u },
+    { 17684u, 0u },
+    { 17700u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_6144 = {
     .n = 6144, .img_off = 98304u, .img_len = 20480u,
     .blob = s600__prog_unary560_sqrt_6144_blob, .blob_len = 1176u,
     .bufs = s600__prog_unary560_sqrt_6144_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_6144_patches, .npatches = 19u,
     .params = s600__prog_unary560_sqrt_6144_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_6144_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sqrt_8192_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90912,12 +101049,18 @@ static const s600_patch_t s600__prog_unary560_sqrt_8192_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_8192_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_8192_reloc[3] = {
+    { 5680u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_8192 = {
     .n = 8192, .img_off = 118784u, .img_len = 8192u,
     .blob = s600__prog_unary560_sqrt_8192_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sqrt_8192_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_8192_patches, .npatches = 15u,
     .params = s600__prog_unary560_sqrt_8192_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_8192_reloc, .nreloc = 3u,
 };
 static const uint64_t s600__prog_unary560_sqrt_12288_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -90977,12 +101120,21 @@ static const s600_patch_t s600__prog_unary560_sqrt_12288_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_12288_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_12288_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_12288 = {
     .n = 12288, .img_off = 126976u, .img_len = 12288u,
     .blob = s600__prog_unary560_sqrt_12288_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sqrt_12288_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_12288_patches, .npatches = 15u,
     .params = s600__prog_unary560_sqrt_12288_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_12288_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_sqrt_16384_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -91042,12 +101194,21 @@ static const s600_patch_t s600__prog_unary560_sqrt_16384_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_16384_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_16384_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 7956u, 0u },
+    { 7972u, 1u },
+    { 8212u, 0u },
+    { 8228u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_16384 = {
     .n = 16384, .img_off = 139264u, .img_len = 12288u,
     .blob = s600__prog_unary560_sqrt_16384_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sqrt_16384_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_16384_patches, .npatches = 15u,
     .params = s600__prog_unary560_sqrt_16384_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_16384_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_sqrt_24576_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -91107,12 +101268,21 @@ static const s600_patch_t s600__prog_unary560_sqrt_24576_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_24576_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_24576_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_24576 = {
     .n = 24576, .img_off = 151552u, .img_len = 12288u,
     .blob = s600__prog_unary560_sqrt_24576_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sqrt_24576_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_24576_patches, .npatches = 15u,
     .params = s600__prog_unary560_sqrt_24576_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_24576_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_sqrt_32768_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -91172,12 +101342,21 @@ static const s600_patch_t s600__prog_unary560_sqrt_32768_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_32768_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_32768_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_32768 = {
     .n = 32768, .img_off = 163840u, .img_len = 12288u,
     .blob = s600__prog_unary560_sqrt_32768_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sqrt_32768_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_32768_patches, .npatches = 15u,
     .params = s600__prog_unary560_sqrt_32768_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_32768_reloc, .nreloc = 6u,
 };
 static const uint64_t s600__prog_unary560_sqrt_49152_blob_w[131] = {
     0x0000000000000080ULL, 0x001e001000000014ULL, 0x0014000000080004ULL, 0x000000100010000cULL,
@@ -91237,12 +101416,21 @@ static const s600_patch_t s600__prog_unary560_sqrt_49152_patches[15] = {
     { 4, 504u, -1, 4096u },
 };
 static const uint32_t s600__prog_unary560_sqrt_49152_params[1] = { 0 };
+static const s600_reloc_t s600__prog_unary560_sqrt_49152_reloc[6] = {
+    { 5672u, 0u },
+    { 5704u, 0u },
+    { 8980u, 0u },
+    { 8996u, 1u },
+    { 9492u, 0u },
+    { 9508u, 1u },
+};
 static const vpu_prog_t s600__prog_unary560_sqrt_49152 = {
     .n = 49152, .img_off = 176128u, .img_len = 12288u,
     .blob = s600__prog_unary560_sqrt_49152_blob, .blob_len = 1048u,
     .bufs = s600__prog_unary560_sqrt_49152_bufs, .nbuf = 2,
     .patches = s600__prog_unary560_sqrt_49152_patches, .npatches = 15u,
     .params = s600__prog_unary560_sqrt_49152_params, .nparams = 0,
+    .reloc = s600__prog_unary560_sqrt_49152_reloc, .nreloc = 6u,
 };
 static const vpu_prog_t s600__prog_unary560_sqrt_buckets[10] = {
     s600__prog_unary560_sqrt_2048,
@@ -91260,7 +101448,8 @@ const s600_kernel_t s600_kernel_vpu_silu = {
     "vpu_silu",
     s600__prog_swish_1024_blob, (size_t)1176u,
     s600__prog_img_swish, (size_t)61440u,
-    s600__prog_swish_1024_bufs, 2, s600__prog_swish_1024_patches, 19
+    s600__prog_swish_1024_bufs, 2, s600__prog_swish_1024_patches, 19,
+    s600__prog_swish_1024_reloc, 15u,
 };
 
 const vpu_prog_op_t s600__vpu_prog_ops[] = {

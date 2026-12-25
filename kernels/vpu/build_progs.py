@@ -318,6 +318,61 @@ def pack_capture(img, blob, spec, op):
     for old, k in params_old:
         params.append(cmd_new_off[old] + k * 8 + 4)
 
+    # ---- relocation table (image is position dependent) -----------------
+    # The image contains absolute image-relative addresses at two kinds of
+    # sites:
+    #   kind 0: 0x1??????? words  (off>>4)  in text call instructions and in
+    #           command pairs whose first word is 0xF0003048 (template ref)
+    #   kind 1: 0x01?????? words (off>>8)   in command pairs whose first word
+    #           is 0xF000401C (second template reference form)
+    # Scan the FINAL packed image so the recorded word offsets are exact.
+    # Any other image-range immediate in text or command regions is an
+    # unexpected relocation site and must fail (unless it is a small literal:
+    # image data starts at TEXT_OFF, so decoded offsets < TEXT_OFF are not
+    # image pointers, e.g. the 0x01000001 flag literal in some reduce cmds).
+    img_lo = TEXT_OFF
+    def _looks_img0(w):
+        return (w >> 28) == 1 and img_lo <= ((w & 0x0FFFFFFF) << 4) < img_len
+    def _looks_img1(w):
+        return (w >> 24) == 1 and img_lo <= ((w & 0x00FFFFFF) << 8) < img_len
+    reloc = []
+    for i in range(len(text) // 8):
+        imm, opw = struct.unpack_from("<II", out, TEXT_OFF + i * 8)
+        if (imm >> 28) == 1 and opw in CALL_OPW:
+            tgt = (imm & 0x0FFFFFFF) << 4
+            if not (img_lo <= tgt < img_len):
+                raise RuntimeError("call target out of image in %s @%#x: %#x"
+                                   % (op, TEXT_OFF + i * 8, imm))
+            reloc.append((TEXT_OFF + i * 8, 0))
+        elif _looks_img0(imm) or _looks_img1(imm):
+            raise RuntimeError("unexpected image-range immediate in text of %s "
+                               "@%#x: %#x" % (op, TEXT_OFF + i * 8, imm))
+    for noff, data in cmd_blob:
+        for k in range(len(data) // 8):
+            r, v = struct.unpack_from("<II", out, noff + k * 8)
+            if r == 0xF0003048:
+                tgt = (v & 0x0FFFFFFF) << 4
+                if (v >> 28) != 1 or not (img_lo <= tgt < img_len):
+                    raise RuntimeError("bad kind-0 template ref in %s @%#x: %#x"
+                                       % (op, noff + k * 8 + 4, v))
+                reloc.append((noff + k * 8 + 4, 0))
+            elif r == 0xF000401C:
+                tgt = (v & 0x00FFFFFF) << 8
+                if (v >> 24) != 1 or not (img_lo <= tgt < img_len):
+                    raise RuntimeError("bad kind-1 template ref in %s @%#x: %#x"
+                                       % (op, noff + k * 8 + 4, v))
+                reloc.append((noff + k * 8 + 4, 1))
+            else:
+                if _looks_img0(r) or _looks_img1(r):
+                    raise RuntimeError("unexpected image-range word in cmd of %s "
+                                       "@%#x: %#x" % (op, noff + k * 8, r))
+                if _looks_img0(v) or _looks_img1(v):
+                    raise RuntimeError("unexpected image-range value in cmd of %s "
+                                       "@%#x: %#x" % (op, noff + k * 8 + 4, v))
+    reloc.sort()
+    if len(set(reloc)) != len(reloc):
+        raise RuntimeError("duplicate reloc entry in %s" % op)
+
     # patches
     patches = []
     for t in spd["lines"]:
@@ -358,7 +413,7 @@ def pack_capture(img, blob, spec, op):
                        for (k, off, buf, delta) in patches]
     return dict(image=bytes(out), img_len=img_len, blob=bytes(blob),
                 bufs=bufs, patches=patches,
-                params=params, n=spd["n"])
+                params=params, reloc=reloc, n=spd["n"])
 
 
 # --------------------------------------------------------------- emit
@@ -430,6 +485,7 @@ def main():
                          % (n, r["n"], r["off"], r["img_len"]))
             lines.append("                 'bufs': %r, 'patches': %r, 'params': %r,"
                          % (r["bufs"], r["patches"], r["params"]))
+            lines.append("                 'reloc': %r," % (r["reloc"],))
             lines.append("                 'blob': _b85%s}," % b85(r["blob"]))
         lines.append("        },")
         lines.append("    },")

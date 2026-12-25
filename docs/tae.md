@@ -79,8 +79,8 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `kernels/tae/ir_qwen/*.ir` | Qwen3 ACU-only int8 kernel 描述（12 个形状；进仓） |
 | `kernels/tae/ir_bmm/*.ir` | Qwen3 attention 批矩阵乘（batch=48，4 个形状；进仓） |
 | `kernels/tae/shared_low.lz4` | 共享 low 区（与 VPU 模块的 `vpu_low` 同源；生成时前 0x7000 清零） |
-| `kernels/tae/gen_tae.py` | 生成器：IR + shared_low → `src/tae/tae_data.c` |
-| `kernels/tae/gen_tae_i8.py` | 生成器：`ir_qwen/` → `src/tae/tae_i8_mm_data.c`，`ir_bmm/` → `src/tae/tae_bmm_data.c` |
+| `kernels/tae/gen_tae.py` | 生成器：IR + shared_low → `src/tae/tae_data.c`（含 reloc 表） |
+| `kernels/tae/gen_tae_i8.py` | 生成器：`ir_qwen/` → `src/tae/tae_i8_mm_data.c`，`ir_bmm/` → `src/tae/tae_bmm_data.c`（含 reloc 表） |
 | `kernels/tae/hb_mm_i8.py` | 开发期 oracle：hbdk int8 输入 matmul 图（不参与构建/运行） |
 | `kernels/tae/extract_ir.py` | 开发期工具：从 oracle capture 提取 IR（不参与构建） |
 | `src/tae/tae_data.c` | 生成的 C 数据（LZ4 image chunk、blob、buf/patch、kernel 表、init） |
@@ -100,6 +100,7 @@ hilo 会饱和；研究仓的 per-row scale 图（p13）能把这种输入做到
 | `tests/test_tae_mm_f16_seq.c` | Qwen3 7 投影 ×28 层混合序列 + lm_head 板端基准（含 shape 切换） |
 | `tests/test_tae_prepare_bench.c` | 模拟 torch_fl（flag0 权重/A/C）的 prepare + mm + 28 层序列基准 |
 | `tests/test_tae_bmm.c` | TAE bmm 四形状数值（host/flag0）、attention 链路误差与耗时测试 |
+| `tests/test_tae_reloc.c` | TAE image reloc 完备性测试（19 个 kernel，+0x100000/+0x180000 重定位） |
 | `docs/tae_acu_ir.md` | 逆向细节：image/blob/指令流/字段 |
 
 重新生成：
@@ -612,13 +613,13 @@ attention 整条链路（QK→softmax→PV，vs double 参考）：
 | decode QK^T | 0.428 ms | 0.432 ms |
 | decode PV | 0.433 ms | 0.437 ms |
 
-交替序列（flag0，QK↔PV 每层切换 shared image）：
-prefill 1.228 ms/pair（0.614 ms/bmm），decode 1.099 ms/pair（0.550 ms/bmm）。
-相比单独同 shape 稳态，每次 QK↔PV 切换约增加 0.11 ms 的 runtime image
-切换开销；28 层 decode 约 30.9 ms、prefill 约 34.5 ms。当前 VPU bmm 约
-0.49 ms/形状，TAE bmm 在 decode 稳态更快、交替场景基本持平；满足“bmm 必须
-用矩阵单元”的要求。线程数影响：`S600_TAE_THREADS=8` 时单独形状最快
-（prefill 0.44–0.45ms、decode 0.40–0.43ms），1 线程明显变慢
+交替序列（flag0，QK↔PV）：arena reloc 前（每次切换整图拷贝）prefill
+1.228 ms/pair、decode 1.099 ms/pair；采用 §8 的 reloc/arena 后（当前
+runtime，`S600_ARENA_START=0x1000`）降到 prefill **0.996 ms/pair
+（0.498 ms/bmm）**、decode **0.869 ms/pair（0.435 ms/bmm）**，已低于 VPU
+bmm 约 0.49 ms/形状（28 层 decode 约 24.3 ms、prefill 约 27.9 ms），满足
+“bmm 必须用矩阵单元”的要求。线程数影响：`S600_TAE_THREADS=8` 时单独形状
+最快（prefill 0.44–0.45ms、decode 0.40–0.43ms），1 线程明显变慢
 （1.16–2.08ms）；默认仍用与 mm 共享的 18 线程池。
 
 ### 7.5 限制与后续
@@ -629,6 +630,86 @@ prefill 1.228 ms/pair（0.614 ms/bmm），decode 1.099 ms/pair（0.550 ms/bmm）
 - 每次调用会量化和搬运 A/B（不做权重缓存），这是 bmm 的语义；已在两个
   并行阶段内融合拷贝+量化/拷贝+合并，并复用线程池。
 - 单次调用非线程安全（进程级 scratch/线程池）；`s600_tae_bmm_f32` 不暴露
-  `time_us`；QK/PV 交替的 image 切换开销由 runtime 共享 image 决定。
+  `time_us`；QK/PV 交替的 image 切换开销已由 §8 的 arena/reloc 消除。
 - 其余限制同 §6.5；真实 Qwen3 上的 token 一致性（`[13,576,11652,374]`）由
   torchfl 接入 `s600_reduce.cc` 后验证，本仓库只验证到 attention 链路数值。
+
+
+## 8. Image 重定位元数据（reloc 表）
+
+运行时把每个 kernel image 放进共享 image arena 的非零 slot（`S600_ARENA_START`
+起），以消除每次换 kernel 的整图拷贝/切换。image 内的某些 32 位字编码了
+**image 内绝对字节偏移**，放置到 arena 偏移 S 时必须加上 S：
+
+| kind | 编码 | 解码/重定位 |
+|---|---|---|
+| 0 | `0x1??????? | (addr >> 4)`（VPU task cmd / text 4B 指针） | `addr=(w&0x0fffffff)<<4; w=(w&0xf0000000) | ((addr+S)>>4)` |
+| 1 | `0x01?????? | (addr >> 8)`（VPU text 8B 指针） | `addr=(w&0x00ffffff)<<8; w=(w&0xff000000) | ((addr+S)>>8)` |
+| 2 | 原始 u32 image 字节偏移 | `w += S` |
+
+（当前 TAE 内核没有使用 kind 2；保留给未来 IR。）
+
+### 8.1 生成方式
+
+`extract_ir.py` 在抽 IR 时已把能识别的 image 内符号指针记成
+`@VCMD4(addr)` / `@VTEXT4(addr)` / `@VTEXT8(addr)` token。`gen_tae.py` 的
+`relocs_from_ir()` 把这些 token 转成 `(off, kind)`：
+
+- ACU text 的 `imm` 字：`off = acu_text.addr + i*8`；`@VCMD4/@VTEXT4` → kind 0，
+  `@VTEXT8` → kind 1。
+- VPU task-command 块的 `val` 字：`off = block.addr + o + 4`；编码同上。
+
+`gen_tae.py` 生成 `tae_data.c`，`gen_tae_i8.py` 生成 `tae_i8_mm_data.c` 和
+`tae_bmm_data.c`；每个 kernel 都输出 `const s600_reloc_t reloc_<name>[]` 并在
+`s600_kernel_t` 末尾填 `.reloc` / `.nreloc`。**注意**：runtime 用
+`reloc == NULL` 判定 legacy base-0 路径；对于实际不需要改字的 ACU-only
+kernel，也输出一个非空占位数组（`nreloc == 0`），确保它们仍走 arena 路径。
+
+### 8.2 各 kernel reloc 数量（完整列表）
+
+| kernel | nreloc | 说明 |
+|---|---|---|
+| `tae_mm32_si8` | 12 | 4×kind0（ACU @VCMD4）+ 4×kind0 + 4×kind1（4 个 VPU cmd 块的 @VTEXT4/@VTEXT8） |
+| `tae_mm64_si8` | 12 | 同上 |
+| `tae_mm128_si8` | 12 | 同上 |
+| 12 个 `tae_i8_*`（全部 M=1/M=16 形状） | 0 | ACU-only；非空占位数组 + nreloc=0（走 arena） |
+| 4 个 `tae_bmm48_*` | 0 | ACU-only；非空占位数组 + nreloc=0（走 arena） |
+
+以 `tae_mm64_si8` 为例，offset 为：
+`0xa5c30,0xa62c0,0xa6658,0xa69f0`（kind0，ACU @VCMD4）；
+`0xa8a14,0xa8b14,0xa8c14,0xa8d14`（kind0，VPU cmd @VTEXT4）；
+`0xa8a24,0xa8b24,0xa8c24,0xa8d24`（kind1，VPU cmd @VTEXT8）。
+
+ACU-only（`i8`/`bmm`）image 的代码通过 blob 的 `IMGDEV/IMGHOST/IMGADDR`
+取得 image base，内部采用 base-relative 寻址，因此没有需要改写的 image 内
+绝对字；它们的 `reloc` 表为空，但**仍可安全放在任意 arena slot**。
+
+### 8.3 完备性验证（`tests/test_tae_reloc.c`）
+
+对全部 **19 个 TAE kernel**（3 base + 12 mm + 4 bmm）：
+
+1. 强制 `reloc=NULL` 的 legacy base-0 参考运行（原图、原 blob delta）；
+2. 正常提交（原 `s600_kernel_t`；runtime 走 arena 路径，按表做 reloc），
+   与 base-0 参考逐字节对比；
+3. 把 image 拷进更大的 host arena 的偏移 `S=0x100000` 和 `S=0x180000`，
+   用与本表相同的语义手工重定位每个 word，所有 `IMG*` patch delta 加 S，
+   包装成 `reloc=NULL` 的 kernel（runtime 走 legacy base-0 拷贝），提交；
+4. 校验以上所有运行的输出**逐字节相同**（每个输入/输出缓冲都充满确定性
+   模式，base mm 用合法 f32）。
+
+板上结果（当前 runtime arena，`S600_ARENA_START=0x1000`）：
+**19/19 PASS，S=0x100000 与 S=0x180000 均 bit-identical**；包括 base mm 的
+12 个 VPU/ACU 指针、以及全部 12 个 i8 + 4 个 bmm 的 0-reloc 位移。只要漏掉
+一个 reloc，mm32/mm64/mm128 的对应 VPU 指针或 task-command 地址就会错位，
+输出必然变化/异常，因此该测试同时验证了 reloc 表的**完备性**与 runtime
+重定位路径。
+
+### 8.4 备注
+
+- `s600__tae_init_static()` / shared low region 的行为未变：reloc 只针对
+  放置到非零 arena slot 时 image 内的绝对偏移字；低区仍由共享 low 解压得到。
+- `kernels/tae/ir/*` 与 `extract_ir.py` 不需要改动：现有 IR 已携带
+  `@VCMD4/@VTEXT4/@VTEXT8` token；ACU-only IR 无此类 token，移位测试也确认
+  没有其他绝对字。
+- 旧 `reloc == NULL` 的 kernel（例如 VPU 侧尚未加表的 kernel）仍走 legacy
+  base-0 路径，与 arena kernel 可共存；TAE kernel 现在全部走 arena。

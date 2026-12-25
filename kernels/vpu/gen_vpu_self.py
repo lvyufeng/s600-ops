@@ -734,6 +734,27 @@ def _shape_blob(key):
     return blob, patches
 
 
+def _shape_base_relocs(s):
+    """Relocation entries for the legacy fixed-layout base image built by
+    build_image(): one ACU text call target (kind 0) and the two VPU command
+    template references (kind 0 at F0003048, kind 1 at F000401C)."""
+    reloc = []
+    text = s["text"]
+    cmd = s["cmd"]
+    for i in range(len(text) // 8):
+        imm, opw = struct.unpack_from("<II", text, i * 8)
+        if opw == 0xF8C10001 and (imm >> 28) == 1:
+            reloc.append((TEXT_OFF + i * 8, 0))
+    for i in range(len(cmd) // 8):
+        reg, _v = struct.unpack_from("<II", cmd, i * 8)
+        if reg == 0xF0003048:
+            reloc.append((CMD_OFF + i * 8 + 4, 0))
+        elif reg == 0xF000401C:
+            reloc.append((CMD_OFF + i * 8 + 4, 1))
+    reloc.sort()
+    return reloc
+
+
 def emit_c(root=None):
     root = root or os.path.dirname(os.path.dirname(HERE))
     vpudir = os.path.join(root, "src", "vpu")
@@ -741,6 +762,7 @@ def emit_c(root=None):
     os.makedirs(vpudir, exist_ok=True)
     shapes = sorted(SHAPES.items(), key=_shape_sort_key)
     shape_index = {k: i for i, (k, _) in enumerate(shapes)}
+    base_relocs = {k: _shape_base_relocs(s) for k, s in shapes}
     kernels = _static_kernels()
 
     # blobs + patches (sorted for determinism)
@@ -778,6 +800,13 @@ def emit_c(root=None):
         for i in range(s["nbuf"]):
             usage = 2 if i == s["nbuf"] - 1 else 1
             data.append("    { %d, %du, %d }," % (i, s["buf_size"], usage))
+        data.append("};")
+        data.append("")
+    for key, s in shapes:
+        rl = base_relocs[key]
+        data.append("static const s600_reloc_t s600__base_reloc_%s[%d] = {" % (key, len(rl)))
+        for off, kind in rl:
+            data.append("    { %du, %du }," % (off, kind))
         data.append("};")
         data.append("")
     for n in sorted(patch_tables):
@@ -823,6 +852,8 @@ def emit_c(root=None):
                     % (s["nbuf"], len(patch_tables[s["nbuf"]])))
         data.append("        .ro_words = %du, .ro_fill = 0x%08xu, .ro_zero_groups = %du,"
                     % (s["ro_words"], s["ro_fill"], s["ro_zero_groups"]))
+        data.append("        .reloc = s600__base_reloc_%s, .nreloc = %du,"
+                    % (key, len(base_relocs[key])))
         data.append("    },")
     data.append("};")
     data.append("")
@@ -836,10 +867,12 @@ def emit_c(root=None):
         data.append("const s600_kernel_t s600_kernel_vpu_%s = {" % sym)
         data.append('    "vpu_%s",' % sym)
         data.append("    s600__blob_%s, (size_t)sizeof(s600__blob_%s)," % (skey, skey))
-        data.append("    s600__img_%s, (size_t)S600_VPU_IMAGE_LEN," % sym)
-        data.append("    s600__bufs_%s, %d, s600__patches_%s_n%d, %d"
+        data.append("    s600__img_%s, (size_t)S600_VPU_BASE_IMAGE_LEN," % sym)
+        data.append("    s600__bufs_%s, %d, s600__patches_%s_n%d, %d,"
                     % (skey, s["nbuf"], _kind_cid[kind], s["nbuf"],
                        len(patch_tables[s["nbuf"]])))
+        data.append("    s600__base_reloc_%s, %du,"
+                    % (skey, len(base_relocs[skey])))
         data.append("};")
     data.append("")
     # ---- elementwise program kernels (packed captures, LZ4 image stream)
@@ -877,6 +910,16 @@ def emit_c(root=None):
             else:
                 data.append("static const uint32_t s600__prog_%s_%d_params[1] = { 0 };"
                             % (cid, bn))
+            reloc = r.get("reloc", [])
+            if reloc:
+                data.append("static const s600_reloc_t s600__prog_%s_%d_reloc[%d] = {"
+                            % (cid, bn, len(reloc)))
+                for off, kind in reloc:
+                    data.append("    { %du, %du }," % (off, kind))
+                data.append("};")
+            else:
+                data.append("static const s600_reloc_t s600__prog_%s_%d_reloc[1] = { { 0u, 0u } };"
+                            % (cid, bn))
             data.append("static const vpu_prog_t s600__prog_%s_%d = {" % (cid, bn))
             data.append("    .n = %d, .img_off = %du, .img_len = %du,"
                         % (r["n"], r["off"], r["img_len"]))
@@ -888,6 +931,8 @@ def emit_c(root=None):
                         % (cid, bn, len(r["patches"])))
             data.append("    .params = s600__prog_%s_%d_params, .nparams = %d,"
                         % (cid, bn, len(r["params"])))
+            data.append("    .reloc = s600__prog_%s_%d_reloc, .nreloc = %du,"
+                        % (cid, bn, len(reloc)))
             data.append("};")
         data.append("static const vpu_prog_t s600__prog_%s_buckets[%d] = {"
                     % (cid, len(bks)))
@@ -905,8 +950,10 @@ def emit_c(root=None):
             data.append('    "vpu_%s",' % cid)
             data.append("    s600__prog_%s_%d_blob, (size_t)%du," % (cid, dflt, len(r["blob"])))
             data.append("    s600__prog_img_%s, (size_t)%du," % (cid, r["img_len"]))
-            data.append("    s600__prog_%s_%d_bufs, %d, s600__prog_%s_%d_patches, %d"
+            data.append("    s600__prog_%s_%d_bufs, %d, s600__prog_%s_%d_patches, %d,"
                         % (cid, dflt, len(r["bufs"]), cid, dflt, len(r["patches"])))
+            data.append("    s600__prog_%s_%d_reloc, %du,"
+                        % (cid, dflt, len(r.get("reloc", []))))
             data.append("};")
             data.append("")
     if "swish" in prog_ops:
@@ -918,8 +965,10 @@ def emit_c(root=None):
         data.append('    "vpu_silu",')
         data.append("    s600__prog_swish_%d_blob, (size_t)%du," % (sbn, len(sr["blob"])))
         data.append("    s600__prog_img_swish, (size_t)%du," % sr["img_len"])
-        data.append("    s600__prog_swish_%d_bufs, %d, s600__prog_swish_%d_patches, %d"
+        data.append("    s600__prog_swish_%d_bufs, %d, s600__prog_swish_%d_patches, %d,"
                     % (sbn, len(sr["bufs"]), sbn, len(sr["patches"])))
+        data.append("    s600__prog_swish_%d_reloc, %du,"
+                    % (sbn, len(sr.get("reloc", []))))
         data.append("};")
         data.append("")
     data.append("const vpu_prog_op_t s600__vpu_prog_ops[] = {")

@@ -29,6 +29,7 @@ __all__ = [
     "S600Error",
     "BufDesc",
     "PatchDesc",
+    "RelocDesc",
     "KernelStruct",
     "CacheStats",
     "Kernel",
@@ -75,6 +76,13 @@ class PatchDesc(ctypes.Structure):
     ]
 
 
+class RelocDesc(ctypes.Structure):
+    _fields_ = [
+        ("off", ctypes.c_uint32),
+        ("kind", ctypes.c_uint32),
+    ]
+
+
 class KernelStruct(ctypes.Structure):
     _fields_ = [
         ("name", ctypes.c_char_p),
@@ -86,6 +94,8 @@ class KernelStruct(ctypes.Structure):
         ("nbufs", ctypes.c_size_t),
         ("patches", ctypes.POINTER(PatchDesc)),
         ("npatches", ctypes.c_size_t),
+        ("reloc", ctypes.POINTER(RelocDesc)),
+        ("nreloc", ctypes.c_size_t),
     ]
 
 
@@ -326,6 +336,8 @@ class Kernel:
             len(bufs),
             self._patches_arr if self._patches_arr is not None else None,
             len(patches),
+            None,
+            0,
         )
 
     @classmethod

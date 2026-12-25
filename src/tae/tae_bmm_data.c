@@ -637,6 +637,9 @@ static const s600_patch_t patches_bmm48_m1_k64_n128[] = {
     { .kind = 5u, .off = 664u, .buf = -1, .delta = 660416ull },
     { .kind = 4u, .off = 688u, .buf = -1, .delta = 660416ull },
 };
+const s600_reloc_t reloc_bmm48_m1_k64_n128[] = {
+    { 0x0u, 0u }, /* placeholder; nreloc == 0 */
+};
 static uint8_t img_bmm48_m1_k64_n128[1376256] __attribute__((aligned(64)));
 static const uint32_t q_bmm48_m1_k64_n128[4] = { 0x00000000u, 0x3f800000u, 0x3f800000u, 0x00000000u };
 static const s600_kernel_t kern_bmm48_m1_k64_n128 = {
@@ -645,6 +648,7 @@ static const s600_kernel_t kern_bmm48_m1_k64_n128 = {
     .image = img_bmm48_m1_k64_n128, .image_len = sizeof(img_bmm48_m1_k64_n128),
     .bufs = bufs_bmm48_m1_k64_n128, .nbufs = sizeof(bufs_bmm48_m1_k64_n128) / sizeof(bufs_bmm48_m1_k64_n128[0]),
     .patches = patches_bmm48_m1_k64_n128, .npatches = sizeof(patches_bmm48_m1_k64_n128) / sizeof(patches_bmm48_m1_k64_n128[0]),
+    .reloc = reloc_bmm48_m1_k64_n128, .nreloc = 0,
 };
 
 /* tae_bmm48_m1_k128_n64: B=48 1 x 128 x 64 */
@@ -1383,6 +1387,9 @@ static const s600_patch_t patches_bmm48_m1_k128_n64[] = {
     { .kind = 5u, .off = 664u, .buf = -1, .delta = 659392ull },
     { .kind = 4u, .off = 688u, .buf = -1, .delta = 659392ull },
 };
+const s600_reloc_t reloc_bmm48_m1_k128_n64[] = {
+    { 0x0u, 0u }, /* placeholder; nreloc == 0 */
+};
 static uint8_t img_bmm48_m1_k128_n64[1376256] __attribute__((aligned(64)));
 static const uint32_t q_bmm48_m1_k128_n64[4] = { 0x00000000u, 0x3f800000u, 0x3f800000u, 0x00000000u };
 static const s600_kernel_t kern_bmm48_m1_k128_n64 = {
@@ -1391,6 +1398,7 @@ static const s600_kernel_t kern_bmm48_m1_k128_n64 = {
     .image = img_bmm48_m1_k128_n64, .image_len = sizeof(img_bmm48_m1_k128_n64),
     .bufs = bufs_bmm48_m1_k128_n64, .nbufs = sizeof(bufs_bmm48_m1_k128_n64) / sizeof(bufs_bmm48_m1_k128_n64[0]),
     .patches = patches_bmm48_m1_k128_n64, .npatches = sizeof(patches_bmm48_m1_k128_n64) / sizeof(patches_bmm48_m1_k128_n64[0]),
+    .reloc = reloc_bmm48_m1_k128_n64, .nreloc = 0,
 };
 
 /* tae_bmm48_m16_k64_n128: B=48 16 x 64 x 128 */
@@ -2187,6 +2195,9 @@ static const s600_patch_t patches_bmm48_m16_k64_n128[] = {
     { .kind = 5u, .off = 664u, .buf = -1, .delta = 660416ull },
     { .kind = 4u, .off = 688u, .buf = -1, .delta = 660416ull },
 };
+const s600_reloc_t reloc_bmm48_m16_k64_n128[] = {
+    { 0x0u, 0u }, /* placeholder; nreloc == 0 */
+};
 static uint8_t img_bmm48_m16_k64_n128[1376256] __attribute__((aligned(64)));
 static const uint32_t q_bmm48_m16_k64_n128[4] = { 0x00000000u, 0x3f800000u, 0x3f800000u, 0x00000000u };
 static const s600_kernel_t kern_bmm48_m16_k64_n128 = {
@@ -2195,6 +2206,7 @@ static const s600_kernel_t kern_bmm48_m16_k64_n128 = {
     .image = img_bmm48_m16_k64_n128, .image_len = sizeof(img_bmm48_m16_k64_n128),
     .bufs = bufs_bmm48_m16_k64_n128, .nbufs = sizeof(bufs_bmm48_m16_k64_n128) / sizeof(bufs_bmm48_m16_k64_n128[0]),
     .patches = patches_bmm48_m16_k64_n128, .npatches = sizeof(patches_bmm48_m16_k64_n128) / sizeof(patches_bmm48_m16_k64_n128[0]),
+    .reloc = reloc_bmm48_m16_k64_n128, .nreloc = 0,
 };
 
 /* tae_bmm48_m16_k128_n64: B=48 16 x 128 x 64 */
@@ -2891,6 +2903,9 @@ static const s600_patch_t patches_bmm48_m16_k128_n64[] = {
     { .kind = 5u, .off = 664u, .buf = -1, .delta = 659392ull },
     { .kind = 4u, .off = 688u, .buf = -1, .delta = 659392ull },
 };
+const s600_reloc_t reloc_bmm48_m16_k128_n64[] = {
+    { 0x0u, 0u }, /* placeholder; nreloc == 0 */
+};
 static uint8_t img_bmm48_m16_k128_n64[1376256] __attribute__((aligned(64)));
 static const uint32_t q_bmm48_m16_k128_n64[4] = { 0x00000000u, 0x3f800000u, 0x3f800000u, 0x00000000u };
 static const s600_kernel_t kern_bmm48_m16_k128_n64 = {
@@ -2899,6 +2914,7 @@ static const s600_kernel_t kern_bmm48_m16_k128_n64 = {
     .image = img_bmm48_m16_k128_n64, .image_len = sizeof(img_bmm48_m16_k128_n64),
     .bufs = bufs_bmm48_m16_k128_n64, .nbufs = sizeof(bufs_bmm48_m16_k128_n64) / sizeof(bufs_bmm48_m16_k128_n64[0]),
     .patches = patches_bmm48_m16_k128_n64, .npatches = sizeof(patches_bmm48_m16_k128_n64) / sizeof(patches_bmm48_m16_k128_n64[0]),
+    .reloc = reloc_bmm48_m16_k128_n64, .nreloc = 0,
 };
 
 void s600__tae_bmm_init_static(void)
