@@ -73,25 +73,64 @@ int    s600_own_rmsnorm_f16_make(s600_kernel_t *out, uint8_t *img);
 
 
 /* ---- rope_f16 ---------------------------------------------------------- *
- * RoPE over rows of 128 f16 (head_dim=128), f32 arithmetic, one f16
- * rounding on output:  y = x*cos + rotate_half(x)*sin,
+ * RoPE over rows of 128 f16 (head_dim=128):  y = x*cos + rotate_half(x)*sin,
  * rotate_half(x) = concat(-x[64:128], x[0:64]).
- * Buffers, in order:  buf0 = x (f16, in)   buf1 = cs (f32 tables, in)
+ * Buffers, in order:  buf0 = x (f16, in)   buf1 = cs (tables, in)
  *                     buf2 = out (f16, out)
  * rows in {4, 8, 16}: one s600_run covers `rows` rows (one VPU task,
  * 1/2/4 ACU calls); buffer bytes = s600_own_rope_bufsize(rows) =
  * rows*256 (1024 / 2048 / 4096); every row of the buffer is processed.
- * buf1 layout: per 4-row block of 1024 B, four 64-value f32 arrays:
- *   [cos_even | cos_odd | sin_even | sin_odd]  (256 B each)
- * with cos_even[j] = cos[2j], cos_odd[j] = cos[2j+1], where cos[0..127]
- * and sin[0..127] are the pre-expanded per-head-dim RoPE tables (the host
- * repeats the 64 frequencies to 128 entries if needed).  All 4 rows of a
- * block share the same table, so the host copies the 1024 B block
- * rows/4 times (q: rows=16 -> 4 copies, k: rows=8 -> 2 copies).  Each row
- * is one head of one token; for multiple tokens call once per token.
+ *
+ * Default API = f16 elementwise ops (matches ATen f16 eager bit-for-bit:
+ *   y = f16(f16(x*cos) + f16(rotate_half(x)*sin))):
+ *   buf1 is f16: per 4-row block (1024 B): [ cos[0..127] f16 (256 B) |
+ *   sin[0..127] f16 (256 B) | 512 B pad ].  cos/sin are the pre-expanded
+ *   128-entry per-head-dim tables (repeat the 64 freqs to 128 if needed);
+ *   all 4 rows of a block share the table, so the host copies the 1024 B
+ *   block rows/4 times (q rows=16 -> 4 copies, k rows=8 -> 2 copies).
+ *   Each row is one head of one token; call once per token.
+ *
+ * F32 variant `s600_own_rope_f32_*`: all-f32 math, one f16 rounding on
+ *   output; buf1 is f32 per 4-row block: [ cos_even[64] | cos_odd[64] |
+ *   sin_even[64] | sin_odd[64] ] (cos_even[j]=cos[2j], ...).
  */
 size_t s600_own_rope_bufsize(int rows);
 int    s600_own_rope_make_rows(int rows, s600_kernel_t *out, uint8_t *img);
+
+size_t s600_own_rope_f32_bufsize(int rows);
+int    s600_own_rope_f32_make_rows(int rows, s600_kernel_t *out, uint8_t *img);
+
+
+/* ---- add_f16 (hidden D=1024) ------------------------------------------- *
+ * Residual add: h = x + residual (f16 add, bit-identical to an f16 add).
+ * One s600_run = one VPU task (shape bin512, 2 ACU calls, ~0.17 ms).
+ * Buffers, in order: buf0 = x (1024 f16, 2048 B), buf1 = residual (1024 f16,
+ * 2048 B), buf2 (out) = h (1024 f16, 2048 B); all size
+ * s600_own_add_bufsize() = 2048 bytes.  Typical use: add -> h, then
+ * s600_own_rmsnorm_make (f32, eps=1e-6) on h with w -> y (2 tasks total).
+ * (The fused add+rmsnorm variant is NOT provided: cross-call L1 scratch
+ * handoff inside a 4-call task proved unreliable on this hardware.)
+ */
+size_t s600_own_add_bufsize(void);
+int    s600_own_add_make(s600_kernel_t *out, uint8_t *img);
+
+
+/* ---- qknorm_rope_f16 (q_norm / k_norm + rope fused, head_dim 128) ------- *
+ * Fused RMSNorm (f32 math, eps=1e-6, one f16 rounding) followed by the
+ * f16-op rope (bit-identical to s600_own_rope_* default):
+ *   y1 = f16( x * rstd * w ),  rstd = 1/sqrt(mean(x^2)+1e-6)
+ *   y  = f16( f16(y1*cos) + f16(rotate_half(y1)*sin) )
+ * rows in {4, 8, 16}; one s600_run covers `rows` rows (4 rows per ACU call);
+ * all buffers are s600_own_qknorm_bufsize(rows) = rows*256 bytes.
+ *   buf0 = x (f16, rows x 128)
+ *   buf1 = per 4-row 1024 B block: [ w(128 f16, 256B) | cos(128 f16, 256B)
+ *                                    | sin(128 f16, 256B) | 256 B pad ]
+ *          (w is shared: host copies it rows/4 times; cos/sin are the
+ *           pre-expanded 128-entry tables, per 4-row block)
+ *   buf2 = out (f16, rows x 128)
+ */
+size_t s600_own_qknorm_bufsize(int rows);
+int    s600_own_qknorm_make_rows(int rows, s600_kernel_t *out, uint8_t *img);
 
 #ifdef __cplusplus
 }

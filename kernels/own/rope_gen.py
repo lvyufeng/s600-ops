@@ -110,3 +110,58 @@ def build_rope_kernel(rows, shape):
     k['d'] = 128
     k['name'] = 'own.rope.d128.r%d' % rows
     return k
+
+
+# ---------------------------------------------------------------------------
+# f16-op variant: matches ATen f16 eager semantics exactly
+#   y = f16( f16(x*cos) + f16(rotate_half(x)*sin) )
+# Each op is correctly-rounded f16 (same as torch's f16 elementwise ops).
+# buf1 = f16 tables instead of f32: per 4-row block (1024 B):
+#   [ cos[0..127] f16 (256 B) | sin[0..127] f16 (256 B) | 512 B pad ]
+# ---------------------------------------------------------------------------
+def gen_body_rope_f16():
+    e = B()
+    e.em(I(ISUB, 10, 2, 2), 4)               # v10 = 0
+    # half mask hm (v14) = [-1 x32, 0 x32] from v1 bit 7 (call-invariant)
+    e.em(IC(ISHR, 11, 1, U_S7), 4)
+    e.em(IC(IAND, 11, 11, U_S1), 4)
+    e.em(I(ISUB, 12, 10, 11), 4)             # hmn = 0 - t
+    e.em(IC(ISUB, 13, 10, U_S1), 4)          # -1
+    e.em(I(IXOR, 14, 12, 13), 4)             # hm
+    # sign mask: 0x80008000 in the low 32 words (both f16 sign bits)
+    e.em(IC(IADD, 12, 10, U_S80), 4)         # 0x80
+    e.em(IC(ISHL, 12, 12, U_S7), 4)          # 0x4000
+    e.em(IC(ISHL, 12, 12, U_S1), 4)          # 0x8000
+    e.em(IC(ISHL, 13, 12, U_S7), 4)
+    e.em(IC(ISHL, 13, 13, U_S7), 4)
+    e.em(IC(ISHL, 13, 13, U_S2), 4)          # 0x8000 << 16
+    e.em(I(IOR, 12, 12, 13), 4)              # 0x80008000
+    e.em(I(IAND, 12, 12, 14), 6)             # signmask_lo (v12)
+    # cos/sin f16 tables (64 words = 128 f16 each)
+    e.em(LD(0, 20, 5, 0x00), 8)
+    e.em(LD(0, 21, 5, 0x40), 8)
+    for r in range(4):
+        off = 0x40 * r
+        e.em(LD(0, 8, 1, off), 8)
+        e.em(ST(0, 1, 8, SCRW), 4)
+        e.em(ST(0, 1, 8, SCRW + 0x40), 4)
+        e.gap(16)
+        e.em(LD(0, 22, 1, SCRW + 0x20), 8)   # [x2 | x1]
+        e.em(I(IXOR, 22, 22, 12), 8)         # rotate_half = [-x2 | x1]
+        e.em(A.binop('mul', 16, 8, 20, slot=0, f16=True), 6)
+        e.em(A.binop('mul', 17, 22, 21, slot=0, f16=True), 6)
+        e.em(A.binop('add', 16, 16, 17, slot=0, f16=True), 6)
+        e.em(ST(0, 1, 16, off), 8)
+    return e.b
+
+
+def build_rope_f16_kernel(rows, shape):
+    import rmsnorm_gen as R
+    sk = A.Skeleton('bin')
+    body = gen_body_rope_f16()
+    tpl = sk.words(sk.assemble(body))
+    k = R.build_kernel_big(shape, tpl)
+    k['rows'] = rows
+    k['d'] = 128
+    k['name'] = 'own.rope_f16.d128.r%d' % rows
+    return k

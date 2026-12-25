@@ -319,3 +319,57 @@ softmax 时也不用 up/idx shuffle 做广播**；其 broadcast 一定由已出�
   上述标定/探针生成器（纯 Python，无 numpy 依赖）。
 - 板上 `~/isa_work/build/{sweep_shuf*,sweep_delta,sweep_enc,pair_probe*}` 为探针输出，
   可删。
+
+## 2026-12 session 2: rope, add, prefill buckets, hardware scratch quirk
+
+### rope (`src/own/own_rope.c`, `own_rope.py`, `rope_gen.py`, `tests/test_own_rope.c`)
+- Two variants, 3 buckets each (rows=4/8/16 on bin256/512/1024, 1024B/2048B/4096B):
+  - default `s600_own_rope_*`: **f16 elementwise ops** `f16(f16(x*cos)+f16(rot*sin))`
+    → bit-identical to ATen f16 eager (0/512..2048 mismatches in simulation test).
+    buf1 = per 4-row block (1024B): `[cos[0..127] f16 (256B) | sin[0..127] f16 (256B) | 512B pad]`.
+  - `s600_own_rope_f32_*`: all f32 math, one f16 rounding (maxulp=0.50 vs f64 ref).
+    buf1 = per 4-row block: `[cos_even[64] f32 | cos_odd[64] | sin_even[64] | sin_odd[64]]`.
+- rotate_half via high-L1 scratch swap: ST X at W, ST X at W+0x40, gap16, LD at W+0x20
+  (= [x2|x1]), XOR sign mask (0x80008000 in low 32 words for f16 / 0x80000000 for f32).
+  Half mask: from v1 bit7 (`(v1>>7)&1`) so it is invariant to the call base 0x400*call.
+- task_us ~168-190 (steady), 0.17 ms for 16 rows.
+
+### add (`src/own/own_add.c`, `own_add.py`, `tests/test_own_add.c`)
+- `s600_own_add_bufsize()=2048`, `s600_own_add_make()`: h = x + residual (f16 add,
+  bit_mismatch=0 vs correctly rounded f16 add), shape bin512 = 2 calls,
+  buffers: buf0=x (2048B), buf1=residual (2048B), buf2=out h (2048B). ~0.17 ms.
+- Fused add+rmsnorm was attempted and ABANDONED: cross-call L1 scratch handoff
+  (ST in call k, LD in call k+1 inside one 4-call task) is unreliable in the large
+  fused body: the receiver saw word 0..62 of the stored vector correct but word63
+  stale; a second handoff failed entirely; moving the scratch region/addresses and
+  adding nop padding did not fix it, while the same pattern works in isolated probes
+  and a 2-slot handoff (P partial sums at 0x2800/0x2700) DID work. Root cause unknown
+  (suspect interaction with the template's per-call state / L1 usage). Do not rely
+  on multi-word cross-call L1 scratch in big bodies. Recommended: add kernel → rmsnorm
+  kernel (2 tasks, ~0.34 ms total vs ~5 ms residual elementwise).
+
+### rmsnorm D=1024 rows=2 bucket
+- `s600_own_rmsnorm_rows_bufsize(1024,2)=4096`, `make_rows(1024,2)`:
+  x = [row0|row1] (4096B), w = [w|w] (4096B), out = [y0|y1] (4096B).
+  Same body as D=1024 rows=1 with odd-call mask: call1 = row0, call3 = row1,
+  even calls copy x through. maxulp=0.50 vs f64 ref. One task for 2 rows.
+
+### Shape limit (prefill rows)
+- Available shapes in vpu_tables.SHAPES: bin16..bin1024 (n=16..1024) = 1..4 ACU
+  calls × 1024 B = max 4096 B per s600_run. No larger shape exists; the ACU text
+  (scheduler) is fixed per captured bucket (bin512 vs bin1024 text differ only in a
+  count word at text offset 320: 3 vs 7). So max rows per task: D=128 → 16 rows,
+  D=1024 → 2 rows. Larger rows buckets would require new ACU scheduler text.
+
+### Fused q_norm/k_norm + rope (`src/own/own_qknorm.c`, `own_qknorm.py`, `tests/test_own_qknorm.c`)
+- `s600_own_qknorm_bufsize(rows)` = rows*256 B; `s600_own_qknorm_make_rows(rows,&k,img)`,
+  rows in {4,8,16} (4 rows per ACU call, 1/2/4 calls).
+  buf0 = x (f16 rows×128); buf1 = per 4-row 1024B block: [w(128 f16,256B) |
+  cos(128 f16,256B) | sin(128 f16,256B) | 256B pad]; buf2 = out (f16 rows×128).
+- Numerics: f32 rmsnorm (eps=1e-6, one f16 rounding = s600_own_rmsnorm_*) followed by
+  f16-op rope (= s600_own_rope_* default).  Board: rows=4/8 maxulp=0.00, rows=16 one
+  near-zero element maxerr=3.8e-5 (inherent 1-ulp f16 rounding of the norm step);
+  task_us ~170-180 (steady). Saves one task per norm+rope call (decode: 4.8-9.5ms/step;
+  prefill: q 16 rows/token -> 1 task/token instead of 2).
+- No cross-call scratch; rotate via within-call scratch swap at 0x3C00; sign mask
+  0x80008000 in low 32 words from v1 bit7 (call-invariant).

@@ -42,6 +42,15 @@ def build_progs():
                 k = R.build_rmsnorm_rows_kernel(rows, sh)
             k["var"] = variant
             progs.append(k)
+        if variant == "f32":
+            # hidden D=1024 x 2 rows in one 4096B task: row0 computed by call1,
+            # row1 by call3 (odd-call mask), even calls copy x back unchanged.
+            k = R.build_rmsnorm_f32_kernel(1024, "bin1024")
+            k["rows"] = 2
+            k["cap"] = 2048
+            k["name"] = "own.rmsnorm.f32.d1024.r2"
+            k["var"] = variant
+            progs.append(k)
     for k in progs:
         k["tag"] = "%s_d%d_r%d" % (k["var"], k["d"], k["rows"])
     return progs
