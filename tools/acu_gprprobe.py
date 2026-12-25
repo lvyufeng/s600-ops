@@ -1,37 +1,40 @@
 #!/usr/bin/env python3
-"""Generate GPR/memspace probe variants for the ACU (TAE) GPR-base mechanism.
+"""Generate GPR / F5 probe variants for the ACU (TAE) memspace-base mechanism.
 
 Background (docs/acu_isa.md §8.1):
   * ACU setup (eng 4/0xc) and fin (eng 5/0xd) descriptors carry an `F5`
-    field (reg=0x18, sub=0) whose 16-bit `arg` is the GPR number that
-    supplies the DDR base of that DMA transfer.
+    field (reg=0x18 bank0 / reg=0x98 bank1, sub=0) whose 16-bit `arg` is
+    the **GPR number** that supplies the DDR base of that DMA transfer.
   * GPR values come from the blob's memspace table + TaskDetail GprDesc
     (reg, type, value=memspace index); the ACU has no instruction that
-    writes those GPRs.
-  * n memspaces -> GPRs 2..n+1 (n=4: 2..5, n=5: 2..6, n=6: 2..7).
+    writes those GPRs.  GPR 2..31 are usable; 0/1 give wrong results and
+    3 is reserved (image, 0xffff) -- using F5=3 hangs.
+  * n memspaces -> GPR 2..n+1 for small n, but any reg number can be
+    bound through GprDesc (multi-segment super-tasks use 8+ GPRs).
 
-This tool takes an emitted qwen_i8 probe directory (image.bin, blob.bin,
-meta.txt) and produces patched probe directories that test whether a GPR
-number beyond the default set (7/8/9) can be used, and whether an added
-memspace bound to it works.  Variants:
+Probe directories are based on an emitted qwen_i8 packet (image.bin,
+blob.bin, meta.txt) and are patched **in place** (template blob, never
+rebuilt): one GprDesc `reg` u16 + the F5 arg in BOTH banks (reg 0x18 and
+reg 0x98 -- rewriting only one bank gives exactly half the output wrong).
 
+Variants:
   base         unchanged (control)
-  neg_f5_7     blob unchanged, setup F5 2->7 (no GprDesc for reg 7)
-  gpr7         A memspace's GprDesc reg 2->7, setup F5 2->7
-  gpr8         A memspace's GprDesc reg 2->8, setup F5 2->8
-  gpr9         A memspace's GprDesc reg 2->9, setup F5 2->9
-  ms6_gpr7     blob rebuilt with a 6th memspace (duplicate A) bound to
-               GPR 7, setup F5 2->7 (tests memspace index 5 / value 5)
+  gpr7/8/9     A's GprDesc reg 2 -> 7/8/9, setup F5 2 -> 7/8/9 (both banks)
+  gprdesc_only only the GprDesc reg is changed (F5 left at 2)
+  swap_ab      GprDesc reg 2<->4 and F5 2<->4 (A and B swapped)
+  f5_6         F5 2 -> 6 for A (A reads C's base)
+  neg_f5_7     F5 2 -> 7 with no GprDesc for reg 7 (invalid GPR -> hangs)
+  ms6_gpr7     NOT supported here: >5-memspace blobs must be built from the
+               captured detail template (see super_emit.extend_detail_gprs),
+               not by rebuilding section A from scratch.
+
+IMPORTANT: a variant that hangs (invalid GPR) leaves the board in a state
+where the *next* probe also hangs.  Run each variant in its own process
+with `timeout -k 2 20` and do not chain after a hang.
 
 Usage:
   python3 tools/acu_gprprobe.py --base DIR --out OUTDIR
-  python3 tools/acu_gprprobe.py --base DIR --variant gpr7 --out DIR2
-
-Run one probe dir on the board with
-  test_tae_emit_probe <dir>
-Expected: base/gpr7 PASS; neg_f5_7 must FAIL (sanity). gpr8/gpr9 PASS
-means the hardware GPR file goes beyond 7. ms6_gpr7 PASS means a 6th
-memspace bound to GPR 7 works (needed for 2 segments with separate A).
+  python3 tools/acu_gprprobe.py --base DIR --relabel 2:7 --out DIR2
 """
 import os
 import struct
@@ -42,8 +45,8 @@ EMIT_DIR = os.path.join(os.path.dirname(HERE), "kernels", "tae", "emit")
 sys.path.insert(0, EMIT_DIR)
 import super_emit as S  # noqa: E402
 
-VARIANTS = ["base", "neg_f5_7", "gpr7", "gpr8", "gpr9", "ms6_gpr7",
-            "gprdesc_only", "swap_ab"]
+VARIANTS = ["base", "gpr7", "gpr8", "gpr9", "gprdesc_only", "swap_ab",
+            "f5_6", "neg_f5_7"]
 
 # qwen_i8 16x1024x1024 memspace order: [text, C, rodata, B, A]
 # GprDesc: [(6,1,1),(5,1,2),(4,1,3),(2,1,4),(3,2,0xffff)]
@@ -124,9 +127,9 @@ def set_f5_map(image, acu_off, text_bytes, mapping):
     return n
 
 
-def find_gprdesc_reg(blob, old_reg, value):
-    """Find the GprDesc table whose (reg,value)==(old_reg,value); return
-    the blob offset of its u16 reg field, or None."""
+def find_gprdesc_reg(blob, old_reg, value=None):
+    """Find the GprDesc table whose reg==old_reg (and value==value if
+    given); return the blob offset of its u16 reg field, or None."""
     N = len(blob)
 
     def i32(o):
@@ -164,7 +167,7 @@ def find_gprdesc_reg(blob, old_reg, value):
         if not vf:
             continue
         val = u32(vtp + vf[0])
-        if val == value and reg == old_reg:
+        if reg == old_reg and (value is None or val == value):
             return T + 6
     return None
 
@@ -193,6 +196,9 @@ def build(base_dir, variant, out_dir):
         off = find_gprdesc_reg(bytes(blob), A_GPR, A_MS)
         assert off is not None
         struct.pack_into("<H", blob, off, 7)
+    elif variant == "f5_6":
+        n = set_f5_map(image, meta["acu_off"], meta["text_bytes"], {2: 6})
+        assert n > 0
     elif variant == "swap_ab":
         # swap the GPR numbers of A (reg 2, value 4) and B (reg 4, value 3)
         # and swap the F5 args: if the GPR number is honoured, A reads B's
@@ -205,22 +211,6 @@ def build(base_dir, variant, out_dir):
         struct.pack_into("<H", blob, ob, 2)
         set_f5_map(image, meta["acu_off"], meta["text_bytes"],
                    {2: 4, 4: 2})
-    elif variant == "ms6_gpr7":
-        # 6 memspaces: append a duplicate A bound to GPR 7 (value 5)
-        ms = [{"kind": "text", "size": meta["text_bytes"],
-               "delta": meta["acu_off"]},
-              {"kind": "buf", "size": 0x10000, "buf": 2},    # C
-              {"kind": "rodata", "size": 0x4000,
-               "delta": meta["ro_off"]},                     # rodata
-              {"kind": "buf", "size": 0x100000, "buf": 0},   # B
-              {"kind": "buf", "size": 0x4000, "buf": 1},     # A
-              {"kind": "buf", "size": 0x4000, "buf": 1}]     # A2 -> GPR7
-        g = [(6, 1, 1), (5, 1, 2), (4, 1, 3), (2, 1, 4), (7, 1, 5),
-             (3, 2, 0xFFFF)]
-        blob, patches = S.build_blob(ms, g)
-        blob = bytearray(blob)
-        n = set_f5(image, meta["acu_off"], meta["text_bytes"], A_F5, 7)
-        assert n > 0
     else:
         raise SystemExit("unknown variant %r" % variant)
 
@@ -232,12 +222,32 @@ def build(base_dir, variant, out_dir):
     return out_dir
 
 
+def build_relabel(base_dir, old, new, out_dir):
+    """Generic: change the GprDesc reg `old` -> `new` and F5 old -> new."""
+    meta = read_meta(os.path.join(base_dir, "meta.txt"))
+    image = bytearray(open(os.path.join(base_dir, "image.bin"), "rb").read())
+    blob = bytearray(open(os.path.join(base_dir, "blob.bin"), "rb").read())
+    off = find_gprdesc_reg(bytes(blob), old, None)
+    assert off is not None, "GprDesc for reg %d not found" % old
+    struct.pack_into("<H", blob, off, new)
+    n = set_f5_map(image, meta["acu_off"], meta["text_bytes"], {old: new})
+    assert n > 0, "no F5=%d instruction found" % old
+    os.makedirs(out_dir, exist_ok=True)
+    open(os.path.join(out_dir, "image.bin"), "wb").write(bytes(image))
+    open(os.path.join(out_dir, "blob.bin"), "wb").write(bytes(blob))
+    write_meta(os.path.join(out_dir, "meta.txt"), meta,
+               "relabel_%d_%d" % (old, new), bytes(blob), meta["patches"])
+    return out_dir
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", help="emitted qwen_i8 probe dir")
     ap.add_argument("--out", help="output dir (all variants) or dir for one")
     ap.add_argument("--variant", default=None, help="single variant name")
+    ap.add_argument("--relabel", default=None,
+                    help="OLD:NEW -- relabel GPR OLD to NEW (GprDesc + F5)")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     if a.list:
@@ -245,6 +255,11 @@ def main():
         return
     if not a.base or not a.out:
         ap.error("--base and --out required")
+    if a.relabel:
+        old, new = (int(x) for x in a.relabel.split(":"))
+        build_relabel(a.base, old, new, a.out)
+        print(a.out)
+        return
     if a.variant:
         build(a.base, a.variant, a.out)
         print(os.path.join(a.out, a.variant))

@@ -614,39 +614,59 @@ values=[1,2,3,4,0xffff]`，qwen i8；memspace 顺序 `[text, C, rodata, B, A]`�
 - **能同 task 用多个基址**：`F5` 是每个描述符自带的（ACU 自己写引擎寄存器
   `0x18`），所以同一 task 的不同段可以让各自 setup/fin 指向不同 GPR —— 前提是
   那些 GPR 在 blob 里被绑定到不同 memspace。
-- **GPR 数量规律**：n 个 memspace → GPR 用 **2..n+1**（n=4→`[2..5]`（2-buffer
+- **GPR 数量**：n 个 memspace 时 hbdk 用 **2..n+1**（n=4→`[2..5]`（2-buffer
   `[5,4,2,3]`）、n=5→`[2..6]`、n=6→`[2..7]`（VPU 6-memspace `pow/mod` 用
-  `regs=[7,6,5,4,2,3]`，多 reg7））。GprDesc 的 `reg` 是 u16、`F5.arg` 是
-  16-bit，编码无上限；硬件 GPR 文件上限待板测（GPR7 已验证存在；GPR8/9 未测）。
+  `regs=[7,6,5,4,2,3]`）），但 **GprDesc 的 `reg` 可绑定任意号**：板测 GPR 7..31
+  可用、0/1 结果错、3 保留（image）；F5.arg 是 16-bit。多 GPR 需模板原地 patch
+  （见 §8.1.1 第 5、6 条）。
 - **没有 DDR 偏移字段**：多 tile 描述符（如 `n151936` 的 150 个 B-setup）除本地
   `ADDR` 外字段完全相同（F0/F3/F4 是 shape/tile 描述）⇒ DDR 读指针由 DMA
   自增/硬件维护，不能靠改字段做“同基址+偏移”的两段。
 
-#### 8.1.1 板测（`tools/acu_gprprobe.py`，qwen i8 16×1024×1024，`test_tae_emit_probe`）
+#### 8.1.1 板测（`tools/acu_gprprobe.py`；模板 blob 原地 patch，F5 双 bank）
 
-变体在 image 的 ACU text 里改 F5（**bank0 `reg 0x18` 与 bank1 `reg 0x98` 都要改**，
-只改 bank0 会正好一半输出错）、在 blob 的 GprDesc 里改 `reg`：
+**实测表**（qwen i8 探针，`test_tae_emit_probe`，每个变体单独进程 + `timeout -k 2 20`）：
 
 | 变体 | 改动 | 结果 |
 |---|---|---|
-| `base` | 无 | **PASS** 0.236ms |
-| `swap_ab` | A/B 的 GprDesc `reg` 2↔4，setup F5 2↔4 | **PASS** ⇒ **F5 的值确实是 GPR 号、GprDesc 的 `reg` 被固件采用** |
-| `gprdesc_only` | 只把 A 的 GprDesc `reg` 2→7（F5 仍 2） | FAIL 16384/16384（不挂）⇒ GPR2 不再是 A 基址，`reg` 决定目标 GPR |
-| `f5_6` | F5 2→6（A 读 C 的基址） | FAIL 全错（不挂）⇒ F5 是真选择器，换号读到别的 buffer |
-| `neg_f5_7` | F5 2→7（GprDesc 无 reg7） | **挂死**（timeout 杀） |
-| `gpr7` / `gpr8` / `gpr9` | A 的 GprDesc `reg`→7/8/9 + F5→7/8/9 | **全部挂死** |
-| `gpr0` | A 的 GprDesc `reg`→0 + F5→0 | **挂死** |
-| `f5_3` | F5 2→3（image GPR） | **挂死** |
+| `base` | 无 | PASS 0.236ms |
+| `swap_ab` | A/B 的 GprDesc `reg` 2↔4 + setup F5 2↔4（双 bank） | **PASS** ⇒ F5 值=GPR 号、`reg` 被固件采用 |
+| `gprdesc_only` | 只改 A 的 GprDesc `reg` 2→7（F5 仍 2） | FAIL 全错不挂（GPR2 不再是 A 基址） |
+| `f5_6` | F5 2→6（双 bank） | FAIL 全错不挂（F5 是真选择器） |
+| `gpr7`（m16） | GprDesc reg 2→7 + F5 2→7 双 bank | **PASS 0.284ms**（16384/16384） |
+| `m1_qwentpl_gpr7` | m1：同改 | **PASS 0.283ms** |
+| `gpr8` / `gpr9`（m16） | GprDesc reg 2→8/9 + F5 2→8/9 双 bank | **PASS 0.281 / 0.282ms** |
+| `m1_gpr8` / `m1_gpr9` | m1：reg 2→8/9 + F5 2→8/9 双 bank | **PASS 0.279ms** |
+| `neg_f5_7` | F5 2→7 但无 GprDesc reg7 | 挂死 |
+| `f5_3` | F5 2→3（image，保留） | 挂死 |
 
-⇒ **ACU 的 F5 只认 2/4/5/6 这 4 个基址号；7/8/9/0/3 都会挂死**，即使把 GprDesc
-的 `reg` 改成 7 也一样。**同 task 内做第二套 A/B/C 基址（需 GPR 7/8/9）不可行**。
-退路：同 buffer 多段（背靠背 + S1/S2）、多次 launch，或（若可接受）只加 1 个
-buffer 用不了（GPR7 不可用）。
+**结论：**
 
-**注意**：`super_emit.build_blob()` 重建的 5-memspace blob（1288→1360B，footer
-第二字 0x9e402948→0x000c0024、secA 布局/额外 aux 表都不同）在板上**直接挂死**
-（`ms5_rebuilt`），所以本表里 `ms6_*` 的挂死**不能**归因于 memspace 数；要用
-重建 blob 必须先和 `blob_template_b64` 对齐并单独板测。
+1. **F5 两个 bank 都要改**：bank0 `reg 0x18` 与 bank1 `reg 0x98`（`reg|0x80`）。
+   只改 bank0 → 正好一半输出错（8192/16384）；只改 bank0 的 kernel 在板上
+   会挂死（superlayer 旧版 `_rewrite_args` 即如此，`test_tae_super` timeout）——
+   **此前“7/8/9 挂死”的主因就是只改了一个 bank + 在挂死探针后连跑**。
+2. **F5 = GPR 号，GprDesc 的 `reg` 决定目标 GPR**（swap_ab PASS / gprdesc_only FAIL /
+   f5_6 FAIL 三条互证）。
+3. **GPR 号不是上限 6**：模板 patch 上 7/8/9 全部 PASS；superlayer 的 relabel 扫描
+   （m1）给 GPR **7,8,9,10,11,12,15,16,20,31 全 PASS**（~0.283ms）；0/1 结果错；
+   **3 保留**（=image / `0xffff`）且 F5=3 挂死。
+4. **挂死会污染后续探针**：`neg_f5_7`/`f5_3` 这类非法 GPR 会挂；**一个探针挂死
+   （被 timeout 杀）后，同一 session 紧接着跑的探针也会挂**（我早先的 gpr7/8/9
+   误判即由此而来）。⇒ 每个变体单独进程 + timeout，挂死后该批不要再跑。
+5. **多 GPR / 多 memspace 走“捕获模板原地 patch”**，不要重建 secA：
+   - ≤6 GPR：qwen 的 detail 模板（560B，5 GPR）原地 patch `reg/type/value` 槽位；
+   - >6 GPR：VPU pow 6-GPR 模板（592B）+ 在 detail 尾部追加新 GPR 向量
+     （`u32 count` + count 个 `u32 uoffset→GprDesc`；GprDesc = `i32 soffset→原
+     GprDesc vtable` + `u8 type@+5` + `u16 reg@+6` + `u32 uoffset@+8→GprVal`；
+     GprVal = `i32 soffset→原 GprVal vtable` + `u32 value@+4`），再把 funccall f0
+     uoffset 指到新向量；section A/header/footer 按捕获布局重建并与之对齐。
+   - `super_emit.build_blob()` 早期“从零重建 secA”的 5-memspace 版本（1288→1360B，
+     footer 第二字 0x9e402948→0x000c0024、多 aux 表）在板上**直接挂死**
+     （`ms5_rebuilt`）——不要用重建 secA 的路径。
+6. **同 task 两段不同 A/B/C 已板测 PASS**（superlayer `super_two`）：8 GPR
+   （A0=2, B0=4, C0=6, ro=5, A1=7, B1=8, C1=9），两段 TAE bit-exact 0.198ms。
+   ⇒ 一个 task 内用 GprDesc 绑定 7/8/9 给第二段的 A/B/C 可行。
 
 ---
 
