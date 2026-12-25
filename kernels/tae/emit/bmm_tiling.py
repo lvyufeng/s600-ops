@@ -225,16 +225,140 @@ class BmmModel:
             c += 1
         assert c == len(self.B_setup)
 
+    # ---- device-int8 (1-term / 2-term) layouts ----
+    # Physical head permutation for QK A/C: pair Q heads of adjacent KV
+    # heads so each chunk's two slots may share one adjacent B pair.
+    QK_PERM = [0, 2, 1, 3, 4, 6, 5, 7, 8, 10, 9, 11, 12, 14, 13, 15]
+
+    def i8_layout(self, terms):
+        """Return dict describing physical buffers and chunk CMD tables.
+
+        terms=2: 3-product hi/lo (o0=Qh*Kh, o1=Qh*Kl, o2=Ql*Kh)
+        terms=1: single int8 product
+        """
+        assert terms in (1, 2)
+        d = dict(kind=self.kind, terms=terms, M=self.M, K=self.K, N=self.N,
+                 A_chunks=[], B_chunks=[], C_chunks=[])
+        if self.kind == 'qk':
+            # A chunks 24 (2 slots each); B chunks 24 (2 slots each);
+            # FIN chunks 24 (2 slots each)
+            for c in range(24):
+                i, r = divmod(c, 3)
+                j = i // 2
+                if terms == 2:
+                    a = 0x80 * i if r < 2 else 0x400 + 0x80 * i
+                    b = 0x800 + 0x200 * j if r == 1 else 0x200 * j
+                    if r == 0:
+                        cc = 0x100 * i
+                    elif r == 1:
+                        cc = 0x800 + 0x100 * i
+                    else:
+                        cc = 0x1000 + 0x100 * i
+                else:
+                    a = 0x80 * i
+                    b = 0x200 * j
+                    cc = 0x100 * i
+                d['A_chunks'].append(a)
+                d['B_chunks'].append(b)
+                d['C_chunks'].append(cc)
+            if terms == 2:
+                d.update(A_slots=32, B_slots=16, C_slots=48,
+                         A_bytes=32 * self.A_slot,
+                         B_bytes=16 * self.B_slot,
+                         C_bytes=48 * self.C_slot)
+                d['c_map'] = [[t * 16 + self.QK_PERM.index(h)
+                               for t in range(3)] for h in range(16)]
+            else:
+                d.update(A_slots=16, B_slots=8, C_slots=16,
+                         A_bytes=16 * self.A_slot,
+                         B_bytes=8 * self.B_slot,
+                         C_bytes=16 * self.C_slot)
+                d['c_map'] = [[self.QK_PERM.index(h)] for h in range(16)]
+            d['perm'] = list(self.QK_PERM)
+            d['ac_map'] = None
+        else:
+            # PV: A chunks 8 x 6 slots, B chunks 48 x 1 slot,
+            # FIN chunks 48 x 1 slot.
+            for c in range(8):
+                d['A_chunks'].append(0xc0 * c)
+            for s in range(48):
+                h, t = divmod(s, 3)
+                g = h // 2
+                if terms == 2:
+                    phys = (8 + g) if t == 1 else g
+                    d['B_chunks'].append(0x100 * phys)
+                    d['C_chunks'].append(0x100 * s)
+                else:
+                    d['B_chunks'].append(0x100 * g)
+                    d['C_chunks'].append(0x100 * (s // 3))
+            if terms == 2:
+                d.update(A_slots=48, B_slots=16, C_slots=48,
+                         A_bytes=48 * self.A_slot,
+                         B_bytes=16 * self.B_slot,
+                         C_bytes=48 * self.C_slot)
+                d['c_map'] = [[s + t for t in range(3)]
+                              for s in range(0, 48, 3)]
+            else:
+                d.update(A_slots=48, B_slots=8, C_slots=16,
+                         A_bytes=48 * self.A_slot,
+                         B_bytes=8 * self.B_slot,
+                         C_bytes=16 * self.C_slot)
+                d['c_map'] = [[h] for h in range(16)]
+            d['perm'] = list(range(16))
+            d['ac_map'] = None
+        assert len(d['A_chunks']) == len(self.A_setup), \
+            'A chunk count %d vs %d' % (len(d['A_chunks']),
+                                        len(self.A_setup))
+        assert len(d['B_chunks']) == len(self.B_setup), \
+            'B chunk count %d vs %d' % (len(d['B_chunks']),
+                                        len(self.B_setup))
+        assert len(d['C_chunks']) == len(self.fin), \
+            'C chunk count %d vs %d' % (len(d['C_chunks']), len(self.fin))
+        # sanity: all offsets inside the physical buffer
+        for arr, stride, total in (
+                (d['A_chunks'], self.A_chunk, d['A_bytes']),
+                (d['B_chunks'], self.B_chunk, d['B_bytes']),
+                (d['C_chunks'], self.C_slot * self.n_fin_slots, d['C_bytes'])):
+            for cmd in arr:
+                assert cmd * CMD_STRIDE_BYTES + stride <= total, \
+                    '%s chunk 0x%x outside %d' % (self.kind, cmd, total)
+        return d
+
+    def i8_kernel_name(self, terms):
+        return ('tae_bmm_i8_%dterm_%s_m16_k%d_n%d'
+                % (terms, self.kind, self.K, self.N))
+
     # ---- patch / emit ----
     def build(self, mode='gqa24'):
         """Return (ir_dict, patches, ops) for mode 'base'/'gqa24'."""
-        if mode not in ('base', 'gqa24'):
+        if mode not in ('base', 'gqa24', 'i8_1term', 'i8_2term'):
             raise ValueError(mode)
         ir = self.ir
         ins = [[gen_tae.resolve(imm, ir) & 0xffffffff, op & 0xffffffff]
                for imm, op in ir['acu_text']['ins']]
         blob = bytearray(ir['blob'])
         if mode == 'base':
+            return ir, ins, blob
+        if mode in ('i8_1term', 'i8_2term'):
+            terms = 1 if mode == 'i8_1term' else 2
+            lay = self.i8_layout(terms)
+            for o, cmd in zip(self.A_setup, lay['A_chunks']):
+                ins[o['idx']][0] = cmd
+            for o, cmd in zip(self.B_setup, lay['B_chunks']):
+                ins[o['idx']][0] = cmd
+            for (idx, _old), cmd in zip(self.fin, lay['C_chunks']):
+                ins[idx][0] = cmd
+            # blob size fields: A@0xe0, B@0x138, C@0x1e8
+            assert struct.unpack_from('<I', blob, 0xe0)[0] == \
+                self.total_A, '%s A size field mismatch' % self.name48
+            assert struct.unpack_from('<I', blob, 0x138)[0] == \
+                self.total_B, '%s B size field mismatch' % self.name48
+            assert struct.unpack_from('<I', blob, 0x1e8)[0] == \
+                self.total_C, '%s C size field mismatch' % self.name48
+            struct.pack_into('<I', blob, 0xe0, lay['A_bytes'])
+            struct.pack_into('<I', blob, 0x138, lay['B_bytes'])
+            struct.pack_into('<I', blob, 0x1e8, lay['C_bytes'])
+            self._i8_layout = lay
             return ir, ins, blob
         self.check_perm()
         for o in self.B_setup:
@@ -270,8 +394,12 @@ class BmmModel:
             f.write(img)
         with open(os.path.join(out, 'blob.bin'), 'wb') as f:
             f.write(bytes(blob))
-        name = ('tae_bmm48_' if mode == 'base' else 'tae_bmm24_') + \
-            ('m16_k128_n64' if self.kind == 'qk' else 'm16_k64_n128')
+        if mode in ('i8_1term', 'i8_2term'):
+            name = self.i8_kernel_name(
+                1 if mode == 'i8_1term' else 2)
+        else:
+            name = ('tae_bmm48_' if mode == 'base' else 'tae_bmm24_') + \
+                ('m16_k128_n64' if self.kind == 'qk' else 'm16_k64_n128')
         with open(os.path.join(out, 'meta.txt'), 'w') as f:
             f.write('name %s\n' % name)
             f.write('kind %s\n' % self.kind)
@@ -299,6 +427,11 @@ class BmmModel:
         return name, len(img), len(blob)
 
     def buf_sizes(self, mode):
+        if mode in ('i8_1term', 'i8_2term'):
+            terms = 1 if mode == 'i8_1term' else 2
+            lay = self.i8_layout(terms)
+            return {0: lay['B_bytes'], 1: lay['A_bytes'],
+                    2: lay['C_bytes']}
         return {0: (self.total_B if mode == 'base' else 24 * self.B_slot),
                 1: self.total_A, 2: self.total_C}
 
@@ -663,12 +796,275 @@ def emit_c(check=False):
               (k['name'], k['image_len'], len(k['high_lz']), 24 * k['K'] * k['N']))
 
 
+
+BMM_I8_HEADER = """/* Device-int8 GQA bmm kernels (generated by
+ * kernels/tae/emit/bmm_tiling.py --emit-i8-c).
+ *
+ * Four kernels, all ACU-only single launches, A/B/C device int8/f32, no host
+ * upload of tensor data:
+ *   1) 2-term QK: tae_bmm_i8_2term_qk_m16_k128_n64
+ *        A [2][16][M][128]  int8  (hi section 0..15, lo 16..31; head order p)
+ *        B [nblk][2][8][128][64] int8 K^T (hi 0..7, lo 8..15; key pad 0)
+ *        C [nblk][3][16][M][64] f32 (o0=Qh*Kh, o1=Qh*Kl, o2=Ql*Kh; head p)
+ *   2) 2-term PV: tae_bmm_i8_2term_pv_m16_k64_n128
+ *        A [nblk][48][M][64] int8 logical 3h+t (P hi, hi, lo)
+ *        B [nblk][2][8][64][128] int8 (V hi 0..7, lo 8..15; rows>=L zero)
+ *        C [nblk][48][M][128] f32 logical 3h+t
+ *   3) 1-term QK: tae_bmm_i8_1term_qk_m16_k128_n64
+ *        A [16][M][128] int8 (head order p), B [nblk][8][128][64] K^T,
+ *        C [nblk][16][M][64] f32 (head order p)
+ *   4) 1-term PV: tae_bmm_i8_1term_pv_m16_k64_n128
+ *        A [nblk][48][M][64] int8 (each head's 3 slots = P),
+ *        B [nblk][8][64][128] int8 V, C [nblk][16][M][128] f32 (per head)
+ *
+ * Head order p = [0,2,1,3,4,6,5,7,8,10,9,11,12,14,13,15] (swap 1<->2 in each
+ * 4-head group; QK only; PV uses natural order).  It is its own inverse.
+ * All A/B/C base pointers are single device allocations (memspaces A/B/C);
+ * hi and lo are sections of the same allocation.  Runtime patch table is the
+ * same 26 entries as the bmm48/bmm24 kernels; B/A/C sizes are in the blob at
+ * 0x138 / 0xe0 / 0x1e8.  Multi-block: pass base + blk*block_stride per call
+ * (A_block_stride is 0 for QK, A_bytes for PV).
+ *
+ * The data file is a separate translation unit; reference
+ * s600__tae_bmm_i8_shapes from tae so the static archive pulls it in.
+ */
+#ifndef S600_TAE_BMM_I8_INTERNAL_H
+#define S600_TAE_BMM_I8_INTERNAL_H
+
+#include "s600ops.h"
+
+typedef struct {
+    int terms;                 /* 1 or 2 */
+    int kind;                  /* 0 = QK, 1 = PV */
+    int M, K, N;               /* kernel dims (M=16,K=128/64,N=64/128) */
+    const s600_kernel_t *kernel;
+    int A_slots, B_slots, C_slots;      /* physical slots per 64-key block */
+    unsigned A_bytes, B_bytes, C_bytes; /* physical bytes per 64-key block */
+    unsigned A_block_stride;   /* 0 for QK (Q independent of key block) */
+    unsigned B_block_stride;
+    unsigned C_block_stride;
+    const int16_t (*c_slots)[3]; /* [head][t] -> C slot (t < terms) */
+    const uint8_t *perm;       /* 16-byte A/C head order (QK p; PV identity) */
+} s600_tae_bmm_i8_shape_t;
+
+/* Order: [0]=2term QK, [1]=2term PV, [2]=1term QK, [3]=1term PV. */
+extern const s600_tae_bmm_i8_shape_t s600__tae_bmm_i8_shapes[];
+extern const int s600__tae_bmm_i8_nshapes;
+
+extern const int16_t s600__tae_bmm_i8_qk2_cmap[16][3];
+extern const int16_t s600__tae_bmm_i8_pv2_cmap[16][3];
+extern const int16_t s600__tae_bmm_i8_qk1_cmap[16][3];
+extern const int16_t s600__tae_bmm_i8_pv1_cmap[16][3];
+extern const uint8_t s600__tae_bmm_i8_qk_perm[16];
+extern const uint8_t s600__tae_bmm_i8_pv_perm[16];
+
+/* Idempotent; also called by the generated constructor. */
+void s600__tae_bmm_i8_init_static(void);
+
+#endif /* S600_TAE_BMM_I8_INTERNAL_H */
+"""
+
+
+def i8_model_json():
+    out = {'note': 'device-int8 1-term/2-term GQA bmm physical layouts',
+           'head_perm_qk': BmmModel.QK_PERM,
+           'kernels': []}
+    for terms in (2, 1):
+        for kind in ('qk', 'pv'):
+            m = BmmModel(kind)
+            name = m.i8_kernel_name(terms)
+            lay = m.i8_layout(terms)
+            cmap = []
+            for h in range(16):
+                row = list(lay['c_map'][h])
+                row += [-1] * (3 - len(row))
+                cmap.append(row)
+            out['kernels'].append(dict(
+                name=name, terms=terms, kind=kind, M=m.M, K=m.K, N=m.N,
+                A_slots=lay['A_slots'], B_slots=lay['B_slots'],
+                C_slots=lay['C_slots'], A_bytes=lay['A_bytes'],
+                B_bytes=lay['B_bytes'], C_bytes=lay['C_bytes'],
+                A_block_stride=0 if kind == 'qk' else lay['A_bytes'],
+                B_block_stride=lay['B_bytes'],
+                C_block_stride=lay['C_bytes'],
+                c_slots=cmap, perm=list(m.QK_PERM if kind == 'qk'
+                                        else range(16))))
+    return out
+
+
+def emit_c_i8(check=False):
+    """Emit src/tae/tae_bmm_i8_data.c and tae_bmm_i8_internal.h."""
+    import json
+    out = []
+    w = out.append
+    kernels = []
+    for terms in (2, 1):
+        for kind in ('qk', 'pv'):
+            m = BmmModel(kind)
+            mode = 'i8_2term' if terms == 2 else 'i8_1term'
+            ir, ins, blob = m.build(mode)
+            lay = m.i8_layout(terms)
+            img = bytearray(m.build_image(ins, blob))
+            ro = ir['rodata']
+            ro_off, ro_len = ro['addr'], ro['channels'] * 16
+            q_fill = bytes(img[ro_off:ro_off + ro_len])
+            img[ro_off:ro_off + ro_len] = b'\x00' * ro_len
+            high = bytes(img[LOW_LEN:])
+            high_lz = gen_tae.lz4_compress(high)
+            if check:
+                back = gen_tae.lz4_decompress(high_lz, len(high))
+                assert back == high, 'lz4 roundtrip failed for %s' % mode
+                sim = bytearray(LOW_LEN) + bytearray(back)
+                sim[ro_off:ro_off + ro_len] = q_fill
+                ref = m.build_image(ins, blob)
+                assert bytes(sim) == ref, 'emit-c image mismatch %s' % mode
+            cmap = []
+            for h in range(16):
+                row = list(lay['c_map'][h]) + [-1] * (3 - len(lay['c_map'][h]))
+                cmap.append(row)
+            perm = list(BmmModel.QK_PERM if kind == 'qk' else range(16))
+            kernels.append(dict(
+                name=m.i8_kernel_name(terms), terms=terms, kind=kind,
+                M=m.M, K=m.K, N=m.N, blob=bytes(blob), high_lz=high_lz,
+                image_len=len(img), bufs=[
+                    (0, lay['B_bytes'], 1), (1, lay['A_bytes'], 1),
+                    (2, lay['C_bytes'], 2)],
+                patches=list(ir['patches']), rel=gen_tae.relocs_from_ir(ir),
+                ro_off=ro_off, channels=ro['channels'], q=ro['q'],
+                lay=lay, cmap=cmap, perm=perm))
+    w('/* Generated by kernels/tae/emit/bmm_tiling.py --emit-i8-c.  Do not edit. */')
+    w('#include "tae_bmm_i8_internal.h"')
+    w('#include "tae_bmm_internal.h"')
+    w('#include "tae_internal.h"')
+    w('#include <stdint.h>')
+    w('#include <string.h>')
+    w('')
+    w('#define S600_TAE_I8_LOW_LEN 0x0a0000u')
+    w('')
+    for k in kernels:
+        b = k['name']
+        w('/* %s: terms=%d kind=%s %dx%dx%d  A=%u B=%u C=%u bytes */'
+          % (b, k['terms'], k['kind'], k['M'], k['K'], k['N'],
+             k['bufs'][1][1], k['bufs'][0][1], k['bufs'][2][1]))
+        w('static const uint8_t blob_%s[] = {' % b)
+        for i in range(0, len(k['blob']), 16):
+            w('    ' + ', '.join('0x%02x' % x for x in k['blob'][i:i + 16])
+              + ',')
+        w('};')
+        w('static const uint8_t high_%s[] = {' % b)
+        for i in range(0, len(k['high_lz']), 16):
+            w('    ' + ', '.join('0x%02x' % x
+                                 for x in k['high_lz'][i:i + 16]) + ',')
+        w('};')
+        w('static const s600_buf_desc_t bufs_%s[] = {' % b)
+        for idx, sz, usage in k['bufs']:
+            w('    { .idx = %uu, .size = %dull, .usage = %d },'
+              % (idx, sz, usage))
+        w('};')
+        w('static const s600_patch_t patches_%s[] = {' % b)
+        for kind, off, buf, delta in k['patches']:
+            w('    { .kind = %uu, .off = %uu, .buf = %d, .delta = %dull },'
+              % (kind, off, buf, delta))
+        w('};')
+        w('static uint8_t img_%s[%d] __attribute__((aligned(64)));'
+          % (b, k['image_len']))
+        w('static const uint32_t q_%s[4] = { %s };'
+          % (b, ', '.join('0x%08xu' % struct.unpack('<I',
+              struct.pack('<f', x))[0] for x in k['q'])))
+        w('static const s600_kernel_t kern_%s = {' % b)
+        w('    .name = "tae_%s",' % b)
+        w('    .blob = blob_%s, .blob_len = sizeof(blob_%s),' % (b, b))
+        w('    .image = img_%s, .image_len = sizeof(img_%s),' % (b, b))
+        w('    .bufs = bufs_%s, .nbufs = 3,' % b)
+        w('    .patches = patches_%s, .npatches = %d,'
+          % (b, len(k['patches'])))
+        w('    .reloc = 0, .nreloc = 0,')
+        w('};')
+        w('')
+    for key, sel in (('qk2', (2, 'qk')), ('pv2', (2, 'pv')),
+                     ('qk1', (1, 'qk')), ('pv1', (1, 'pv'))):
+        k = next(x for x in kernels
+                 if x['terms'] == sel[0] and x['kind'] == sel[1])
+        w('const int16_t s600__tae_bmm_i8_%s_cmap[16][3] = {' % key)
+        for i in range(0, 16, 4):
+            w('    ' + ', '.join('{ %d, %d, %d }' % tuple(k['cmap'][j])
+                                 for j in range(i, i + 4)) + ',')
+        w('};')
+    w('const uint8_t s600__tae_bmm_i8_qk_perm[16] = { %s };'
+      % ', '.join(str(x) for x in BmmModel.QK_PERM))
+    w('const uint8_t s600__tae_bmm_i8_pv_perm[16] = { %s };'
+      % ', '.join(str(x) for x in range(16)))
+    w('')
+    w('const s600_tae_bmm_i8_shape_t s600__tae_bmm_i8_shapes[] = {')
+    for k in kernels:
+        b = k['name']
+        cmapname = 's600__tae_bmm_i8_%s%s_cmap' % (
+            k['kind'], '2' if k['terms'] == 2 else '1')
+        permname = ('s600__tae_bmm_i8_qk_perm' if k['kind'] == 'qk'
+                    else 's600__tae_bmm_i8_pv_perm')
+        w('    { %d, %d, %d, %d, %d, &kern_%s, %d, %d, %d, %u, %u, %u, %u, %u, %u, %s, %s },'
+          % (k['terms'], 0 if k['kind'] == 'qk' else 1, k['M'], k['K'],
+             k['N'], b, k['lay']['A_slots'], k['lay']['B_slots'],
+             k['lay']['C_slots'], k['lay']['A_bytes'],
+             k['lay']['B_bytes'], k['lay']['C_bytes'],
+             0 if k['kind'] == 'qk' else k['lay']['A_bytes'],
+             k['lay']['B_bytes'], k['lay']['C_bytes'],
+             cmapname, permname))
+    w('};')
+    w('const int s600__tae_bmm_i8_nshapes =')
+    w('    (int)(sizeof(s600__tae_bmm_i8_shapes) / '
+      'sizeof(s600__tae_bmm_i8_shapes[0]));')
+    w('')
+    w('void s600__tae_bmm_i8_init_static(void)')
+    w('{')
+    w('    static int ready;')
+    w('    if (ready)')
+    w('        return;')
+    w('    ready = 1;')
+    for k in kernels:
+        b = k['name']
+        w('    if (s600__tae_lz4_decompress(high_%s, sizeof(high_%s),'
+          % (b, b))
+        w('                                img_%s + S600_TAE_I8_LOW_LEN,' % b)
+        w('                                sizeof(img_%s) - S600_TAE_I8_LOW_LEN) == 0) {'
+          % b)
+        w('        uint8_t *p = img_%s + %du;' % (b, k['ro_off']))
+        w('        size_t i;')
+        w('        for (i = 0; i < %du; ++i)' % k['channels'])
+        w('            memcpy(p + i * 16u, q_%s, 16u);' % b)
+        w('    }')
+    w('}')
+    w('')
+    w('static void __attribute__((constructor)) s600__tae_bmm_i8_ctor(void)')
+    w('{')
+    w('    s600__tae_bmm_i8_init_static();')
+    w('}')
+    w('')
+    path = os.path.join(ROOT, 'src', 'tae', 'tae_bmm_i8_data.c')
+    txt = '\n'.join(out)
+    with open(path, 'w') as f:
+        f.write(txt)
+    hpath = os.path.join(ROOT, 'src', 'tae', 'tae_bmm_i8_internal.h')
+    with open(hpath, 'w') as f:
+        f.write(BMM_I8_HEADER)
+    jpath = os.path.join(HERE, 'bmm_i8_model.json')
+    with open(jpath, 'w') as f:
+        json.dump(i8_model_json(), f, indent=1)
+    print('wrote %s (%d bytes), %s, %s'
+          % (path, len(txt), hpath, jpath))
+    for k in kernels:
+        print('  %-32s img=%d high_lz=%d B=%u A=%u C=%u'
+              % (k['name'], k['image_len'], len(k['high_lz']),
+                 k['bufs'][0][1], k['bufs'][1][1], k['bufs'][2][1]))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--shape', choices=['qk', 'pv'])
-    ap.add_argument('--mode', choices=['base', 'gqa24'], default='gqa24')
+    ap.add_argument('--mode', choices=['base', 'gqa24', 'i8_1term', 'i8_2term'], default='gqa24')
     ap.add_argument('--out-dir')
     ap.add_argument('--emit-c', action='store_true')
+    ap.add_argument('--emit-i8-c', action='store_true')
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--list', action='store_true')
     args = ap.parse_args(argv)
@@ -689,6 +1085,9 @@ def main(argv=None):
         return 0
     if args.emit_c:
         emit_c(check=args.check)
+        return 0
+    if args.emit_i8_c:
+        emit_c_i8(check=True)
         return 0
     if not args.shape or not args.out_dir:
         ap.error('--shape and --out-dir required (or --emit-c/--check/--list)')
