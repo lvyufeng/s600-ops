@@ -163,3 +163,41 @@ task2_28/
 - **校验**：`layer_0/*.bin` 与板测用的 `data/in_5..12.bin` **md5 完全一致**（即上表数字就是在这些文件上跑出来的）。
 - 使用约定：FD 为 13 个 FD 可见 buffer 传 device 指针（`x`=state+0、`h`=state+2048；权重/ro 从 `layer_<i>/` 加载；内部 9 个 buffer 分配后传指针即可）；每层只换 `layer_<i>/`，image/blob/meta/bufnames 共享。
 - 导出：`nice -n 19 python3 export_task2_layers.py --out OUT --shared SHARED`（28 层 1.9s；`--layers 0` 可只出单层）。
+
+---
+
+## 10. 跨进程非确定性/越界读排查（第 4 轮）
+
+### 10.1 结论速览
+1. **真实根因（已修）：旧 rmsnorm f32 body（`rmsnorm_gen.gen_body_f32(1024, True)`）越界读**。它用 cross-call 负偏移/L1 scratch，在 call0 读取声明的 A/B buffer 之外（lead 观测到的 C 跨进程变体 `01b71d18/851fed44` 恰是 `next_in_ln_w` tail 被扰动的特征）。改用 isa2 的 **`gen_body_f32_row2(1024)`**（所有 load 都在 [0,2048) 内、每个 call 只写自己 1KB 半区）后：
+   - `~/super5` 完整 16 段（真实 layer0）自测 **0.657 ms/task**（5 iters），`cmp_task2.py` **PASS**，数值与之前完全一致（G/U 1.28e-5/1.48e-5、X1 6.79e-5、D 1.31e-5、x2 2.70e-3、hnext 3.03e-3；FP32 0.0308/0.0679/0.0844/0.0426/0.0483）。
+   - C 独立测试（`test_tae_real_layer`，加锁串行，每次 1 iter）在 `~/tmp_t2r2`（row2 版）上：**20/20** `fc28fe3c/85a3b5bb`（旧 canonical）。
+2. **诊断脚本的两大假象（之前所有 "flaky" 论断需以此为准重估）**：
+   - Python 脚本里 `bufs[idx].copy_(torch.from_numpy(...))` 是异步的，紧接原始 C `s600_super_run_c()` 会竞态 → 必须在 copy 后 `torch.flagos.synchronize()`；建议用 C 测试或带 sync 的脚本。
+   - 并发跑 BPU 会互相污染 → 板端所有 BPU 测试必须 `~/bpu_lock.sh` 串行。
+   - 重新用 **C 独立工具** `tests/test_super_tailscan.c`（新增；每 buffer 分配 `2*PAD+8192` 尾、可填 tail/prefix 模式、3–6 次 base 复跑对比全 buffer）扫描 row2 版：**没有可复现的 tail/prefix 依赖**。之前报告的 ro_*(+16..128B)/Aq(+32)/ACT16(+1024)/post_ln_w 等依赖，在可靠 harness 下不再出现（是异步副本 + 偶发 flake 的假象）。判定：声明的 buffer 尺寸无需 padding，ro 走 buffer 无需额外补零。
+3. **仍未完全消除的残余：约 10%（C 独立测试 9/10~5/6 偶发）的非 canonical 变体**，变化 buffer 集合为 `{1,2,13,14,15,17,18,19,20,21}`（即 x2/h/A_act/D/D16/G/U/G16/U16/ACT16；X1 及之前都不变）→ 分叉点在 **rmsnorm1/quant(h2)/gate/up** 之间，属于 **段间/引擎间时序竞态**（isa2 最小复现 `t2_q11c`：2 个 VPU 段 quant packed3072→cast D，无 TAE，14/20~30/30 波动，证明 VPU→VPU 依赖也偶发）。已试方案均**未**根治：
+   - `SUPER_SYNC=all`（每段后 S1={1,4,0x4000,0x10000}，`super_emit` 中实现）：结果变为 `fb83d942/f19264e1`（**数值变了 → 不能默认开**）。
+   - `SUPER_SYNC=vpu`（仅 VPU 段后 S1）：canonical 不变，但 12 次里仍 1 次变体（01b71d18），且耗时抖动增大到 0.79–1.40ms。
+   - `SUPER_SYNC=s4` / `s4vpu`（剥掉每个 VPU 段尾部 S4={0x400,0x800,0x4000000,0x8000000}，全程序末尾统一加一次 S4，±段后 S1）：仍分别 1/12、2/12 变体；耗时无改善。→ 均已留在 `super_emit.py` 作为实验开关，**默认关闭**（`SUPER_SYNC=""`）。
+   - 结论：需要真正的 VPU 完成/写回等待语义（VPU-slot wait / SYNC triple 或正确的 finish flag 位置），建议由熟悉 ACU ISA 的 isa2/llc-isa 跟进；`t2_q11c` 是最小验证用例。
+4. **交付**：`~/super6/task2_28_fix/`（312MB，28 层 + 共享 image/blob/meta/bufnames）：
+   - `image.bin` **5cd81512** (327,680B，row2 rmsnorm) / `blob.bin` 3d1c72c5 (5,112B) / `meta.txt` 775c9acd (3,482B；ro_off/reloc 随 row2 模板尺寸更新) / `bufnames.json` ccf2638c (1,502B)
+   - `layer_0..27/` 权重/ro 文件与 `task2_28/` 完全相同（`layer_0`: Wo 50536dae / Wg fdef1189 / Wu b10eb8c0 / Wd 22ead767 / ro_o 65885374 / ro_g dd53aaa1 / ro_u 49e773a2 / ro_d 1a0eee13）。
+   - 旧 `~/super6/task2_28/` 保留（旧 image 3fc6da62，仅 rmsnorm 模板不同）。
+   - 说明：row2 修复了真实越界读（旧 rmsnorm）；残余 ~10% 段间竞态与 buffer 尺寸/内容契约无关，不因加 padding 而改变。
+
+### 10.2 工具/改动清单（未 commit）
+- `kernels/own/rmsnorm_gen.py`：isa2 的 `gen_body_f32_row2(1024)`（+helper）；`build_super_model.py` 已切换到它（isa2 改，未 commit）。
+- `kernels/tae/emit/build_super_model.py`：我加的 `T2_STOP`/`T2_ONLY` 调试环境变量（截取前 k 段/指定段）。
+- `kernels/tae/emit/super_emit.py`：`SUPER_SYNC` 实验开关（`all|vpu|s4|s4vpu|s4all`，默认空=原行为）；另有 `tests/test_super_tailscan.c`（新的 C 端 tail/prefix 扫描工具，编译：`gcc -O2 -I~/s600-ops/include -o test_super_tailscan test_super_tailscan.c ~/s600-ops/libs600ops.a -L/usr/hobot/lib -lbpu -Wl,-rpath,/usr/hobot/lib -lm -pthread`）。
+- `kernels/tae/emit/super_sim/task2_meta.txt`、`task2_bufnames.json`：同步为 row2 最终版。
+- 测试卫生：**所有板端测试用 `~/bpu_lock.sh` 串行；Python harness 必须在 `copy_` 后、`run` 前后加 `torch.flagos.synchronize()`；优先级：C 工具 > 同步后的 Python**。
+
+### 10.3 追加（与 isa2 对齐后的实验开关与待验证项）
+- **packed text 尾部**：`load_vpu_packed` 的 text 末尾 = S4(op688-691) + 12 条全 0 padding（共 704 指令/5632B）；`load_vpu`(bin512/1024) = 692 指令，S4 后无 padding；`load_vpu_single` 末尾只有 `fc000000 imm=0x100`、无 S4。所以"剥 S4"必须同时截掉后面全 0 padding（的 `SUPER_SINGLE_S4=1` 已按此实现，替换了我早先只删 4 条的 `s4/s4vpu` 模式）。
+- **`SUPER_SLOT`（段尾重复 VPU-slot wait triple）实验：HANG，已回退。**
+  - 曾构建 `slotA`（单 S4 + 每 VPU 段尾追加 triple，image 68d24515）/ `slotB`（+`SUPER_SYNC=vpu`，image a1ac3037）。isa2 上板：两者 `test_tae_real_layer` 都**超时无输出**（hang）。
+  - 原因：我把 triple 第 3 条 imm 写成了 0；native 是 `f8f00008 imm=8`。isa2 改成 imm=8 重建 `slotA2/slotB2`（md5 a1a884d4/2fac719f）**仍 hang** → 结论：**段尾（S1/S4 之后）重复 slot-wait triple 本身会等死**；不要再用 `SUPER_SLOT`。
+  - 处理：`SUPER_SLOT` 与早先 `SUPER_SYNC=s4/s4vpu/s4all`（只删 4 条、未处理 packed 0-padding 的旧实验）已从 `super_emit.py` 删除；**默认构建与交付 `task2_28_fix` 完全一致**（重建校验 image `5cd81512` / blob `3d1c72c5` / meta `775c9acd`）。`super_emit.py` 剩余改动仅为 `SUPER_SYNC=all|vpu`（默认关；`all` 会改数值，勿默认开）+ isa2 的 `SUPER_SINGLE_S4`。
+  - 剩余方向（未做）：只在**最后一个 VPU 调用后**保留 native 双 triple（`fc000010/0x40000000`+`f840201d`+`f8f00008`），或改 native hybrid 的排布；`t2_q11c` 是最小验证用例。

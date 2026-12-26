@@ -28,6 +28,7 @@ IADD, IMAX, IMIN, IMUL, ISUB, IAND, IOR, IXOR, IASHR, ISHL, ISHR = (
     0x00, 0x08, 0x0C, 0x10, 0x14, 0x42, 0x44, 0x46, 0x4A, 0x4C, 0x4E)
 # U[] (shape cmd 0xF0016000+4k) indices for bin shapes
 U_ZERO, U_S7, U_S3F, U_S2, U_M1, U_S80 = 0, 1, 2, 3, 11, 12
+U_S1 = 7                     # U[7] == 1 (default U-reg table)
 
 EPS_F16 = 0x0400          # 2^-14 (smallest normal f16) ~6.1e-5
 INVD = {128: 0x2000,      # 2^-7
@@ -471,9 +472,9 @@ def f32_mask(e):
     e.em(A.mov3(25, 29, 0), 4)
 
 
-def f32_row_sum(e, off):
+def f32_row_sum(e, off, addr=1):
     """v28 = sum_{i<128} x[i]^2 (f32) for the row at stream-A word off."""
-    e.em(LD(0, 8, 1, off), 8)
+    e.em(LD(0, 8, addr, off), 8)
     cvt(e, CVT16, 16, 8)                     # E = even lanes
     em_shr16(e, 8)                           # x >>= 16
     cvt(e, CVT16, 17, 8)                     # O = odd lanes
@@ -549,6 +550,76 @@ def gen_body_f32(D, cross_call):
     # scale
     for k in range(nch):
         f32_scale_row(e, off(k), off(k), cross_call)
+    return e.b
+
+
+def _shl_n(e, reg, n, gap=2):
+    """reg <<= n using default U shifts (7 at U[1], 2 at U[3], 1 at U[7])."""
+    for step, uidx in ((7, 1), (2, 3), (1, 7)):
+        while n >= step:
+            e.em(IC(ISHL, reg, reg, uidx, 0), gap)
+            n -= step
+
+
+def f32_scale_calc(e, ax, bx, off, outreg):
+    """Packed f16 y = x*rstd*w for one 128-element chunk; uses v8..v10,16..21."""
+    e.em(LD(0, 8, ax, off), 8)
+    cvt(e, CVT16, 16, 8)
+    em_shr16(e, 8)
+    cvt(e, CVT16, 17, 8)
+    e.em(LD(0, 9, bx, off), 8)
+    cvt(e, CVT16, 18, 9)
+    em_shr16(e, 9)
+    cvt(e, CVT16, 19, 9)
+    f32op(e, 'mul', 16, 16, 30)
+    f32op(e, 'mul', 16, 16, 18)
+    f32op(e, 'mul', 17, 17, 30)
+    f32op(e, 'mul', 17, 17, 19)
+    cvt(e, CVT32, outreg, 16)
+    cvt(e, CVT32, 21, 17)
+    em_shl16(e, 21)
+    e.em(I(IOR, outreg, outreg, 21), 4)
+
+
+def gen_body_f32_row2(D=1024):
+    """Safe 2-call (bin512) rmsnorm for D=1024 f16 with NO out-of-buffer I/O.
+
+    Every call computes the full row from L1 bases p0/q0 = stream base + 4*lane
+    (v1 - call_base, v5 - call_base) and p1/q1 = p0+1024, i.e. all loads stay
+    inside [0, 2048) of the declared A/B buffers.  It then writes only its own
+    1 KB half (call0 = first half, call1 = second half) via the normal C port
+    store at off 0..192 words, so no ST wraps into the other call's slice.
+    """
+    assert D == 1024
+    e = B()
+    f32_consts(e, D)
+    f32_mask(e)                                 # v24 = 0/-1 (odd call), v25 = ~v24
+    # call_base = v1 & ~0x3FF (broadcast), p0=4*lane, q0=4*lane, p1/q1=+1024
+    e.em(IC(IADD, 22, 20, U_M1, 0), 4)          # v22 = -1
+    _shl_n(e, 22, 10)                           # 0xFFFFFC00
+    e.em(I(IAND, 23, 1, 22, 0), 4)              # v23 = call_base
+    e.em(I(ISUB, 22, 1, 23, 0), 6)              # v22 = p0 (A base + 4*lane)
+    e.em(I(ISUB, 23, 5, 23, 0), 6)              # v23 = q0 (B base + 4*lane)
+    e.em(IC(IADD, 14, 20, U_S1, 0), 4)          # v14 = 1
+    _shl_n(e, 14, 10)                           # v14 = 1024
+    e.em(I(IADD, 15, 23, 14, 0), 6)             # v15 = q1 = q0 + 1024
+    e.em(I(IADD, 14, 22, 14, 0), 6)             # v14 = p1 = p0 + 1024
+    # sum of squares over all 8 chunks (first half p0/q0, second p1/q1)
+    for k in range(4):
+        f32_row_sum(e, 0x40 * k, addr=22)
+        f32_accum(e, k == 0)
+    for k in range(4):
+        f32_row_sum(e, 0x40 * k, addr=14)
+        f32_accum(e, False)
+    f32_reduce_rstd(e, D)                       # v30 = rstd broadcast
+    # scale: compute both global halves, select this call's half, store 1 KB
+    for k in range(4):
+        f32_scale_calc(e, 22, 23, 0x40 * k, 12)  # y0 (global first half)
+        f32_scale_calc(e, 14, 15, 0x40 * k, 13)  # y1 (global second half)
+        e.em(I(IAND, 20, 12, 25, 0), 4)          # y0 & ~mask (keep on call0)
+        e.em(I(IAND, 21, 13, 24, 0), 4)          # y1 & mask  (keep on call1)
+        e.em(I(IOR, 20, 20, 21, 0), 6)
+        e.em(ST(0, 1, 20, 0x40 * k), 8)
     return e.b
 
 

@@ -455,7 +455,7 @@ def main():
             import own_add as OA  # noqa: E402
             sk = A.Skeleton("bin")
             add_tpl = sk.words(sk.assemble(OA.gen_body_add()))
-            rms_tpl = sk.words(sk.assemble(RG.gen_body_f32(1024, True)))
+            rms_tpl = sk.words(sk.assemble(RG.gen_body_f32_row2(1024)))
             return [
                 vpu("bin512", add_tpl,
                     {"b0": R[a], "b1": R[b], "b2": R[out], "ro": R_RO_B512},
@@ -499,6 +499,13 @@ def main():
             segs.append(cast(OF32, O16, 3072))
         d16buf = 22 if PH else O16
         segs += addnorm(X1, d16buf, X, NEXTW)
+        _stop = os.environ.get("T2_STOP", "")
+        _only = os.environ.get("T2_ONLY", "")
+        if _only:
+            _keep = set(int(x) for x in _only.split(","))
+            segs = [s for i, s in enumerate(segs) if i in _keep]
+        if _stop:
+            segs = segs[:int(_stop)]
         ker = se.emit(segs, name="super_task2"
                       + ("_ph" if PH else ""))
         plan = ["nseg %d" % len(segs), "placeholder_cast %d" % (1 if PH else 0)]
@@ -528,7 +535,7 @@ def main():
 
         sk = A.Skeleton("bin")
         add_tpl = sk.words(sk.assemble(OA.gen_body_add()))
-        rms_tpl = sk.words(sk.assemble(R.gen_body_f32(1024, True)))
+        rms_tpl = sk.words(sk.assemble(R.gen_body_f32_row2(1024)))
         R0, R1, R2, R3, R4, RRO, RRO2 = 6, 7, 8, 9, 10, 11, 12
         segs = [
             {"dtype": "vpu", "shape_key": "bin512", "template_bytes": add_tpl,

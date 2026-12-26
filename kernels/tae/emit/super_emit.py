@@ -779,6 +779,35 @@ class SuperEmitter:
                 ld["spec"] = sp
             loaded.append(ld)
 
+        # Optional (isa2): strip per-segment own-kernel S4 finish flags
+        # (imm 0x400,0x800,0x4000000,0x8000000 at the tail of every own VPU
+        # text, plus trailing zero padding in packed texts) and append ONE S4
+        # at the very end of the super-task.  Env-gated for A/B testing.
+        _single_s4 = os.environ.get("SUPER_SINGLE_S4", "") in ("1", "true", "yes")
+        if _single_s4:
+            _S4 = [(0x400, 0xfc000000), (0x800, 0xfc000000),
+                   (0x04000000, 0xfc000000), (0x08000000, 0xfc000000)]
+            for ld in loaded:
+                if ld["kind"] != "vpu":
+                    continue
+                _t = ld["text"]
+                _ops = [struct.unpack_from("<II", _t, i * 8)
+                        for i in range(len(_t) // 8)]
+                _cut = None
+                for _i in range(len(_ops) - 4, -1, -1):
+                    if _ops[_i:_i + 4] == _S4:
+                        _cut = _i
+                        break
+                if _cut is None:
+                    raise SystemExit("SUPER_SINGLE_S4: S4 tail not found")
+                for _imm, _op in _ops[_cut + 4:]:
+                    if _op != 0 or _imm != 0:
+                        raise SystemExit("SUPER_SINGLE_S4: nonzero after S4")
+                _ops = _ops[:_cut]
+                ld["text"] = b"".join(struct.pack("<II", a, b)
+                                      for a, b in _ops)
+                ld["text_bytes"] = len(ld["text"])
+
         # ---- rodata regions (per distinct ro_key) ------------------------
         ro_regions = []
         ro_map = {}
@@ -815,6 +844,21 @@ class SuperEmitter:
                                        "size": ld["ro"]["size"]})
 
         # ---- text layout + VPU sub-blocks --------------------------------
+        # inter-segment sync: FLAG(S1) waits the TAE/VPU engines (README.md
+        # "ACU<->VPU sync"): insert S1={1,4,0x4000,0x10000} after a segment
+        # when SUPER_SYNC is "all" (both kinds) or "vpu" (only after VPU).
+        # NOTE: "all" changes the numerics (fb83d942/f19264e1 vs fc28fe3c) ->
+        # do not enable by default.  (SUPER_SLOT slot-wait triple at segment
+        # end was tried and hangs; SUPER_SYNC=s4* strip modes are superseded
+        # by SUPER_SINGLE_S4 and were removed.)
+        _sync = os.environ.get("SUPER_SYNC", "").lower()
+        S1_BITS = [0x1, 0x4, 0x4000, 0x10000]
+        def _need_sync(ld):
+            if _sync == "all":
+                return True
+            if _sync == "vpu":
+                return ld["kind"] == "vpu"
+            return False
         text_off = 0x1000
         cur = text_off
         seg_text = []
@@ -822,6 +866,8 @@ class SuperEmitter:
             assert ld["text_bytes"] % 16 == 0, "segment text not 16B aligned"
             seg_text.append(cur)
             cur += ld["text_bytes"]
+            if _need_sync(ld):
+                cur += 8 * len(S1_BITS)
         text_total = cur - text_off
         cur = (cur + 0xFF) & ~0xFF
         # per-VPU segment cmd / template blocks
@@ -907,6 +953,17 @@ class SuperEmitter:
                 img[ld["tpl_off"]:ld["tpl_off"] + len(ld["tpl"])] = ld["tpl"]
             all_ops += ops
             all_imms += imms
+            if _need_sync(ld):
+                for bit in S1_BITS:
+                    all_ops.append(0xFC000000)
+                    all_imms.append(bit)
+        if _single_s4:
+            if len(all_ops) & 1:
+                all_ops.append(0xFC000000)
+                all_imms.append(0)
+            for _imm in (0x400, 0x800, 0x4000000, 0x8000000):
+                all_ops.append(0xFC000000)
+                all_imms.append(_imm)
         if len(all_ops) & 1:
             raise SystemExit("odd total instruction count")
         raw = []
