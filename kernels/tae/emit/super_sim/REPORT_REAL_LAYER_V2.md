@@ -70,3 +70,30 @@ quant(h2) K=1024 per-row (bin512)
 - `kernels/tae/emit/super_sim/gen_real_layer2.py`：真实 layer0 MLP 数据/参考（h2、G16/U16、int8/FP32 ref、ro/权重文件）
 - `kernels/tae/emit/super_sim/cmp_layer2.py`：板测比对（含用 dump A_act 重组的精确 down 核对）
 - 板端：`~/super4/`（`run_l2.sh` 一键 gen→build→test→cmp）；`~/super3` 保留 v1 数据
+
+---
+
+## 7. 续作（第二轮，45–60min 时间盒）— cast / add_rmsnorm 进展
+
+### 7.1 已完成并板测
+- **add + rmsnorm 分离段可用（推荐替代 fused add_rmsnorm）**：`--case addnorm`（3 buffer：x, res, w → x1, h；2 段：`own_add.gen_body_add()` + `rmsnorm_gen.gen_body_f32(1024, True)`，均 bin512，共享同一 VPU ro）：
+  - add：**0/1024** diff；rmsnorm：≤1 f16 ulp（265/1024 差 1–2 ulp，f32 数学 + 单次 f16 舍入，符合 HF 语义）；5 iters 0.322 ms（含 ~0.2ms 固定开销）。
+  - 好处：**不需要 buffer view/alias**，state 布局可保持 FD 的 `[x | h_norm | pad]`（x 在 offset 0），h_next 由 FD 用第二个指针 `state+2048` 绑定（或接口给 `h_buf` 单独 handle）。
+- **打包进 super_emit 的 packed 支持**（上一轮已提交 45588cb）继续可用。
+
+### 7.2 f32→f16 cast：尚未跑通（本轮阻塞点，已定位到指令级）
+`build_cast_template()` 已实现并上板，但数值只部分正确：
+- 设计：bin1024，per-call 读 2 KB（stride-2：`v28 = v1+v1 = 2*call_base+8*lane`（even 元素）、`v29 = v28+4`（odd 元素）），`CVT32` 取低半 + `em_shl16(11)` + `IOR` 打包 f16x2，port ST 写 1 KB。
+- 修复了 `Q.I` vs `Q.IC`（寄存器-寄存器 vs 寄存器-立即数）后：j=0/j=1 两个向量输出**逐位正确**（证实 stride-2 读 + CVT32 打包 + port ST 本身可用）。
+- **失败现象**（`CAST_MODE=copy` 纯 LD(reg=v28, off=128j)→ST(port, off=128j) 诊断）：
+  - out[0..63] = in[2l] ✓、out[128..191] = in[128+2l] ✓（j=0/j=1 正确）
+  - out[256..319] = in[512+4l]、out[64..127] = in[64+l] 等 → **j=2/j=3（LD/ST 立即数 off = 256 / 384 words）行为异常**，且跨 call 的 C 窗口（1 KB/次）相互覆盖（call c 的 port ST 写 `C+1024c+4*off`，off≥256 words 会落到下一次 call 的 drain 窗口）。
+  - 结论：**每 call 的 port ST 只能安全写 0..0x3C0（≤4 向量、1 KB）**；`LD/LD-reg` 的立即数 off 在 ≥256 words 时语义与预期不同（需要再确认是 9-bit 限制、还是 C 窗口/lane 重映射问题）。
+- **下一步两条路**：
+  1. 只读 call 自身 1 KB 窗口（4 个 LD：even0/odd0/even1/odd1，off ∈ {0,128} 均 ≤255 ✓ 已验证可用）→ 产出 512 B f16/次；用**寄存器寻址的 ST**（不是 port ST）把 512B 写到 `C + 512*c` 拼成连续的 2 KB；需要先确定寄存器寻址 ST 的基址语义（绝对 L1 还是 C 相对）—— 可以写一个 LD→ST 探针（out buffer 预填 marker）一次确认。
+  2. 或换思路：把 cast 融进 **own_quant 式的单 call 处理**（call 0 内用 `LD(0,..,29,64*i)` 的已验证寻址读全 4 KB，写 2 KB 用寄存器 ST），类似 own_quant 的 mask/scratch 技巧。
+- 时间盒内未能完成，Task2 端到端（9 段 + cast/addnorm 拼接）因此未上板；已工作子集与接口不变。
+
+### 7.3 工作树
+- `kernels/tae/emit/build_super_model.py`：新增 `build_cast_template()`（含 `CAST_MODE=copy|cvt` 诊断开关）、`--case cast/cast3072`（cast 独立测试）、`--case addnorm`（add+rmsnorm 测试）
+- `~/super4/casttest`、`~/super4/addnorm` 为上述两个独立测试数据目录

@@ -101,6 +101,69 @@ def build_scale_template(scale_off_words):
     return sk.words(sk.assemble(e.b))
 
 
+def build_cast_template(scale_off_words, gap_after_prologue=8):
+    """own VPU f32*scale -> f16 cast (bin skeleton, port-addressed stores).
+
+    Per ACU call (1 KB output window at C + call_base): reads 2 KB of the
+    input (two consecutive 1 KB chunks) with stride-2 lane addressing
+    (v28 = 2*v1 = 2*call_base + 8*lane, v29 = v28 + 4), multiplies by the
+    runtime scale broadcast (v27, read from B-buffer word 63+off), packs f16
+    pairs (CVT32 low half + shl16 + OR) and stores 1 KB to the output window.
+      * bin1024 (4 calls, input 1024 f32): calls 0..1 emit 2048 B of f16,
+        calls 2..3 write garbage into the *next* 2 KB of the output buffer
+        (output buffer must be allocated 4096 B; only [0:2048) is valid).
+      * packed bucket 3072 (12 calls, input 3072 f32): calls 0..5 emit
+        6144 B f16 in one segment; calls 6..11 write garbage at +6144..12288
+        (output buffer 12288 B).
+    """
+    own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+    if own_dir not in sys.path:
+        sys.path.insert(0, own_dir)
+    import own_asm as A  # noqa: E402
+    import own_quant as Q  # noqa: E402
+    import rmsnorm_gen as R  # noqa: E402
+    sk = A.Skeleton("bin")
+    e = R.B()
+    e.em(Q.I(Q.ISUB, 20, 6, 6), 4)               # v20 = 0
+    e.em(Q.IC(Q.IADD, 17, 20, Q.U_M1, 0), 4)     # v17 = -1
+    Q.shl(e, 17, 10, gap=2)                      # 0xFFFFFC00
+    e.em(Q.I(Q.IAND, 30, 1, 17, 0), 4)           # v30 = call_base
+    e.em(Q.I(Q.ISUB, 17, 5, 30, 0), 4)           # v17 = B base + 4*lane
+    e.em(Q.LD(0, 8, 17, scale_off_words), 8)     # lane63 = scale word
+    e.em(Q.SH(16, 8, 0x80, 1), 6)
+    e.em(Q.SH(27, 16, 0x80, 1), 8)               # v27 = broadcast scale
+    e.em(Q.I(Q.IADD, 28, 1, 1), 8)               # v28 = v1 + v1 = 2*call_base+8*lane
+    e.em(Q.IC(Q.IADD, 29, 20, Q.U_S1), 4)        # v29 = 1
+    e.em(Q.IC(Q.ISHL, 29, 29, Q.U_S2), 4)        # v29 = 4
+    e.em(Q.I(Q.IADD, 29, 28, 29), 6)             # v29 = v28 + 4 (odd words)
+    if os.environ.get("CAST_MODE") == "copy":
+        for j in range(4):
+            e.em(Q.LD(0, 8, 28, 128 * j), 8)
+            e.em(Q.ST(0, 1, 8, 128 * j), 8)
+        return sk.words(sk.assemble(e.b))
+    if os.environ.get("CAST_MODE") == "cvt":
+        for j in range(4):
+            e.em(Q.LD(0, 8, 28, 128 * j), 8)
+            e.em(Q.LD(1, 9, 28, 128 * j + 1), 8)
+            R.cvt(e, R.CVT32, 10, 8, gap=8)
+            R.cvt(e, R.CVT32, 11, 9, gap=8)
+            R.em_shl16(e, 11)
+            e.em(Q.I(Q.IOR, 10, 10, 11, 0), 4)
+            e.em(Q.ST(0, 1, 10, 64 * j), 8)
+        return sk.words(sk.assemble(e.b))
+    for j in range(4):
+        e.em(Q.LD(0, 8, 28, 128 * j), 8)
+        e.em(Q.LD(0, 9, 29, 128 * j), 8)
+        e.em(A.binop("mul", 8, 8, 27, slot=0, f16=False), 8)
+        e.em(A.binop("mul", 9, 9, 27, slot=0, f16=False), 8)
+        R.cvt(e, R.CVT32, 10, 8, gap=8)
+        R.cvt(e, R.CVT32, 11, 9, gap=8)
+        R.em_shl16(e, 11)
+        e.em(Q.I(Q.IOR, 10, 10, 11, 0), 4)
+        e.em(Q.ST(0, 1, 10, 64 * j), 8)
+    return sk.words(sk.assemble(e.b))
+
+
 def write_case(out, ker, plan):
     ker.write(out)
     with open(os.path.join(out, "segs.txt"), "w") as f:
@@ -285,6 +348,53 @@ def main():
                 "tae 1 1024 3072 6 7 15",
                 "tae 1 1024 3072 6 8 16",
                 "tae 1 3072 1024 9 10 17"]
+    elif args.case == "addnorm":
+        # standalone test of add (f16, bin512) + rmsnorm (f16 I/O f32 math, bin512)
+        # buffers: 0 x, 1 res, 2 w, 3 x1(out of add), 4 h(out of rmsnorm)
+        own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+        if own_dir not in sys.path:
+            sys.path.insert(0, own_dir)
+        import own_asm as A  # noqa: E402
+        import rmsnorm_gen as R  # noqa: E402
+        import own_add as OA  # noqa: E402
+
+        sk = A.Skeleton("bin")
+        add_tpl = sk.words(sk.assemble(OA.gen_body_add()))
+        rms_tpl = sk.words(sk.assemble(R.gen_body_f32(1024, True)))
+        R0, R1, R2, R3, R4, RRO, RRO2 = 6, 7, 8, 9, 10, 11, 12
+        segs = [
+            {"dtype": "vpu", "shape_key": "bin512", "template_bytes": add_tpl,
+             "gpr": {"b0": R0, "b1": R1, "b2": R3, "ro": RRO},
+             "buf": {"b0": 0, "b1": 1, "b2": 3}, "ro_key": ("vpu", "bin512")},
+            {"dtype": "vpu", "shape_key": "bin512", "template_bytes": rms_tpl,
+             "gpr": {"b0": R3, "b1": R2, "b2": R4, "ro": RRO2},
+             "buf": {"b0": 3, "b1": 2, "b2": 4}, "ro_key": ("vpu", "bin512")},
+        ]
+        ker = se.emit(segs, name="super_addnorm")
+        plan = ["nseg 2"]
+    elif args.case in ("cast", "cast3072"):
+        # standalone f32*scale -> f16 cast test
+        # bins: 0 = input f32, 1 = scale-slot buffer (slot at word k_slot/4),
+        #       2 = f16 output (padded buffer)
+        if args.case == "cast":
+            k_slot, n_in = 1024, 1024
+            spec = {"dtype": "vpu", "shape_key": "bin1024",
+                    "template_bytes": build_cast_template(k_slot // 4 - 63)}
+            bufsz = {"b0": 4096, "b1": 4096, "b2": 4096}
+            ro_key = ("vpu", "bin1024")
+        else:
+            k_slot, n_in = 1024, 3072
+            spec = {"dtype": "vpu_packed", "packed_base": "binary.mul",
+                    "packed_bucket": 3072,
+                    "template_bytes": build_cast_template(k_slot // 4 - 63)}
+            bufsz = {"b0": 12288, "b1": 12288, "b2": 12288}
+            ro_key = ("pk", 3072)
+        R0, R1, R2, RRO = 2, 5, 6, 4
+        spec.update({"gpr": {"b0": R0, "b1": R1, "b2": R2, "ro": RRO},
+                     "buf": {"b0": 0, "b1": 1, "b2": 2},
+                     "ro_key": ro_key})
+        ker = se.emit([spec], name="super_" + args.case)
+        plan = ["nseg 1"]
     elif args.case == "layer_real":
         # Real-weight layer0 single task (per-channel int8 weights + per-row
         # dynamic int8 activations + runtime a_scale multiply in VPU):
