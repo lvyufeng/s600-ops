@@ -32,7 +32,8 @@ QWEN_MODEL = os.path.join(HERE, "qwen_i8_model.json")
 OUT_PATH = os.path.join(HERE, "shape_tiling_model.json")
 NEWDATA_PATH = os.path.join(REPO, "src", "tae", "tae_i8_newdata.c")
 NEW_SHAPES = [(16, 1024, 4096), (16, 1024, 6144),
-              (1, 1024, 4096), (1, 1024, 6144)]
+              (1, 1024, 4096), (1, 1024, 6144),
+              (16, 2048, 2048), (16, 3072, 2048)]
 
 sys.path.insert(0, os.path.join(REPO, "kernels", "tae"))
 sys.path.insert(0, HERE)

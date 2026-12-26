@@ -327,6 +327,88 @@ def _n_tile_supported(M, K, N, terms):
     return T >= 2 and (T % 2 == 0)
 
 
+def _k_tile_supported(M, K, N, terms):
+    """K>=2048 (K-loop schedule) N-tiling: K in {2048,3072}, N multiple of
+    256, T=N/256 >= 4 even.  Derived from the exact K=2048/3072 N=1024
+    programs (T=4): header+tile0 grows to 1040 insns, interior/final keep
+    332/292 insns; only the K-scale dependent big slots are rescaled."""
+    if M != 16 or K not in (2048, 3072):
+        return False
+    if N % N_TILE:
+        return False
+    T = N // N_TILE
+    return T >= 4 and (T % 2 == 0)
+
+
+def _k_tile_program(K, N):
+    """Build (ops, imms) for M=16, K in {2048,3072}, N=T*256."""
+    import difflib
+    T = N // N_TILE
+    if not _k_tile_supported(16, K, N, 1):
+        raise ValueError("unsupported k-tile shape K=%d N=%d" % (K, N))
+    qwen = json.load(open(QWEN_MODEL_PATH))
+    s1 = qwen["shapes"]["16x1024x1024"]
+    sk = qwen["shapes"]["16x%dx1024" % K]
+    o1, i1 = _words(s1["ops_b64"]), _words(s1["imms_b64"])
+    ok, ik = _words(sk["ops_b64"]), _words(sk["imms_b64"])
+    H1 = o1[:924]
+    Hk = ok[:1040]
+    sm = difflib.SequenceMatcher(None, H1, Hk, autojunk=False)
+    mp = {}
+    for tag, a1, a2, b1, b2 in sm.get_opcodes():
+        if tag in ("equal", "replace") and (a2 - a1) == (b2 - b1):
+            for t in range(a2 - a1):
+                mp[a1 + t] = b1 + t
+    scale = K // 1024
+    hdr = list(ik[:1040])
+    for idx, slope in _load_model_cached()["hdr_t_indices"]:
+        j = mp[idx]
+        sl = slope * scale if slope >= 2048 else slope
+        hdr[j] = (hdr[j] + sl * (T - 4)) & 0xffffffff
+    ops = list(ok[:1040])
+    imms = list(hdr)
+    ops_int = ok[1040:1372]
+    j1 = ik[1040:1372]
+    j2 = ik[1372:1704]
+    for j in range(1, T - 1):
+        blk = list(j1)
+        alt = j1 if (j & 1) else j2
+        for i in J_BUF:
+            blk[i] = alt[i]
+        for i in J_ALT2:
+            blk[i] = alt[i]
+        for i in J_R14:
+            blk[i] = alt[i]
+        for k, i in enumerate(J_LIN):
+            blk[i] = (0x80 * j + 0x20 * k) & 0xffffffff
+        for i in J_SMALL:
+            blk[i] = (0x8 * j + 8) & 0xffffffff
+        for k, i in enumerate(J_STEP):
+            blk[i] = (0x20 * j + 0x600 * k) & 0xffffffff
+        for i in T_SMALL:
+            blk[i] = (8 * T) & 0xffffffff
+        for i, c in T_BIG:
+            blk[i] = (c * scale * T + 8 * j + 8) & 0xffffffff
+        for i in T_CONST:
+            blk[i] = (0x20 * T) & 0xffffffff
+        for i, c in T_J:
+            blk[i] = (c * T + 0x20 * j) & 0xffffffff
+        ops.extend(ops_int)
+        imms.extend(blk)
+    j = T - 1
+    fin = list(ik[1704:1996])
+    for k, i in enumerate(J_LIN):
+        fin[i] = (0x80 * j + 0x20 * k) & 0xffffffff
+    for i in FIN_CONST:
+        fin[i] = (0x20 * T) & 0xffffffff
+    for i, c in FIN_J:
+        fin[i] = (c * T + 0x20 * j) & 0xffffffff
+    fin[FIN_STEP] = (0x20 * j) & 0xffffffff
+    ops.extend(ok[1704:1996])
+    imms.extend(fin)
+    return ops, imms
+
+
 def _load_model_cached():
     global _MODEL_CACHE
     try:
@@ -342,6 +424,8 @@ def _load_model_cached():
 # ---------------------------------------------------------------------------
 def supported(M, K, N):
     """True if ``tiling(M, K, N)`` emits a program (new or stage-1 exact)."""
+    if _k_tile_supported(M, K, N, 1):
+        return True
     if _n_tile_supported(M, K, N, 1):
         return True
     return _qwen_program(M, K, N) is not None
@@ -359,6 +443,14 @@ def tiling(M, K, N, terms=1):
     """
     if terms not in (1, 2, 3):
         raise ValueError("terms must be 1, 2 or 3 (got %r)" % (terms,))
+    if _k_tile_supported(M, K, N, terms):
+        T = N // N_TILE
+        ops, imms = _k_tile_program(K, N)
+        return {
+            "ops": ops, "imms": imms,
+            "family": "qwen_i8_m16_k_tile_256",
+            "name": "tae_i8_m16_k%d_n%d_kt%d" % (K, N, T),
+        }
     if _n_tile_supported(M, K, N, terms):
         model = _load_model_cached()
         if model is not None:
