@@ -106,25 +106,25 @@ def build_cast_template(scale_off_words=None, gap_after_prologue=8,
     """own VPU f32 [*scale] -> f16 cast (bin1024 / packed3072).
 
     Per ACU call: reads 2 KB of input f32 (two 1 KB chunks) using stride-2
-    lane addresses (v28 = 2*call_base + 8*lane for the even/odd f32 pairs;
-    v30 = v28 + 1024 for the second 1 KB chunk), converts + packs two f16 per
-    32-bit word (CVT32, shl16, OR), and port-STs 1 KB to C at call_base.
+    lane addresses (v28 = 2*call_base + 8*lane; v29 = v28 + 1024) for the
+    even/odd f32 pairs, converts + packs two f16 per 32-bit word (CVT32,
+    shl16, OR), and port-STs 1 KB to C at call_base.
 
-    IMPORTANT: LD immediate is limited to 255 words (0x3ff bytes?) on this
-    hardware; offsets 256/384 words wrap and read the wrong data.  We
-    therefore build v30 = v28 + 1024 bytes explicitly and keep every LD
-    immediate in {0,1,128,129}.
-    IMPORTANT: port ST C window is 1 KB per call; stores use 0/64/128/192 words.
+    Board-verified VPU constraints:
+      * LD immediate is limited to 255 words; offsets 256/384 (0x100/0x180)
+        wrap/read wrong data.  Use v29 = v28 + 1024 instead.
+      * Port ST window is 1 KB per call; stores use 0/64/128/192 words.
+      * Do NOT interleave LD and port-ST in the same call: with LD j=0,1
+        followed by ST then LD j=2,3, the j>=2 loads silently read wrong
+        data.  Emit all 8 LDs first, then the 4 convert/store blocks.
+      * Calls with call_base >= input_bytes/2 are tail calls; clamp their
+        input base to 0 so they never read past the input.  Their C slices
+        are garbage; allocate output buffer >= input_bytes bytes (only the
+        first input_bytes/2 bytes are valid f16).
 
-    Input layout: at most 2 KB per call beginning at 2*call_base.  Calls where
-    call_base >= input_bytes/2 are tail calls; their input base is clamped to
-    0 so they never read past the input buffer (their C slices are garbage and
-    must be allocated, i.e. output buffer size >= input element count bytes;
-    only the first input_bytes/2 bytes are valid f16).
-
-    scale_off_words is None for pure cast, or the B-buffer word offset of the
-    runtime f32 scale (own_quant a_scale slot: k_slot//4 - 63), in which case
-    out = (float16)(in * scale).
+    scale_off_words=None: pure cast.  Otherwise out = (float16)(in * scale),
+    with scale from B-buffer word offset (own_quant a_scale slot:
+    k_slot//4 - 63).
     """
     own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
     if own_dir not in sys.path:
@@ -135,53 +135,58 @@ def build_cast_template(scale_off_words=None, gap_after_prologue=8,
     sk = A.Skeleton("bin")
     e = R.B()
     e.em(Q.I(Q.ISUB, 20, 6, 6), 4)               # v20 = 0
+
+    def _bint(dst, val):
+        """dst = val using only the default U[7]==1 (no U-reg patch)."""
+        e.em(Q.I(Q.IADD, dst, 20, 20), 4)
+        for ch in bin(val)[2:]:
+            e.em(Q.IC(Q.ISHL, dst, dst, Q.U_S1), 4)
+            if ch == "1":
+                e.em(Q.IC(Q.IADD, dst, dst, Q.U_S1), 4)
+
     # call_base = v1 & ~0x3FF (broadcast to all lanes)
     e.em(Q.IC(Q.IADD, 17, 20, Q.U_M1, 0), 4)     # -1
     Q.shl(e, 17, 10, gap=2)                      # 0xFFFFFC00
     e.em(Q.I(Q.IAND, 22, 1, 17, 0), 4)           # v22 = call_base
     # valid-call clamp: cb = call_base if call_base < input_bytes/2 else 0
     limit = input_bytes // 2
-    Q.add_small_const(e, 21, limit - 1)          # v21 = limit-1
+    _bint(21, limit - 1)
     e.em(Q.I(Q.ISUB, 23, 21, 22, 0), 4)          # t = limit-1 - call_base
     e.em(Q.IC(Q.IASHR, 23, 23, Q.U_S3F, 0), 4)   # mask = t>>31
     e.em(Q.IC(Q.IXOR, 23, 23, Q.U_M1, 0), 4)     # ~mask
     e.em(Q.I(Q.IAND, 24, 22, 23, 0), 4)          # v24 = cb (clamped)
-    # lane byte offset = v1 - call_base
     e.em(Q.I(Q.ISUB, 25, 1, 22, 0), 4)           # v25 = 4*lane
-    # v28 = 2*cb + 8*lane  (even lane addresses)
     e.em(Q.I(Q.IADD, 26, 24, 24, 0), 4)          # 2*cb
     e.em(Q.I(Q.IADD, 28, 26, 25, 0), 6)          # 2*cb + 4*lane
-    e.em(Q.I(Q.IADD, 28, 28, 25, 0), 6)          # 2*cb + 8*lane
-    # v30 = v28 + 1024 (second 1 KB input chunk)
-    Q.add_small_const(e, 26, 1024)               # v26 = 1024
-    e.em(Q.I(Q.IADD, 30, 28, 26, 0), 6)          # v30 = v28 + 1024
+    e.em(Q.I(Q.IADD, 28, 28, 25, 0), 6)          # v28 = 2*cb + 8*lane
+    _bint(26, 1024)
+    e.em(Q.I(Q.IADD, 29, 28, 26, 0), 8)          # v29 = v28 + 1024
     if scale_off_words is not None:
-        # B buffer (b1): v5 - call_base = B base + 4*lane; scale slot word
+        # v5 = B_base + call_base + 4*lane -> v17 = B_base + 4*lane
         e.em(Q.I(Q.ISUB, 17, 5, 22, 0), 4)
-        e.em(Q.I(Q.IADD, 17, 17, 25, 0), 4)      # B base + 4*lane + 4*lane? no
-        # v17 currently v5 - call_base = B base + 4*lane already (v5 =
-        # B_base + call_base + 4*lane)
         e.em(Q.LD(0, 8, 17, scale_off_words), 8)
         e.em(Q.SH(16, 8, 0x80, 1), 6)
         e.em(Q.SH(27, 16, 0x80, 1), 8)           # v27 = broadcast scale
+    # all loads first (see VPU constraint above)
+    e.em(Q.LD(0, 8, 28, 0), 8)
+    e.em(Q.LD(0, 9, 28, 1), 8)
+    e.em(Q.LD(0, 10, 28, 128), 8)
+    e.em(Q.LD(0, 11, 28, 129), 8)
+    e.em(Q.LD(0, 12, 29, 0), 8)
+    e.em(Q.LD(0, 13, 29, 1), 8)
+    e.em(Q.LD(0, 14, 29, 128), 8)
+    e.em(Q.LD(0, 15, 29, 129), 8)
+    if scale_off_words is not None:
+        for r in range(8, 16):
+            e.em(A.binop("mul", r, r, 27, slot=0, f16=False), 8)
     for j in range(4):
-        if j < 2:
-            base = 28
-            off = 128 * j
-        else:
-            base = 30
-            off = 128 * (j - 2)
-        # even/odd f32 in this 512 B block
-        e.em(Q.LD(0, 8, base, off), 8)
-        e.em(Q.LD(0, 9, base, off + 1), 8)
-        if scale_off_words is not None:
-            e.em(A.binop("mul", 8, 8, 27, slot=0, f16=False), 8)
-            e.em(A.binop("mul", 9, 9, 27, slot=0, f16=False), 8)
-        R.cvt(e, R.CVT32, 10, 8, gap=8)
-        R.cvt(e, R.CVT32, 11, 9, gap=8)
-        R.em_shl16(e, 11)
-        e.em(Q.I(Q.IOR, 10, 10, 11, 0), 4)
-        e.em(Q.ST(0, 1, 10, 64 * j), 8)
+        src_e = 8 + 2 * j
+        src_o = 9 + 2 * j
+        R.cvt(e, R.CVT32, 16, src_e, gap=8)
+        R.cvt(e, R.CVT32, 17, src_o, gap=8)
+        R.em_shl16(e, 17)
+        e.em(Q.I(Q.IOR, 16, 16, 17, 0), 4)
+        e.em(Q.ST(0, 1, 16, 64 * j), 8)
     return sk.words(sk.assemble(e.b))
 
 
@@ -426,7 +431,9 @@ def main():
                     "ro_buf": rb}
 
         def cast(f32b, outb, k_slot, packed=None):
-            tp = build_cast_template(k_slot // 4 - 63)
+            tp = build_cast_template(
+                k_slot // 4 - 63,
+                input_bytes=12288 if packed is not None else 4096)
             if packed is None:
                 return vpu("bin1024", tp,
                            {"b0": R[f32b], "b1": R[AQ], "b2": R[outb],
@@ -539,15 +546,16 @@ def main():
         #       2 = f16 output (padded buffer)
         if args.case == "cast":
             k_slot, n_in = 1024, 1024
+            s_off = (k_slot // 4 - 63) if os.environ.get("CAST_SCALE") else None
             spec = {"dtype": "vpu", "shape_key": "bin1024",
-                    "template_bytes": build_cast_template(None, input_bytes=4096)}
+                    "template_bytes": build_cast_template(s_off, input_bytes=4096)}
             bufsz = {"b0": 4096, "b1": 4096, "b2": 4096}
             ro_key = ("vpu", "bin1024")
         else:
             k_slot, n_in = 1024, 3072
             spec = {"dtype": "vpu_packed", "packed_base": "binary.mul",
                     "packed_bucket": 3072,
-                    "template_bytes": build_cast_template(None, input_bytes=12288)}
+                    "template_bytes": build_cast_template((k_slot // 4 - 63) if os.environ.get("CAST_SCALE") else None, input_bytes=12288)}
             bufsz = {"b0": 12288, "b1": 12288, "b2": 12288}
             ro_key = ("pk", 3072)
         R0, R1, R2, RRO = 2, 5, 6, 4
