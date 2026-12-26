@@ -119,15 +119,114 @@ def add_small_const(e, dst, val, gap=2):
                 e.em(I(IADD, dst, dst, t, 0), gap)
         rem >>= 1; b += 1
 
+def _emit_quant_pass(e, K, fixed, clamp):
+    for b in range((K + 255) // 256):
+        e.em(LD(0, 8, 28, 128 * b), 4)
+        e.em(LD(1, 9, 28, 128 * b + 1), 6)
+        e.em((CVT16 | 8, 0x200 | 10), 6)      # E0
+        e.em(A.mov3(11, 8, 0), 2)
+        shr16(e, 11, gap=2)
+        e.em((CVT16 | 11, 0x200 | 11), 6)     # O0
+        e.em((CVT16 | 9, 0x200 | 12), 6)      # E1
+        e.em(A.mov3(13, 9, 0), 2)
+        shr16(e, 13, gap=2)
+        e.em((CVT16 | 13, 0x200 | 13), 6)     # O1
+        e.gap(4)
+        for r in (10, 11, 12, 13):
+            f32op(e, 'mul', r, r, 27, gap=6)
+        if fixed and clamp:
+            for r in (10, 11, 12, 13):
+                f32op(e, 'max', r, r, 24, gap=6)
+            for r in (10, 11, 12, 13):
+                f32op(e, 'min', r, r, 23, gap=6)
+        for r in (10, 11, 12, 13):
+            e.em(((0x07000000 | r) & 0xffffffff,
+                  (0x00000200 | r) & 0xffffffff), 6)
+        e.em(((0x08000000 | (11 << 11) | 10) & 0xffffffff,
+               (0x00000600 | 14) & 0xffffffff), 6)   # [0,4]
+        e.em(((0x42000000 | (12 << 11) | 14) & 0xffffffff,
+               (0x00000600 | 15) & 0xffffffff), 6)   # [0,1,4]
+        e.em(((0x22000000 | (13 << 11) | 15) & 0xffffffff,
+               (0x00080600 | 14) & 0xffffffff), 6)   # [0,1,2,4]
+        e.em(ST(0, 26, 14, 64 * b), 8)
+
+
 def build_body(K, rows_per_task, bucket_bytes, fixed=False, debug=False,
-               amax_only=False, write_scale=False):
+               amax_only=False, write_scale=False, clamp=None):
     assert rows_per_task == 1
     assert not (amax_only and fixed)
     assert not (write_scale and not fixed)
     assert fixed or K % 128 == 0
+    if clamp is None:
+        # write_scale is the full-Task2 split-fixed path: amax/scale come
+        # from part 1, so the CVT's saturating RN conversion to s8 cannot
+        # reach -128 in the valid range; keep clamp for the generic fixed
+        # path (arbitrary B scaling) to preserve its historical behavior.
+        clamp = not write_scale
     dense = rows_per_task * K
     e = B()
-    # ---------------- setup zeros & constants -----------------------------
+
+    if fixed:
+        # ---------------- minimal fixed-scale prologue --------------------
+        # Only what the fixed quant loop + write_scale need: v20=0,
+        # v23/v24=+/-127 (clamp only), call_base/mask/addresses, inv from B.
+        e.em(I(ISUB, 20, 6, 6), 4)            # v20 = 0
+        if clamp:
+            # 127.0f and -127.0f: build f16 1.0 (0x3C00 = sum of 0x80<<k),
+            # convert once, double to 128, subtract 1.
+            build_const_pair(e, 8, 0x3C00,
+                             [10, 11, 12, 13, 14, 15, 16, 17, 18])
+            e.gap(6)
+            e.em((CVT16 | 8, 0x200 | 23), 8)   # v23 = 1.0f
+            e.em(A.mov3(24, 23, 0), 2)
+            for _ in range(7):
+                f32op(e, 'add', 23, 23, 23, gap=6)  # 128.0f
+            f32op(e, 'sub', 23, 23, 24, gap=8)      # v23 = 127.0f
+            f32op(e, 'sub', 24, 20, 23, gap=8)      # v24 = -127.0f
+        e.em(IC(IADD, 17, 20, U_M1, 0), 4)    # -1
+        shl(e, 17, 10, gap=2)                 # 0xFFFFFC00
+        e.em(I(IAND, 30, 1, 17, 0), 4)        # v30 = call_base
+        e.em(A.mov3(16, 1, 0), 2)
+        shr(e, 16, 10, gap=2)                 # v16 = c = call_base>>10
+        e.em(I(ISUB, 31, 1, 30, 0), 6)        # v31 = 4*lane byte addr
+        e.em(IC(IASHR, 8, 16, U_S3F, 0), 4)   # 0 for c=0, -1 for c>0
+        e.em(IC(IXOR, 8, 8, U_M1, 0), 4)      # v8 = mask (-1 iff c==0)
+        e.em(A.mov3(18, 8, 0), 2)             # v18 = saved mask
+        e.em(A.mov3(17, 20, 0), 2)            # v17 = rowbase 0
+        e.em(I(IADD, 29, 31, 17, 0), 6)       # v29 = v_in_base
+        e.em(I(IADD, 28, 29, 31, 0), 6)       # v28 = v_in2 (2*4*lane)
+        add_small_const(e, 15, 0xC000)
+        e.em(I(IADD, 15, 15, 31, 0), 4)       # scratch addr
+        e.em(IC(IXOR, 14, 8, U_M1, 0), 4)     # ~mask
+        e.em(I(IAND, 26, 31, 8, 0), 4)
+        e.em(I(IAND, 15, 15, 14, 0), 4)
+        e.em(I(IOR, 26, 26, 15, 0), 6)        # v26 guarded out addr
+        # inv_scale from B buffer word63 (B base + 4*lane)
+        e.em(I(ISUB, 17, 5, 30, 0), 4)        # v17 = B base + 4*lane
+        e.em(LD(0, 8, 17, 0), 8)              # loads B words; word63=inv
+        e.em(SH(16, 8, 0x80, 1), 6)
+        e.em(SH(27, 16, 0x80, 1), 8)
+        _emit_quant_pass(e, K, True, clamp)
+        if write_scale:
+            # B == output buffer: read the scale written by part 1 at B
+            # word dense//4 and write it back to the own scale slot.
+            e.em(I(ISUB, 17, 5, 30, 0), 4)
+            e.em(LD(0, 16, 17, dense // 4 - 63), 8)
+            e.em(SH(14, 16, 0x80, 1), 6)
+            e.em(SH(16, 14, 0x80, 1), 8)
+            e.em(A.mov3(21, 18, 0), 2)
+            add_small_const(e, 19, dense)
+            e.em(I(IADD, 19, 19, 31, 0), 4)
+            add_small_const(e, 17, 0xC000)
+            e.em(I(IADD, 17, 17, 31, 0), 4)
+            e.em(IC(IXOR, 18, 21, U_M1, 0), 4)
+            e.em(I(IAND, 19, 19, 21, 0), 4)
+            e.em(I(IAND, 17, 17, 18, 0), 4)
+            e.em(I(IOR, 19, 19, 17, 0), 6)
+            e.em(ST(0, 19, 16, 0), 8)
+        return e.b
+
+    # ---------------- setup zeros & constants (dynamic) -------------------
     e.em(I(ISUB, 20, 6, 6), 4)                # v20 = 0
     build_const_pair(e, 8, 0x3800, [10, 11, 12, 13, 14, 15, 16, 17, 18])
     e.gap(6)
@@ -148,16 +247,12 @@ def build_body(K, rows_per_task, bucket_bytes, fixed=False, debug=False,
     shl(e, 10, 16, gap=2)
     e.em(I(IOR, 21, 21, 10, 0), 6)            # 0x7fff7fff
     # ---------------- call_base / call index from v1 ----------------------
-    # call_base = v1 & ~0x3FF (v1 = call_base + 4*lane, 4*lane < 0x400);
-    # this is already broadcast to all lanes, no scratch ST/LD needed.
     e.em(IC(IADD, 17, 20, U_M1, 0), 4)        # -1
     shl(e, 17, 10, gap=2)                     # 0xFFFFFC00
     e.em(I(IAND, 30, 1, 17, 0), 4)            # v30 = call_base (all lanes)
     e.em(A.mov3(16, 1, 0), 2)
     shr(e, 16, 10, gap=2)                     # v16 = c = call_base>>10
     e.em(I(ISUB, 31, 1, 30, 0), 6)            # v31 = 4*lane byte addr
-    # r=1 only: active call is c=0; inactive calls (c>0) are masked to
-    # scratch for output/scale addresses.  No per-row base arithmetic needed.
     e.em(IC(IASHR, 8, 16, U_S3F, 0), 4)       # 0 for c=0, -1 for c>0
     e.em(IC(IXOR, 8, 8, U_M1, 0), 4)          # v8 = mask (-1 iff c==0)
     e.em(A.mov3(18, 8, 0), 2)                 # v18 = saved mask
@@ -172,126 +267,69 @@ def build_body(K, rows_per_task, bucket_bytes, fixed=False, debug=False,
     e.em(I(IAND, 15, 15, 14, 0), 4)
     e.em(I(IOR, 26, 26, 15, 0), 6)            # v26 guarded out addr
     # ---------------- absmax (per-row only) -------------------------------
-    if not fixed:
-        e.em(A.mov3(14, 20, 0), 2)            # v14 running max
-        for i in range(K // 128):
-            e.em(LD(0, 8, 29, 64 * i), 6)
-            e.em(I(IAND, 8, 8, 21, 0), 4)
-            e.em(A.binop('max', 14, 14, 8, f16=True), 6)
-        for code in (0x80, 0x40, 0x20, 0x10, 0x08):
-            e.em(SH(15, 14, code, 0), 6)
-            e.em(A.binop('max', 14, 14, 15, f16=True), 6)
-        e.em(SH(15, 14, 0x00, 1), 6)
+    e.em(A.mov3(14, 20, 0), 2)                # v14 running max
+    for i in range(K // 128):
+        e.em(LD(0, 8, 29, 64 * i), 6)
+        e.em(I(IAND, 8, 8, 21, 0), 4)
+        e.em(A.binop('max', 14, 14, 8, f16=True), 6)
+    for code in (0x80, 0x40, 0x20, 0x10, 0x08):
+        e.em(SH(15, 14, code, 0), 6)
         e.em(A.binop('max', 14, 14, 15, f16=True), 6)
-        e.em(A.mov3(15, 14, 0), 2); shr16(e, 15, gap=2)
-        e.em(A.mov3(16, 14, 0), 2); shl16(e, 16, gap=2)
-        e.em(I(IOR, 15, 15, 16, 0), 6)
-        e.em(A.binop('max', 14, 14, 15, f16=True), 6)
-        e.em((CVT16 | 14, 0x200 | 8), 8)      # v8 = amax (word0 f32)
-        # inv = 127*rec(amax), 1 Newton; scale = amax * (1/127)
-        f32un(e, 'rec', 10, 8, gap=16)
-        f32op(e, 'mul', 11, 8, 10, gap=6)
-        f32op(e, 'sub', 11, 22, 11, gap=8)
-        f32op(e, 'mul', 10, 10, 11, gap=6)
-        f32op(e, 'mul', 10, 10, 23, gap=6)
-        f32op(e, 'mul', 11, 8, 25, gap=6)
-        # zero-row mask from amax bits
-        e.em(IC(ISUB, 12, 8, U_S1, 0), 4)
-        e.em(IC(IASHR, 12, 12, U_S3F, 0), 4)
-        e.em(IC(IXOR, 12, 12, U_M1, 0), 4)    # masknz
-        e.em(IC(IXOR, 13, 12, U_M1, 0), 4)
-        e.em(A.mov3(14, 9, 0), 2)
-        e.em(I(IAND, 10, 10, 12, 0), 4)
-        e.em(I(IAND, 14, 14, 13, 0), 4)
-        e.em(I(IOR, 10, 10, 14, 0), 6)        # inv (zero->1)
-        e.em(A.mov3(14, 9, 0), 2)
-        e.em(I(IAND, 11, 11, 12, 0), 4)
-        e.em(I(IAND, 14, 14, 13, 0), 4)
-        e.em(I(IOR, 11, 11, 14, 0), 6)        # scale (zero->1)
-        # scale slot at v31 + K, after the quant loop; guard inactive calls
-        # to scratch.  v18 = saved mask.
-        add_small_const(e, 14, dense)
-        e.em(I(IADD, 14, 14, 31, 0), 4)       # v14 = active slot addr
-        add_small_const(e, 15, 0xC000)
-        e.em(I(IADD, 15, 15, 31, 0), 4)       # scratch addr
-        e.em(IC(IXOR, 19, 18, U_M1, 0), 4)    # ~mask
-        e.em(I(IAND, 14, 14, 18, 0), 4)
-        e.em(I(IAND, 15, 15, 19, 0), 4)
-        e.em(I(IOR, 16, 14, 15, 0), 6)        # v16 = scale slot addr
-        e.em(A.mov3(17, 11, 0), 2)            # v17 = scale value
-        # broadcast inv (v10) -> v27 (temp v14)
-        e.em(ST(0, 1, 10, SCR_INV + 63), 32)
-        e.em(LD(0, 27, 1, SCR_INV), 8)
-        e.em(SH(14, 27, 0x80, 1), 6)
-        e.em(SH(27, 14, 0x80, 1), 8)
-        if amax_only:
-            # Split dynamic quant part 1/2: write the broadcast inv (word63 =
-            # inv) at the start of the dense output and the scale at the own
-            # scale slot; part 2 (fixed=True, write_scale=True) does the dense
-            # quant and re-writes the scale slot.
-            e.em(ST(0, 26, 27, 0), 8)
-            e.em(ST(0, 16, 17, 0), 8)
-            return e.b
-    else:
-        # fixed scale: B buffer (buf1) word63 holds inv_scale f32; every call
-        # reads B base (v5 - call_base = B_base + 4*lane), then broadcasts
-        # word63 with the standard two half-shuffles.
-        e.em(I(ISUB, 17, 5, 30, 0), 4)        # v17 = B base + 4*lane
-        e.em(LD(0, 8, 17, 0), 8)              # word63 = inv_scale
-        e.em(SH(16, 8, 0x80, 1), 6)
-        e.em(SH(27, 16, 0x80, 1), 8)
-    # ---------------- quantize pass ---------------------------------------
-    for b in range((K + 255) // 256):
-        e.em(LD(0, 8, 28, 128 * b), 4)
-        e.em(LD(1, 9, 28, 128 * b + 1), 6)
-        e.em((CVT16 | 8, 0x200 | 10), 6)      # E0
-        e.em(A.mov3(11, 8, 0), 2)
-        shr16(e, 11, gap=2)
-        e.em((CVT16 | 11, 0x200 | 11), 6)     # O0
-        e.em((CVT16 | 9, 0x200 | 12), 6)      # E1
-        e.em(A.mov3(13, 9, 0), 2)
-        shr16(e, 13, gap=2)
-        e.em((CVT16 | 13, 0x200 | 13), 6)     # O1
-        e.gap(4)
-        for r in (10, 11, 12, 13):
-            f32op(e, 'mul', r, r, 27, gap=6)
-        if fixed:
-            for r in (10, 11, 12, 13):
-                f32op(e, 'max', r, r, 24, gap=6)
-            for r in (10, 11, 12, 13):
-                f32op(e, 'min', r, r, 23, gap=6)
-        for r in (10, 11, 12, 13):
-            e.em(((0x07000000 | r) & 0xffffffff,
-                  (0x00000200 | r) & 0xffffffff), 6)
-        e.em(((0x08000000 | (11 << 11) | 10) & 0xffffffff,
-               (0x00000600 | 14) & 0xffffffff), 6)   # [0,4]
-        e.em(((0x42000000 | (12 << 11) | 14) & 0xffffffff,
-               (0x00000600 | 15) & 0xffffffff), 6)   # [0,1,4]
-        e.em(((0x22000000 | (13 << 11) | 15) & 0xffffffff,
-               (0x00080600 | 14) & 0xffffffff), 6)   # [0,1,2,4]
-        e.em(ST(0, 26, 14, 64 * b), 8)
-    if not fixed:
-        e.em(ST(0, 16, 17, 0), 8)            # own scale slot
-    if write_scale:
-        # Split fixed-quant part 2/2: B == output buffer.  Read the scale
-        # written by part 1 at B word dense//4 (lane63 after offset) and
-        # write it back to the own scale slot, so the VPU output bucket
-        # writeback cannot clobber it.
-        e.em(I(ISUB, 17, 5, 30, 0), 4)
-        e.em(LD(0, 16, 17, dense // 4 - 63), 8)
-        e.em(SH(14, 16, 0x80, 1), 6)
-        e.em(SH(16, 14, 0x80, 1), 8)
-        e.em(A.mov3(21, 18, 0), 2)
-        add_small_const(e, 19, dense)
-        e.em(I(IADD, 19, 19, 31, 0), 4)
-        add_small_const(e, 17, 0xC000)
-        e.em(I(IADD, 17, 17, 31, 0), 4)
-        e.em(IC(IXOR, 18, 21, U_M1, 0), 4)
-        e.em(I(IAND, 19, 19, 21, 0), 4)
-        e.em(I(IAND, 17, 17, 18, 0), 4)
-        e.em(I(IOR, 19, 19, 17, 0), 6)
-        e.em(ST(0, 19, 16, 0), 8)
+    e.em(SH(15, 14, 0x00, 1), 6)
+    e.em(A.binop('max', 14, 14, 15, f16=True), 6)
+    e.em(A.mov3(15, 14, 0), 2); shr16(e, 15, gap=2)
+    e.em(A.mov3(16, 14, 0), 2); shl16(e, 16, gap=2)
+    e.em(I(IOR, 15, 15, 16, 0), 6)
+    e.em(A.binop('max', 14, 14, 15, f16=True), 6)
+    e.em((CVT16 | 14, 0x200 | 8), 8)          # v8 = amax (word0 f32)
+    # inv = 127*rec(amax), 1 Newton; scale = amax * (1/127)
+    f32un(e, 'rec', 10, 8, gap=16)
+    f32op(e, 'mul', 11, 8, 10, gap=6)
+    f32op(e, 'sub', 11, 22, 11, gap=8)
+    f32op(e, 'mul', 10, 10, 11, gap=6)
+    f32op(e, 'mul', 10, 10, 23, gap=6)
+    f32op(e, 'mul', 11, 8, 25, gap=6)
+    # zero-row mask from amax bits
+    e.em(IC(ISUB, 12, 8, U_S1, 0), 4)
+    e.em(IC(IASHR, 12, 12, U_S3F, 0), 4)
+    e.em(IC(IXOR, 12, 12, U_M1, 0), 4)        # masknz
+    e.em(IC(IXOR, 13, 12, U_M1, 0), 4)
+    e.em(A.mov3(14, 9, 0), 2)
+    e.em(I(IAND, 10, 10, 12, 0), 4)
+    e.em(I(IAND, 14, 14, 13, 0), 4)
+    e.em(I(IOR, 10, 10, 14, 0), 6)            # inv (zero->1)
+    e.em(A.mov3(14, 9, 0), 2)
+    e.em(I(IAND, 11, 11, 12, 0), 4)
+    e.em(I(IAND, 14, 14, 13, 0), 4)
+    e.em(I(IOR, 11, 11, 14, 0), 6)            # scale (zero->1)
+    # scale slot at v31 + K, after the quant loop; guard inactive calls
+    # to scratch.  v18 = saved mask.
+    add_small_const(e, 14, dense)
+    e.em(I(IADD, 14, 14, 31, 0), 4)           # v14 = active slot addr
+    add_small_const(e, 15, 0xC000)
+    e.em(I(IADD, 15, 15, 31, 0), 4)           # scratch addr
+    e.em(IC(IXOR, 19, 18, U_M1, 0), 4)        # ~mask
+    e.em(I(IAND, 14, 14, 18, 0), 4)
+    e.em(I(IAND, 15, 15, 19, 0), 4)
+    e.em(I(IOR, 16, 14, 15, 0), 6)            # v16 = scale slot addr
+    e.em(A.mov3(17, 11, 0), 2)                # v17 = scale value
+    # broadcast inv (v10) -> v27 (temp v14)
+    e.em(ST(0, 1, 10, SCR_INV + 63), 32)
+    e.em(LD(0, 27, 1, SCR_INV), 8)
+    e.em(SH(14, 27, 0x80, 1), 6)
+    e.em(SH(27, 14, 0x80, 1), 8)
+    if amax_only:
+        # Split dynamic quant part 1/2: write the broadcast inv (word63 =
+        # inv) at the start of the dense output and the scale at the own
+        # scale slot; part 2 (fixed=True, write_scale=True) does the dense
+        # quant and re-writes the scale slot.
+        e.em(ST(0, 26, 27, 0), 8)
+        e.em(ST(0, 16, 17, 0), 8)
+        return e.b
+    _emit_quant_pass(e, K, False, False)
+    e.em(ST(0, 16, 17, 0), 8)                # own scale slot
     return e.b
+
 
 def patch_uregs(img, fixed_scale=None):
     img = bytearray(img)
