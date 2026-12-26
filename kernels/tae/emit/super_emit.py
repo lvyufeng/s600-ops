@@ -637,6 +637,60 @@ class SuperEmitter:
             "packet_reloc": reloc,
         }
 
+    def load_vpu_packed(self, base_op, base_bucket, template_bytes):
+        """Load a captured *packed* base program (vpu_progs) for composition.
+
+        Packed programs are arbitrary-size 3-buffer elementwise kernels
+        (window = whole bucket in L1, up to 16 KB per pass); the ACU text and
+        cmd block come from the captured image, the VPU template is replaced
+        by ours.  Layout observed in the captured slice for base_op
+        'binary.mul' (buckets 2048/3072):
+            [0x1000, text_end)  ACU text (0x1600 B, ends at first 0x3f800000)
+            [text_end, old_tpl) rodata (opaque, size = old_tpl - text_end)
+            [old_tpl, cmd)      original template (replaced)
+            [cmd, cmd+0x100)    cmd block (two template-PC regs at +0x14/+0x24)
+        buffer sizes come from the bucket entry (all three equal the bucket
+        byte size); arg ids are the usual own-kernel {2:b0,4:ro,5:b1,6:b2}.
+        """
+        own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+        if own_dir not in sys.path:
+            sys.path.insert(0, own_dir)
+        import own_asm as OA  # noqa: E402
+        import vpu_progs as _VP  # noqa: E402
+        import struct as _st
+        progs = _VP.PROGS[base_op]
+        v = progs["buckets"][base_bucket]
+        img = OA.lz4_decompress(progs["img_lz4"], progs["img_total"])
+        sl = bytes(img[v["off"]:v["off"] + v["img_len"]])
+        cmds = OA._find_cmds(sl)
+        if len(cmds) != 1:
+            raise SystemExit("packed %s/%d: expected 1 cmd, got %d" %
+                             (base_op, base_bucket, len(cmds)))
+        cs = cmds[0]
+        old_tpl = (_st.unpack_from("<I", sl, cs + 0x14)[0] & 0x0FFFFFFF) << 4
+        fill = 0x3F800000
+        words = _st.unpack_from("<%dI" % ((old_tpl - 0x1000) // 4), sl, 0x1000)
+        ff = next(i for i, w in enumerate(words) if w == fill)
+        text_end = 0x1000 + ff * 4
+        text = sl[0x1000:text_end]
+        if len(text) % 16:
+            raise SystemExit("packed text not 16B aligned: %d" % len(text))
+        ro = sl[text_end:old_tpl]
+        cmd = sl[cs:cs + 0x100]
+        bufsz = [int(x[1]) for x in v["bufs"]]
+        if len(bufsz) != 3:
+            raise SystemExit("packed bufs != 3")
+        return {
+            "kind": "vpu", "shape_key": "packed:%s:%d" % (base_op, base_bucket),
+            "text": text, "text_bytes": len(text),
+            "cmd": cmd, "tpl": bytes(template_bytes),
+            "ro": {"bytes": ro, "size": len(ro), "rec": None, "N": 0},
+            "ro_size": len(ro),
+            "buf_sizes": {"b0": bufsz[0], "b1": bufsz[1], "b2": bufsz[2]},
+            "args": {2: "b0", 4: "ro", 5: "b1", 6: "b2"},
+            "packet_reloc": [],
+        }
+
     def load_vpu_single(self, shape_key, template_bytes, ro_off=None,
                         cmd_patch=None, text_bytes=None):
         """Load ONLY the first ACU call of an own VPU kernel (one bin chunk).
@@ -704,11 +758,14 @@ class SuperEmitter:
         """
         loaded = []
         for sp in segspecs:
-            if sp.get("dtype") in ("vpu", "vpu_single") or sp.get("kind") == "vpu":
+            if sp.get("dtype") in ("vpu", "vpu_single", "vpu_packed") or sp.get("kind") == "vpu":
                 tpl = sp.get("template_bytes", sp.get("template"))
                 if tpl is None:
                     raise SystemExit("vpu segment needs template_bytes")
-                if sp.get("dtype") == "vpu_single":
+                if sp.get("dtype") == "vpu_packed":
+                    ld = self.load_vpu_packed(sp["packed_base"],
+                                              sp["packed_bucket"], tpl)
+                elif sp.get("dtype") == "vpu_single":
                     ld = self.load_vpu_single(sp["shape_key"], tpl,
                                               ro_off=sp.get("ro_off"),
                                               cmd_patch=sp.get("cmd_patch"))

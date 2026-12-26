@@ -378,6 +378,105 @@ def main():
             names[r] = "W_" + p
         with open(os.path.join(D, "bufnames.json"), "w") as fh:
             json.dump(names, fh, indent=1)
+    elif args.case == "layer2_real":
+        # Task2-MLP chain with REAL layer0 weights (gen_real_layer2.py data):
+        #   quant(h2) K=1024 per-row -> gate/up mm (real per-channel ro)
+        #   -> scale G/U FULL 3072 f32 (packed binary.mul bucket 3072)
+        #   -> silu f16 (packed bucket 2048, real G16/U16 inputs)
+        #   -> quant(act) K=3072 per-row (packed bucket 2048)
+        #   -> down mm -> scale D (bin1024)
+        # Buffer map (indices chosen to match gen_real_layer2.py):
+        #   0 x_h2(f16) 1 A_h2(int8+slot) 2 G(f32 12KB) 3 U(f32 12KB) 4 D(f32)
+        #   5 G16(f16) 6 U16(f16) 7 act16(f16) 8 A_act(int8+slot)
+        #   9 Wg 10 Wu 11 Wd (weights)
+        import json
+        if not args.data:
+            raise SystemExit("--data DIR required (gen_real_layer2.py output)")
+        D = args.data
+        BUF = {"x_h2": 0, "A_h2": 1, "G": 2, "U": 3, "D": 4, "G16": 5,
+               "U16": 6, "act16": 7, "A_act": 8}
+        WREG = {"gate": 9, "up": 10, "down": 11}
+        ROREG = {"gate": 12, "up": 13, "down": 14}
+        R_BIN512, R_BIN1024 = 15, 16      # VPU rodata GPRs
+        R_PK2048, R_PK3072 = 17, 18
+        BREG = {v: 19 + v for v in BUF.values()}
+        ro = {}
+        for nm, fn in (("gate", "gate_proj"), ("up", "up_proj"),
+                       ("down", "down_proj")):
+            ro[nm] = open(os.path.join(D, "ro_%s.bin" % fn), "rb").read()
+
+        segs = []
+
+        def quant(k, bucket, shape, xbuf, outbuf, ro_reg, packed=None):
+            tp = build_quant_template(k, fixed=False, bucket=bucket)
+            d = {"dtype": "vpu", "shape_key": shape,
+                 "template_bytes": tp,
+                 "gpr": {"b0": BREG[xbuf], "b1": BREG[xbuf],
+                         "b2": BREG[outbuf], "ro": ro_reg},
+                 "buf": {"b0": xbuf, "b1": xbuf, "b2": outbuf}}
+            if packed:
+                d["dtype"] = "vpu_packed"
+                d["packed_base"] = "binary.mul"
+                d["packed_bucket"] = packed
+                d["ro_key"] = ("pk", packed)
+            else:
+                d["ro_key"] = ("vpu", shape)
+            return d
+
+        def tae(shape, abuf, wreg, cbuf, rreg):
+            nm = {9: "gate", 10: "up", 11: "down"}[wreg]
+            return {"dtype": "tae", "shape": shape,
+                    "gpr": {"A": BREG[abuf], "B": WREG[nm],
+                            "C": BREG[cbuf], "ro": ROREG[nm]},
+                    "buf": {"A": abuf, "B": WREG[nm], "C": cbuf},
+                    "ro_bytes": ro[nm], "ro_key": ("tae_ro", nm)}
+
+        def scale(dst, srcA, k_slot):
+            soff = k_slot // 4 - 63
+            return {"dtype": "vpu", "shape_key": "bin1024",
+                    "template_bytes": build_scale_template(soff),
+                    "gpr": {"b0": BREG[dst], "b1": BREG[srcA],
+                            "b2": BREG[dst], "ro": R_BIN1024},
+                    "buf": {"b0": dst, "b1": srcA, "b2": dst},
+                    "ro_key": ("vpu", "bin1024")}
+
+        def pscale(dst, srcA, k_slot):
+            # full-buffer scale on packed binary.mul bucket 3072 (12 KB)
+            soff = k_slot // 4 - 63
+            return {"dtype": "vpu_packed", "packed_base": "binary.mul",
+                    "packed_bucket": 3072,
+                    "template_bytes": build_scale_template(soff),
+                    "gpr": {"b0": BREG[dst], "b1": BREG[srcA],
+                            "b2": BREG[dst], "ro": R_PK3072},
+                    "buf": {"b0": dst, "b1": srcA, "b2": dst},
+                    "ro_key": ("pk", 3072)}
+
+        def silu(g16, u16, out16):
+            own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+            if own_dir not in sys.path:
+                sys.path.insert(0, own_dir)
+            import own_kernels as OK  # noqa: E402
+            return {"dtype": "vpu_packed", "packed_base": "binary.mul",
+                    "packed_bucket": 2048,
+                    "template_bytes": OK.SILU_TPL,
+                    "gpr": {"b0": BREG[g16], "b1": BREG[u16],
+                            "b2": BREG[out16], "ro": R_PK2048},
+                    "buf": {"b0": g16, "b1": u16, "b2": out16},
+                    "ro_key": ("pk", 2048)}
+
+        segs.append(quant(1024, 2048, "bin512", BUF["x_h2"], BUF["A_h2"],
+                          R_BIN512))
+        segs.append(tae((1, 1024, 3072), BUF["A_h2"], 9, BUF["G"], 12))
+        segs.append(tae((1, 1024, 3072), BUF["A_h2"], 10, BUF["U"], 13))
+        segs.append(pscale(BUF["G"], BUF["A_h2"], 1024))
+        segs.append(pscale(BUF["U"], BUF["A_h2"], 1024))
+        segs.append(silu(BUF["G16"], BUF["U16"], BUF["act16"]))
+        segs.append(quant(3072, 8192, "packed", BUF["act16"], BUF["A_act"],
+                          R_PK2048, packed=2048))
+        segs.append(tae((1, 3072, 1024), BUF["A_act"], 11, BUF["D"], 14))
+        segs.append(scale(BUF["D"], BUF["A_act"], 3072))
+        ker = se.emit(segs, name="super_layer2")
+        plan = ["nseg %d" % len(segs)]
     else:
         raise SystemExit("unknown case %r" % args.case)
     write_case(out, ker, plan)
