@@ -1,0 +1,116 @@
+{
+ "kernel": "super_task2",
+ "placeholder_cast": false,
+ "buffers": {
+  "0": {
+   "name": "attn",
+   "size": 4096,
+   "usage": 1
+  },
+  "1": {
+   "name": "x",
+   "size": 2048,
+   "usage": 2
+  },
+  "2": {
+   "name": "h",
+   "size": 2048,
+   "usage": 2
+  },
+  "3": {
+   "name": "post_ln_w",
+   "size": 2048,
+   "usage": 1
+  },
+  "4": {
+   "name": "next_in_ln_w",
+   "size": 2048,
+   "usage": 1
+  },
+  "5": {
+   "name": "Wo",
+   "size": 2097152,
+   "usage": 1
+  },
+  "6": {
+   "name": "Wg",
+   "size": 3145728,
+   "usage": 1
+  },
+  "7": {
+   "name": "Wu",
+   "size": 3145728,
+   "usage": 1
+  },
+  "8": {
+   "name": "Wd",
+   "size": 3145728,
+   "usage": 1
+  },
+  "9": {
+   "name": "ro_o",
+   "size": 16384,
+   "usage": 1
+  },
+  "10": {
+   "name": "ro_g",
+   "size": 49152,
+   "usage": 1
+  },
+  "11": {
+   "name": "ro_u",
+   "size": 49152,
+   "usage": 1
+  },
+  "12": {
+   "name": "ro_d",
+   "size": 16384,
+   "usage": 1
+  },
+  "13": {
+   "name": "Aq",
+   "size": 12288,
+   "usage": 2
+  },
+  "14": {
+   "name": "O_f32",
+   "size": 4096,
+   "usage": 2
+  },
+  "15": {
+   "name": "O16",
+   "size": 4096,
+   "usage": 2
+  },
+  "16": {
+   "name": "X1",
+   "size": 2048,
+   "usage": 2
+  },
+  "17": {
+   "name": "G",
+   "size": 12288,
+   "usage": 2
+  },
+  "18": {
+   "name": "U",
+   "size": 12288,
+   "usage": 2
+  },
+  "19": {
+   "name": "G16",
+   "size": 12288,
+   "usage": 2
+  },
+  "20": {
+   "name": "U16",
+   "size": 12288,
+   "usage": 2
+  },
+  "21": {
+   "name": "ACT16",
+   "size": 8192,
+   "usage": 2
+  }
+ }
+}

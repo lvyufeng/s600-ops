@@ -101,20 +101,30 @@ def build_scale_template(scale_off_words):
     return sk.words(sk.assemble(e.b))
 
 
-def build_cast_template(scale_off_words, gap_after_prologue=8):
-    """own VPU f32*scale -> f16 cast (bin skeleton, port-addressed stores).
+def build_cast_template(scale_off_words=None, gap_after_prologue=8,
+                        input_bytes=4096):
+    """own VPU f32 [*scale] -> f16 cast (bin1024 / packed3072).
 
-    Per ACU call (1 KB output window at C + call_base): reads 2 KB of the
-    input (two consecutive 1 KB chunks) with stride-2 lane addressing
-    (v28 = 2*v1 = 2*call_base + 8*lane, v29 = v28 + 4), multiplies by the
-    runtime scale broadcast (v27, read from B-buffer word 63+off), packs f16
-    pairs (CVT32 low half + shl16 + OR) and stores 1 KB to the output window.
-      * bin1024 (4 calls, input 1024 f32): calls 0..1 emit 2048 B of f16,
-        calls 2..3 write garbage into the *next* 2 KB of the output buffer
-        (output buffer must be allocated 4096 B; only [0:2048) is valid).
-      * packed bucket 3072 (12 calls, input 3072 f32): calls 0..5 emit
-        6144 B f16 in one segment; calls 6..11 write garbage at +6144..12288
-        (output buffer 12288 B).
+    Per ACU call: reads 2 KB of input f32 (two 1 KB chunks) using stride-2
+    lane addresses (v28 = 2*call_base + 8*lane for the even/odd f32 pairs;
+    v30 = v28 + 1024 for the second 1 KB chunk), converts + packs two f16 per
+    32-bit word (CVT32, shl16, OR), and port-STs 1 KB to C at call_base.
+
+    IMPORTANT: LD immediate is limited to 255 words (0x3ff bytes?) on this
+    hardware; offsets 256/384 words wrap and read the wrong data.  We
+    therefore build v30 = v28 + 1024 bytes explicitly and keep every LD
+    immediate in {0,1,128,129}.
+    IMPORTANT: port ST C window is 1 KB per call; stores use 0/64/128/192 words.
+
+    Input layout: at most 2 KB per call beginning at 2*call_base.  Calls where
+    call_base >= input_bytes/2 are tail calls; their input base is clamped to
+    0 so they never read past the input buffer (their C slices are garbage and
+    must be allocated, i.e. output buffer size >= input element count bytes;
+    only the first input_bytes/2 bytes are valid f16).
+
+    scale_off_words is None for pure cast, or the B-buffer word offset of the
+    runtime f32 scale (own_quant a_scale slot: k_slot//4 - 63), in which case
+    out = (float16)(in * scale).
     """
     own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
     if own_dir not in sys.path:
@@ -125,37 +135,48 @@ def build_cast_template(scale_off_words, gap_after_prologue=8):
     sk = A.Skeleton("bin")
     e = R.B()
     e.em(Q.I(Q.ISUB, 20, 6, 6), 4)               # v20 = 0
-    e.em(Q.IC(Q.IADD, 17, 20, Q.U_M1, 0), 4)     # v17 = -1
+    # call_base = v1 & ~0x3FF (broadcast to all lanes)
+    e.em(Q.IC(Q.IADD, 17, 20, Q.U_M1, 0), 4)     # -1
     Q.shl(e, 17, 10, gap=2)                      # 0xFFFFFC00
-    e.em(Q.I(Q.IAND, 30, 1, 17, 0), 4)           # v30 = call_base
-    e.em(Q.I(Q.ISUB, 17, 5, 30, 0), 4)           # v17 = B base + 4*lane
-    e.em(Q.LD(0, 8, 17, scale_off_words), 8)     # lane63 = scale word
-    e.em(Q.SH(16, 8, 0x80, 1), 6)
-    e.em(Q.SH(27, 16, 0x80, 1), 8)               # v27 = broadcast scale
-    e.em(Q.I(Q.IADD, 28, 1, 1), 8)               # v28 = v1 + v1 = 2*call_base+8*lane
-    e.em(Q.IC(Q.IADD, 29, 20, Q.U_S1), 4)        # v29 = 1
-    e.em(Q.IC(Q.ISHL, 29, 29, Q.U_S2), 4)        # v29 = 4
-    e.em(Q.I(Q.IADD, 29, 28, 29), 6)             # v29 = v28 + 4 (odd words)
-    if os.environ.get("CAST_MODE") == "copy":
-        for j in range(4):
-            e.em(Q.LD(0, 8, 28, 128 * j), 8)
-            e.em(Q.ST(0, 1, 8, 128 * j), 8)
-        return sk.words(sk.assemble(e.b))
-    if os.environ.get("CAST_MODE") == "cvt":
-        for j in range(4):
-            e.em(Q.LD(0, 8, 28, 128 * j), 8)
-            e.em(Q.LD(1, 9, 28, 128 * j + 1), 8)
-            R.cvt(e, R.CVT32, 10, 8, gap=8)
-            R.cvt(e, R.CVT32, 11, 9, gap=8)
-            R.em_shl16(e, 11)
-            e.em(Q.I(Q.IOR, 10, 10, 11, 0), 4)
-            e.em(Q.ST(0, 1, 10, 64 * j), 8)
-        return sk.words(sk.assemble(e.b))
+    e.em(Q.I(Q.IAND, 22, 1, 17, 0), 4)           # v22 = call_base
+    # valid-call clamp: cb = call_base if call_base < input_bytes/2 else 0
+    limit = input_bytes // 2
+    Q.add_small_const(e, 21, limit - 1)          # v21 = limit-1
+    e.em(Q.I(Q.ISUB, 23, 21, 22, 0), 4)          # t = limit-1 - call_base
+    e.em(Q.IC(Q.IASHR, 23, 23, Q.U_S3F, 0), 4)   # mask = t>>31
+    e.em(Q.IC(Q.IXOR, 23, 23, Q.U_M1, 0), 4)     # ~mask
+    e.em(Q.I(Q.IAND, 24, 22, 23, 0), 4)          # v24 = cb (clamped)
+    # lane byte offset = v1 - call_base
+    e.em(Q.I(Q.ISUB, 25, 1, 22, 0), 4)           # v25 = 4*lane
+    # v28 = 2*cb + 8*lane  (even lane addresses)
+    e.em(Q.I(Q.IADD, 26, 24, 24, 0), 4)          # 2*cb
+    e.em(Q.I(Q.IADD, 28, 26, 25, 0), 6)          # 2*cb + 4*lane
+    e.em(Q.I(Q.IADD, 28, 28, 25, 0), 6)          # 2*cb + 8*lane
+    # v30 = v28 + 1024 (second 1 KB input chunk)
+    Q.add_small_const(e, 26, 1024)               # v26 = 1024
+    e.em(Q.I(Q.IADD, 30, 28, 26, 0), 6)          # v30 = v28 + 1024
+    if scale_off_words is not None:
+        # B buffer (b1): v5 - call_base = B base + 4*lane; scale slot word
+        e.em(Q.I(Q.ISUB, 17, 5, 22, 0), 4)
+        e.em(Q.I(Q.IADD, 17, 17, 25, 0), 4)      # B base + 4*lane + 4*lane? no
+        # v17 currently v5 - call_base = B base + 4*lane already (v5 =
+        # B_base + call_base + 4*lane)
+        e.em(Q.LD(0, 8, 17, scale_off_words), 8)
+        e.em(Q.SH(16, 8, 0x80, 1), 6)
+        e.em(Q.SH(27, 16, 0x80, 1), 8)           # v27 = broadcast scale
     for j in range(4):
-        e.em(Q.LD(0, 8, 28, 128 * j), 8)
-        e.em(Q.LD(0, 9, 29, 128 * j), 8)
-        e.em(A.binop("mul", 8, 8, 27, slot=0, f16=False), 8)
-        e.em(A.binop("mul", 9, 9, 27, slot=0, f16=False), 8)
+        if j < 2:
+            base = 28
+            off = 128 * j
+        else:
+            base = 30
+            off = 128 * (j - 2)
+        # even/odd f32 in this 512 B block
+        e.em(Q.LD(0, 8, base, off), 8)
+        e.em(Q.LD(0, 9, base, off + 1), 8)
+        if scale_off_words is not None:
+            e.em(A.binop("mul", 8, 8, 27, slot=0, f16=False), 8)
+            e.em(A.binop("mul", 9, 9, 27, slot=0, f16=False), 8)
         R.cvt(e, R.CVT32, 10, 8, gap=8)
         R.cvt(e, R.CVT32, 11, 9, gap=8)
         R.em_shl16(e, 11)
@@ -348,6 +369,146 @@ def main():
                 "tae 1 1024 3072 6 7 15",
                 "tae 1 1024 3072 6 8 16",
                 "tae 1 3072 1024 9 10 17"]
+    elif args.case == "task2":
+        # ===== full Task2 (layer non-attention supertask) =================
+        # Buffer map (final interface; names printed to bufnames.json):
+        #   FD-visible:
+        #   0 attn (4096, in) f16[2048] attention output (pre o_proj)
+        #   1 x    (2048, in/out) residual stream (state[0:2048])
+        #   2 h    (2048, out)  rmsnorm output; FD binds state+2048
+        #   3 post_ln_w (2048,in)  4 next_in_ln_w (2048,in)
+        #   5 Wo 6 Wg 7 Wu 8 Wd (int8 B[k][n]; in)
+        #   9 ro_o(16K) 10 ro_g(48K) 11 ro_u(48K) 12 ro_d(16K) (in, per-chan)
+        #   internal: 13 Aq(12K) 14 Of32(4K) 15 O16(4K) 16 X1(2K)
+        #             17 G(12K) 18 U(12K) 19 G16(12K) 20 U16(12K) 21 ACT16(8K)
+        import json as _json
+        if not args.data:
+            raise SystemExit("--data DIR required (gen_real_task2.py output)")
+        D = args.data
+        PH = os.environ.get("PLACEHOLDER_CAST", "") == "1"
+        NAMES = ["attn", "x", "h", "post_ln_w", "next_in_ln_w",
+                 "Wo", "Wg", "Wu", "Wd", "ro_o", "ro_g", "ro_u", "ro_d",
+                 "Aq", "O_f32", "O16", "X1", "G", "U", "G16", "U16", "ACT16"]
+        if PH:
+            NAMES = NAMES + ["D16_ph"]                 # placeholder-only buf 22
+        R = {i: i + 4 for i in range(len(NAMES))}      # buffers -> GPR 4..
+        R_RO_B512 = 4 + len(NAMES)                     # VPU ro GPRs
+        R_RO_B1024, R_RO_PK2048, R_RO_PK3072 = (R_RO_B512 + 1,
+                                                R_RO_B512 + 2,
+                                                R_RO_B512 + 3)
+        ATT, X, H, POSTW, NEXTW = 0, 1, 2, 3, 4
+        WO, WG, WU, WD, RO_O, RO_G, RO_U, RO_D = 5, 6, 7, 8, 9, 10, 11, 12
+        AQ, OF32, O16, X1, G, U, G16, U16, ACT16 = 13, 14, 15, 16, 17, 18, 19, 20, 21
+
+        def vpu(shape, tpl, gpr_roles, buf, ro_reg, ro_key, packed=None):
+            d = {"dtype": "vpu" if packed is None else "vpu_packed",
+                 "shape_key": shape, "template_bytes": tpl,
+                 "gpr": gpr_roles, "buf": buf, "ro_key": ro_key}
+            if packed is not None:
+                d["packed_base"] = "binary.mul"
+                d["packed_bucket"] = packed
+                d.pop("shape_key", None)
+            return d
+
+        def quant(k, bucket, shape, xb, ob, rreg, packed=None):
+            tp = build_quant_template(k, fixed=False, bucket=bucket)
+            return vpu(shape, tp, {"b0": R[xb], "b1": R[xb], "b2": R[ob],
+                                   "ro": rreg},
+                       {"b0": xb, "b1": xb, "b2": ob}, rreg,
+                       ("vpu", shape) if packed is None else ("pk", packed),
+                       packed=packed)
+
+        def tae(shape, ab, wb, cb, rb):
+            return {"dtype": "tae", "shape": shape,
+                    "gpr": {"A": R[ab], "B": R[wb], "C": R[cb],
+                            "ro": R[rb]},
+                    "buf": {"A": ab, "B": wb, "C": cb},
+                    "ro_buf": rb}
+
+        def cast(f32b, outb, k_slot, packed=None):
+            tp = build_cast_template(k_slot // 4 - 63)
+            if packed is None:
+                return vpu("bin1024", tp,
+                           {"b0": R[f32b], "b1": R[AQ], "b2": R[outb],
+                            "ro": R_RO_B1024},
+                           {"b0": f32b, "b1": AQ, "b2": outb},
+                           R_RO_B1024, ("vpu", "bin1024"))
+            return vpu(None, tp,
+                       {"b0": R[f32b], "b1": R[AQ], "b2": R[outb],
+                        "ro": R_RO_PK3072},
+                       {"b0": f32b, "b1": AQ, "b2": outb},
+                       R_RO_PK3072, ("pk", 3072), packed=3072)
+
+        def addnorm(a, b, out, wbuf):
+            own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+            if own_dir not in sys.path:
+                sys.path.insert(0, own_dir)
+            import own_asm as A  # noqa: E402
+            import rmsnorm_gen as RG  # noqa: E402
+            import own_add as OA  # noqa: E402
+            sk = A.Skeleton("bin")
+            add_tpl = sk.words(sk.assemble(OA.gen_body_add()))
+            rms_tpl = sk.words(sk.assemble(RG.gen_body_f32(1024, True)))
+            return [
+                vpu("bin512", add_tpl,
+                    {"b0": R[a], "b1": R[b], "b2": R[out], "ro": R_RO_B512},
+                    {"b0": a, "b1": b, "b2": out}, R_RO_B512,
+                    ("vpu", "bin512")),
+                vpu("bin512", rms_tpl,
+                    {"b0": R[out], "b1": R[wbuf], "b2": R[H],
+                     "ro": R_RO_B512},
+                    {"b0": out, "b1": wbuf, "b2": H}, R_RO_B512,
+                    ("vpu", "bin512")),
+            ]
+
+        def silu():
+            own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+            if own_dir not in sys.path:
+                sys.path.insert(0, own_dir)
+            import own_kernels as OK  # noqa: E402
+            return vpu(None, OK.SILU_TPL,
+                       {"b0": R[G16], "b1": R[U16], "b2": R[ACT16],
+                        "ro": R_RO_PK2048},
+                       {"b0": G16, "b1": U16, "b2": ACT16}, R_RO_PK2048,
+                       ("pk", 2048), packed=2048)
+
+        segs = []
+        segs.append(quant(2048, 4096, "bin1024", ATT, AQ, R_RO_B1024))
+        segs.append(tae((1, 2048, 1024), AQ, WO, OF32, RO_O))
+        if not PH:
+            segs.append(cast(OF32, O16, 2048))
+        segs += addnorm(X, O16, X1, POSTW)
+        segs.append(quant(1024, 2048, "bin512", H, AQ, R_RO_B512))
+        segs.append(tae((1, 1024, 3072), AQ, WG, G, RO_G))
+        segs.append(tae((1, 1024, 3072), AQ, WU, U, RO_U))
+        if not PH:
+            segs.append(cast(G, G16, 1024, packed=3072))
+            segs.append(cast(U, U16, 1024, packed=3072))
+        segs.append(silu())
+        segs.append(quant(3072, 8192, "packed", ACT16, AQ, R_RO_PK2048,
+                          packed=2048))
+        segs.append(tae((1, 3072, 1024), AQ, WD, OF32, RO_D))
+        if not PH:
+            segs.append(cast(OF32, O16, 3072))
+        d16buf = 22 if PH else O16
+        segs += addnorm(X1, d16buf, X, NEXTW)
+        ker = se.emit(segs, name="super_task2"
+                      + ("_ph" if PH else ""))
+        plan = ["nseg %d" % len(segs), "placeholder_cast %d" % (1 if PH else 0)]
+        # buffer names + final meta/bufnames.json
+        bn = {}
+        for idx, size, usage in ker.bufs:
+            bn[str(idx)] = {"name": NAMES[idx] if idx < len(NAMES)
+                            else "buf%d" % idx,
+                            "size": size, "usage": usage}
+        with open(os.path.join(out, "bufnames.json"), "w") as f:
+            _json.dump({"kernel": "super_task2",
+                        "placeholder_cast": bool(PH),
+                        "buffers": bn}, f, indent=1)
+        with open(os.path.join(out, "meta.txt"), "a") as f:
+            for idx, size, usage in ker.bufs:
+                f.write("bufname %d %s\n" %
+                        (idx, NAMES[idx] if idx < len(NAMES) else "buf%d" % idx))
     elif args.case == "addnorm":
         # standalone test of add (f16, bin512) + rmsnorm (f16 I/O f32 math, bin512)
         # buffers: 0 x, 1 res, 2 w, 3 x1(out of add), 4 h(out of rmsnorm)
@@ -379,14 +540,14 @@ def main():
         if args.case == "cast":
             k_slot, n_in = 1024, 1024
             spec = {"dtype": "vpu", "shape_key": "bin1024",
-                    "template_bytes": build_cast_template(k_slot // 4 - 63)}
+                    "template_bytes": build_cast_template(None, input_bytes=4096)}
             bufsz = {"b0": 4096, "b1": 4096, "b2": 4096}
             ro_key = ("vpu", "bin1024")
         else:
             k_slot, n_in = 1024, 3072
             spec = {"dtype": "vpu_packed", "packed_base": "binary.mul",
                     "packed_bucket": 3072,
-                    "template_bytes": build_cast_template(k_slot // 4 - 63)}
+                    "template_bytes": build_cast_template(None, input_bytes=12288)}
             bufsz = {"b0": 12288, "b1": 12288, "b2": 12288}
             ro_key = ("pk", 3072)
         R0, R1, R2, RRO = 2, 5, 6, 4

@@ -784,6 +784,11 @@ class SuperEmitter:
         ro_map = {}
         for ld in loaded:
             sp = ld["spec"]
+            if sp.get("ro_buf") is not None:
+                # TAE rodata lives in a caller-provided buffer (per-layer
+                # scales as a DDR buffer) -> no image rodata block.
+                ld["ro_key"] = None
+                continue
             if sp.get("ro_bytes") is not None:
                 key = sp.get("ro_key", ("robytes", len(ro_regions)))
             elif "ro_key" in sp and sp["ro_key"] is not None:
@@ -943,7 +948,9 @@ class SuperEmitter:
             gpr = sp["gpr"]
             buf = sp.get("buf", {})
             for role, reg in gpr.items():
-                if role == "ro":
+                if role == "ro" and sp.get("ro_buf") is not None:
+                    add_binding(reg, "buf", sp["ro_buf"], ld["ro_size"])
+                elif role == "ro":
                     rkey = ld.get("ro_key")
                     ridx = ro_map.get(rkey)
                     if ridx is None:
@@ -961,8 +968,11 @@ class SuperEmitter:
         bufs = {}
         for ld in loaded:
             sp = ld["spec"]
-            for role, bi in sp.get("buf", {}).items():
-                size = ld["buf_sizes"][role]
+            entries = list(sp.get("buf", {}).items())
+            if sp.get("ro_buf") is not None:
+                entries.append(("ro_buf", sp["ro_buf"]))
+            for role, bi in entries:
+                size = ld["ro_size"] if role == "ro_buf" else ld["buf_sizes"][role]
                 usage = 2 if role in ("C", "b2") else 1
                 if bi in bufs:
                     bi0, sz0, us0 = bufs[bi]
@@ -984,7 +994,8 @@ class SuperEmitter:
         # relocate blob patches: build_blob addresses are final
         M0, K0, N0 = (loaded[0]["shape"] if loaded[0]["kind"] == "tae"
                       else (0, 0, 0))
-        layout = {"text_off": text_off, "ro_off": ro_regions[0]["delta"],
+        layout = {"text_off": text_off,
+                  "ro_off": ro_regions[0]["delta"] if ro_regions else 0,
                   "ro_blocks": [{"delta": r["delta"], "size": r["size"]}
                                 for r in ro_regions],
                   "seg_text": seg_text, "text_bytes": text_bytes,

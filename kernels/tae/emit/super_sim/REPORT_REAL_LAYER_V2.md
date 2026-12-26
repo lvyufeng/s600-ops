@@ -97,3 +97,31 @@ quant(h2) K=1024 per-row (bin512)
 ### 7.3 工作树
 - `kernels/tae/emit/build_super_model.py`：新增 `build_cast_template()`（含 `CAST_MODE=copy|cvt` 诊断开关）、`--case cast/cast3072`（cast 独立测试）、`--case addnorm`（add+rmsnorm 测试）
 - `~/super4/casttest`、`~/super4/addnorm` 为上述两个独立测试数据目录
+
+---
+
+## 8. 续作（第三轮）— 完整 Task2 段序/GPR/meta 定稿 + rodata 走 buffer + addnorm 接入（cast 占位）
+
+### 8.1 `--case task2`（完整 Task2，16 段；`PLACEHOLDER_CAST=1` 时去掉 4 个 cast 段 → 12 段）
+Buffer 表（`task2_meta.txt` / `task2_bufnames.json`）：
+- **FD 可见**：0 `attn`(4096,in,f16[2048])、1 `x`(2048,in/out,=state[0:2048])、2 `h`(2048,out,=state[2048:4096]→**FD 用第二个指针 `state+2048` 绑定**)、3 `post_ln_w`(2048,in)、4 `next_in_ln_w`(2048,in)、5 `Wo`(2MB)、6 `Wg`(3MB)、7 `Wu`(3MB)、8 `Wd`(3MB)、9 `ro_o`(16KB)、10 `ro_g`(48KB)、11 `ro_u`(48KB)、12 `ro_d`(16KB)
+- **内部**（FD 只分配/传指针，不需初始化）：13 `Aq`(12288)、14 `O_f32`(4096)、15 `O16`(4096)、16 `X1`(2048)、17 `G`(12288)、18 `U`(12288)、19 `G16`(12288)、20 `U16`(12288)、21 `ACT16`(8192)
+- 段序（16 段）：`quant(attn)K=2048(bin1024)` → `O mm` → `cast O(bin1024)` → `add x+O16→X1` → `rmsnorm(X1,post_ln_w)→h` → `quant(h)K=1024(bin512)` → `gate mm` → `up mm` → `cast G(pk3072)` → `cast U(pk3072)` → `silu(pk2048)` → `quant(act)K=3072(pk2048)` → `down mm` → `cast D(bin1024)` → `add X1+D16→x` → `rmsnorm(x,next_in_ln_w)→h`
+- **GPR：27/29**（22 buffer + 4 VPU ro（bin512/bin1024/pk2048/pk3072）+ special reg3；空闲 reg 2/30/31）。**4 个 cast 段不新增 GPR**（复用 O_f32/Aq/O16/G/U/G16/U16 已有绑定）。
+- 完整 build：`image=319488B, blob=5112B, patches=135, relocs=36`；**image 与层权重/scale 无关**（`--data /dev/null` 可构建）。
+
+### 8.2 rodata 走 buffer（共享 image 服务 28 层）✅
+`super_emit` 新增 TAE `ro_buf`：TAE 的 ro 指针 GPR 绑到 DDR buffer（`in_9..12`），image 不再含 per-channel rodata。MLP/完整任务实测数值不变（G/U 1.28e-5/1.48e-5、D exact 1.3e-5）→ **一个 image 可服务全部 28 层**，每层只需权重/ro 文件（按名：`Wo.bin` 等）。
+
+### 8.3 板测（占位模式：4 个 cast 段省略，O16/D16/G16/U16 由 Python 参考喂入；真实 layer0 权重+激活，5 iters）
+`0.605 ms/task`（12 段）。相对 int8 链路参考 / FP32 参考：
+- `X1`（add）：**0** diff（[x|h] 布局下 add 与两指针 state 接入 ✓）
+- `G`/`U`（f32，含 per-channel ro 来自 buffer；占位模式下为 raw，cmp 中 ×sa3）：**1.28e-5 / 1.48e-5**；vs FP32 0.0308/0.0679
+- `ACT16`（silu，pk2048）：4.98e-4
+- `A_act`（quant K=3072，pk2048）：dense 2/3072 差，scale 精确一致
+- `D`（down+scale+ro buffer）：从 dump A_act 精确重组 **1.31e-5**；vs FP32 0.0844
+- `x2`：2.41e-4（vs FP32 0.0426）；`hnext`：5.96e-4（vs FP32 0.0482）—— 最终 state 两槽（`x`/`h`）在 FD 布局下验证通过。
+- `WARN buf 20 file 12288 > size 8192`：占位构建里 U16 只被 silu(pk2048) 引用（size 8192），gen 按完整构建写了 12288B，属良性告警。
+
+### 8.4 等 cast 模板到位后
+把 4 个 cast 段放回（`PLACEHOLDER_CAST` 不设即可），预计 +4 段、约 +0.1–0.15ms，全 Task2 ≈ 0.7–0.8ms；用 `run_t2.sh`（`PH=0`）直接重跑 gen→build→test→cmp 即可。**未 commit**。
