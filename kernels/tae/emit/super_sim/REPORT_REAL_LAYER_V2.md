@@ -258,3 +258,26 @@ task2_28/
   - 默认 `FLAGOS_S600_SUPER_PAD=2048` 在 L=28 装载到 **layer 24** 时 `CachingDeviceAllocator: failed to allocate 2099200 bytes` OOM；新 image 368,640B 比旧 327,680B 大 40,960B，28 层叠加 pad 后越界。现 `PAD=0` 可全 28 层运行；若需保留 padding，需 FD 侧共享 image 或减小 PAD（待做）。
 - **精度**：L=1 old-vs-super 单层 `x2 relL2=4.538e-2`、`h_next relL2=4.926e-2`（与 split 前相同）；旧路径 f16 token 389，super int8 token 38297（L=1）/1550（L=28）。simulation（`REPORT.md`）表明激活 int8 是主要误差，A2 激活 2-term 可把 logits relL2 从 0.164 降到 0.042；当前 token 差异是 int8 精度翻转，不是确定性问题。
 - **结论**：Task2 级非确定已闭环；FD super 路径恢复确定性（L=1/L=28 均跨进程一致）。下一步：① 性能（quant per-call/瘦身，目标把 0.986ms 降到 ≤0.657ms）；② 精度（A2 或其它方案）以恢复 token 389；③ FD 侧 PAD/image 共享或减 image。
+
+## 10.6 quant fixed 段瘦身与 FD 最终数值（commit `0a8afb3`）
+
+### 10.6.1 fixed 段瘦身
+在 10.4 的 2 段拆分基础上，`own_quant.build_body` 的 fixed 路径做了两项优化（仅 `kernels/own/own_quant.py`）：
+1. **write_scale 路径跳过 clamp**：CVT 是饱和 RN→s8，且 `inv=127/amax` 时 `|y|≤127+eps`（舍入到 -128 需 y≤-127.5，不可达）；通用 `fixed=True` 仍保留 max/min。
+2. **fixed 独立最小 prologue**：只生成 v20=0、clamp 时才生成的 ±127、call mask/地址、B word63 inv 的 LD+SH 广播；不再生成 dynamic 的 0.5/1.0/2.0/128/rec/abs-mask 等常量。dynamic 与 amax 分支代码路径未变。
+- 模板：fixed K1024/2048/3072 体积 11032→7512B、17944→12632B、24856→17752B；dynamic 模板 md5 仍为 `c0603e8b/b23f4c19/ca7a4783`，amax 仍为 `7196f884/88ba9224/38bd2b6c`（逐字节不变）。
+- 验证：
+  - fixed 通用路径（clamp=True）old vs new 单段输出 K1024/K2048 逐字节相同（`90577e1e…`/`c636f7c2…`）；split 路径 {edge,mix,neg,ones,rand,zero} × K1024/2048/3072 **18/18** 输出逐字节相同。
+  - 单 quant 2-seg 1000/1000 同 hash；full Task2 重建 image `3415587f620fc49a3d448837931d9acc`、blob `776a3ab67d2891d94148d8587c78984a`、meta `edda983dbab14c5ec1bb567c9da3fa0e`（352,256B）：`test_super_tailscan -1000` **1000/1000 `23d5ba84e369252f`**（t2fix 输入，与优化前完全相同）；20/20 独立进程 canonical；与旧 split 11 个 out 文件逐字节相同；`cmp_task2.py` 仍 **PASS**（A_act dense diff=2/3072、scale=0.0176704）。
+  - 时间：`test_tae_real_layer 200` **0.541ms/task**（lead 复测；isa2 0.532ms），优于旧单段 0.657/0.736ms 与拆分版 0.986ms。
+- 交付：`~/super6/task2_28_split/` 已更新为上述 image/blob/meta（layers 仍软链旧权重目录）。
+- `n_calls` 溯源（llc-isa，未再继续）：cmd 块内 `f00167f4/f0/fc`、`f0003020`、blob/meta buffer size 均不影响 call 数；`f00167f8` 是必需配置（改后 VPU 无输出）；bin512 vs bin1024 的 ACU text 差异只在 setup 组（`0x3f↔0x7f`、`0x10↔0x20`、`0x30↔0x60` 等），`n_calls` 应由 ACU setup 写入的字段决定；TPL_672 无基于 GPR/flag 的条件 BR，早退不可行。若未来继续压 quant，可改 ACU setup 计数或按 per-call 小 body 重写；当前 0.541ms 已不再是 FD 的主要瓶颈。
+
+### 10.6.2 FD super-Task2 最终实测（更新后的 `~/super6/task2_28_split`）
+| 配置 | 结果 |
+|---|---|
+| L=1, 默认 PAD | token **38297**（确定性）；FD 总 wall 101.66ms（旧 f16 路径约 101.8ms，计入旧算子） |
+| L=28, `FLAGOS_S600_SUPER_PAD=0` | token **1550**（两次一致）；wall **67.83ms**（新 Task2 0.986ms 版 79.11/79.87ms；旧 f16 路径 101–104ms） |
+| L=28, 默认 PAD=2048 | 仍在 layer 24 `failed to allocate 2099200 bytes`（新 image 352,256B 仍偏大 + pad × 28） |
+| 确定性 | L=1 3 次 token 相同；2 次 dump 全 30 文件 md5 相同；L=28 两次 token 1550 相同 |
+| 精度 | L=1 old-vs-super `x2 relL2=4.538e-2`、`h_next=4.926e-2`；token 38297/1550 与旧 389 的差异为 int8 激活精度翻转，非确定性问题；simulation 指出 A2 可将 logits relL2 0.164→0.042，为下一步恢复 token 的候选方案 |
