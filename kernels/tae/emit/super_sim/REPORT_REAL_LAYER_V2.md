@@ -125,3 +125,41 @@ Buffer 表（`task2_meta.txt` / `task2_bufnames.json`）：
 
 ### 8.4 等 cast 模板到位后
 把 4 个 cast 段放回（`PLACEHOLDER_CAST` 不设即可），预计 +4 段、约 +0.1–0.15ms，全 Task2 ≈ 0.7–0.8ms；用 `run_t2.sh`（`PH=0`）直接重跑 gen→build→test→cmp 即可。**未 commit**。
+
+---
+
+## 9. 完整 16 段 Task2 端到端（isa2 cast 接入后）— 板测 PASS
+
+### 9.1 板测（真实 Qwen3-0.6B layer0 权重+真实激活；`~/super5`；5 iters）
+- **`0.726–0.765 ms / task`**（16 段全量，含 4 个 cast；占位 12 段 0.605ms → **4 个 cast 段共 +~0.13ms**，即 ~33µs/段，与 isa2 单测 0.28ms/单段（含 0.2ms 固定开销）一致）。
+- 构建：**image 327,680 B / blob 5,112 B / 22 buffers / 135 patches / 36 relocs / 27 of 29 GPR**（22 buffer + 4 VPU ro + special reg3；空 reg 2/30/31）；16 段。
+- 数值（vs Python int8 链路参考 / FP32 参考 relL2）：
+  | 输出 | vs int8 参考 | vs FP32 | 说明 |
+  |---|---|---|---|
+  | `X1`（add x+O16）| **6.79e-5** | — | O16 = cast(TAE O×sa2)；差来自 f16 1-ulp |
+  | `G`（TAE raw×sa3）| **1.28e-5** | 0.0308 | 含 per-channel ro from buffer |
+  | `U`（TAE raw×sa3）| **1.48e-5** | 0.0679 | |
+  | `G16`（cast G）| relL2 1.01e-4（48/3072 f16 差 1ulp）| — | |
+  | `U16`（cast U）| relL2 7.56e-5（64/3072 f16 差 1ulp）| — | |
+  | `ACT16`（silu）| 5.15e-4 | — | f16 舍入级 |
+  | `A_act`（quant K=3072）| dense **2/3072** 差；a_scale 精确一致 | — | silu 边界翻转 |
+  | `D`（TAE raw×sa4）| 从 dump A_act 重组 **1.31e-5**；vs py 链路 5.38e-3 | 0.0844 | py 链路差来自 2 个码点翻转 |
+  | `D16`（cast D）| relL2 5.38e-3 vs oracle（同 D）| — | |
+  | `x2`（final add）| 2.70e-3 | **0.0426** | 最终 residual |
+  | `hnext`（rmsnorm(next)）| 3.03e-3 | **0.0483** | 最终 h（供下一层 attention）|
+  - 说明：G/U/D 是 TAE 的 **raw** 输出（per-channel ro 已乘、per-row a_scale 未乘——a_scale 在 cast 里乘），比对时 ×sa3 / ×sa4。
+  - cast 段本身 0 字节差（isa2 已单测 1024/3072 纯 cast 与融合 scale）；本表的残差来自上游（h2/quant/silu）的 f16 舍入/码点边界。
+
+### 9.2 FD 交付目录（板端：`~/super6/task2_28/`，312 MB，28 层；导出脚本 `sim/export_task2_layers.py`）
+```
+task2_28/
+  image.bin  blob.bin  meta.txt  bufnames.json      # 共享，服务全部 28 层（不含权重/scale）
+  layer_0/  ...  layer_27/
+      Wo.bin (2,097,152)  Wg.bin  Wu.bin  Wd.bin (各 3,145,728)   # int8 B[k][n]
+      ro_o.bin (16,384)   ro_g.bin ro_u.bin (各 49,152) ro_d.bin (16,384)  # N×16B (0,s_w,1,0)
+```
+- 文件 md5（前 8 位）：`image.bin 3fc6da62`、`blob.bin 3d1c72c5`、`meta.txt 3989abe8`、`bufnames.json ccf2638c`；
+  `layer_0/`：`Wo 50536dae`、`Wg fdef1189`、`Wu b10eb8c0`、`Wd 22ead767`、`ro_o 65885374`、`ro_g dd53aaa1`、`ro_u 49e773a2`、`ro_d 1a0eee13`。
+- **校验**：`layer_0/*.bin` 与板测用的 `data/in_5..12.bin` **md5 完全一致**（即上表数字就是在这些文件上跑出来的）。
+- 使用约定：FD 为 13 个 FD 可见 buffer 传 device 指针（`x`=state+0、`h`=state+2048；权重/ro 从 `layer_<i>/` 加载；内部 9 个 buffer 分配后传指针即可）；每层只换 `layer_<i>/`，image/blob/meta/bufnames 共享。
+- 导出：`nice -n 19 python3 export_task2_layers.py --out OUT --shared SHARED`（28 层 1.9s；`--layers 0` 可只出单层）。

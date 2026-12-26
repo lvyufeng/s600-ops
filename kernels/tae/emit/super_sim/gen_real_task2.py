@@ -197,6 +197,7 @@ wf("fp32_h2.bin", H2F)
 wf("fp32_x2.bin", x2f)
 wf("fp32_hnext.bin", hnextf)
 wf("outs.txt", b"".join(b"out %d\n" % NAMES[k] for k in
-                        ["x", "h", "Aq", "O_f32", "X1", "G", "U", "ACT16"]))
+                        ["x", "h", "Aq", "O_f32", "X1", "G", "U", "ACT16",
+                         "O16", "G16", "U16"]))
 json.dump({"sa2": sa2, "sa3": sa3, "sa4": sa4}, open(os.path.join(OUT, "gen_t2_meta.json"), "w"))
 print("[gen_t2] sa2=%.6g sa3=%.6g sa4=%.6g" % (sa2, sa3, sa4))

@@ -4,9 +4,9 @@ K 0
 N 0
 family super
 dtype int8
-image_len 319488
+image_len 327680
 blob_len 5112
-ro_off 280320
+ro_off 286976
 acu_off 4096
 text_bytes 158208
 nbufs 22
@@ -48,11 +48,11 @@ patch 2 600 13 0
 patch 3 608 13 0
 patch 2 648 13 0
 patch 3 672 13 0
-patch 6 712 -1 280320
-patch 4 728 -1 280320
-patch 5 736 -1 280320
-patch 4 776 -1 280320
-patch 5 800 -1 280320
+patch 6 712 -1 286976
+patch 4 728 -1 286976
+patch 5 736 -1 286976
+patch 4 776 -1 286976
+patch 5 800 -1 286976
 patch 1 840 5 0
 patch 2 856 5 0
 patch 3 864 5 0
@@ -83,11 +83,11 @@ patch 2 1496 16 0
 patch 3 1504 16 0
 patch 2 1544 16 0
 patch 3 1568 16 0
-patch 6 1608 -1 292608
-patch 4 1624 -1 292608
-patch 5 1632 -1 292608
-patch 4 1672 -1 292608
-patch 5 1696 -1 292608
+patch 6 1608 -1 299264
+patch 4 1624 -1 299264
+patch 5 1632 -1 299264
+patch 4 1672 -1 299264
+patch 5 1696 -1 299264
 patch 1 1736 3 0
 patch 2 1752 3 0
 patch 3 1760 3 0
@@ -133,11 +133,11 @@ patch 2 2776 19 0
 patch 3 2784 19 0
 patch 2 2824 19 0
 patch 3 2848 19 0
-patch 6 2888 -1 306944
-patch 4 2904 -1 306944
-patch 5 2912 -1 306944
-patch 4 2952 -1 306944
-patch 5 2976 -1 306944
+patch 6 2888 -1 313600
+patch 4 2904 -1 313600
+patch 5 2912 -1 313600
+patch 4 2952 -1 313600
+patch 5 2976 -1 313600
 patch 1 3016 20 0
 patch 2 3032 20 0
 patch 3 3040 20 0
@@ -148,11 +148,11 @@ patch 2 3160 21 0
 patch 3 3168 21 0
 patch 2 3208 21 0
 patch 3 3232 21 0
-patch 6 3272 -1 311040
-patch 4 3288 -1 311040
-patch 5 3296 -1 311040
-patch 4 3336 -1 311040
-patch 5 3360 -1 311040
+patch 6 3272 -1 317696
+patch 4 3288 -1 317696
+patch 5 3296 -1 317696
+patch 4 3336 -1 317696
+patch 5 3360 -1 317696
 patch 1 3400 8 0
 patch 2 3416 8 0
 patch 3 3424 8 0
@@ -185,24 +185,24 @@ reloc 162324 0
 reloc 162340 1
 reloc 181524 0
 reloc 181540 1
-reloc 185620 0
-reloc 185636 1
-reloc 187668 0
-reloc 187684 1
-reloc 206868 0
-reloc 206884 1
-reloc 219668 0
-reloc 219684 1
-reloc 223764 0
-reloc 223780 1
-reloc 227860 0
-reloc 227876 1
-reloc 229396 0
-reloc 229412 1
-reloc 254996 0
-reloc 255012 1
-reloc 259092 0
-reloc 259108 1
-reloc 261140 0
-reloc 261156 1
+reloc 187156 0
+reloc 187172 1
+reloc 189204 0
+reloc 189220 1
+reloc 208404 0
+reloc 208420 1
+reloc 221204 0
+reloc 221220 1
+reloc 227092 0
+reloc 227108 1
+reloc 232980 0
+reloc 232996 1
+reloc 234516 0
+reloc 234532 1
+reloc 260116 0
+reloc 260132 1
+reloc 265748 0
+reloc 265764 1
+reloc 267796 0
+reloc 267812 1
 nseg 16

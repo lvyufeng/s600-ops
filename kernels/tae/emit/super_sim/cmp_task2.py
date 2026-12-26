@@ -23,8 +23,7 @@ for nm, b, n in [("G", 17, 3072), ("U", 18, 3072)]:
     got = rd("out_%d.bin" % b, np.float32)[:n]
     ref = rd("ref_%s.bin" % nm, np.float32)[:n]
     fp = rd("fp32_%s.bin" % nm, np.float32)[:n]
-    if PH:
-        got = got * meta["sa3"]   # placeholder: cast segment omitted -> raw
+    got = got * meta["sa3"]       # TAE output is raw; scale fused into cast
     e1, e2 = rel(got, ref), rel(got, fp)
     bad = e1 > 1.5e-2
     ok = ok and not bad
@@ -55,12 +54,11 @@ sa = struct.unpack_from("<f", raw13, 3072)[0]
 Wd = np.fromfile(os.path.join(D, "in_8.bin"), dtype=np.int8).reshape(3072, 1024).astype(np.float32)
 ro = np.fromfile(os.path.join(D, "in_12.bin"), dtype=np.float32).reshape(1024, 4)
 got_raw = got
-if PH:
-    got = got * sa
+got = got * sa                    # TAE output is raw; scale fused into cast
 ed, ef = rel(got, ref), rel(got, fp)
 # exact down check from dumped A_act (out_13)
-y = (qa @ Wd) * ro[:, 1] * (1.0 if PH else sa)
-got = got_raw if PH else got
+y = (qa @ Wd) * ro[:, 1]          # raw down mm output (scale applied in cast)
+got = got_raw
 e_ex = rel(got, y)
 bad = e_ex > 1e-3 or ed > 3e-2
 ok = ok and not bad
@@ -88,5 +86,16 @@ e1, e2 = rel(got, ref), rel(got, fp)
 bad = e1 > 1.5e-2
 ok = ok and not bad
 print("%s hnext: |out-ref|/|ref|=%.3e  |out-fp32|/|fp32|=%.4f" % ("*" if bad else " ", e1, e2))
+# cast outputs (f16): G16/U16 from out_19/20, D16 from out_15 (O16 buffer reused)
+for nm, ob, ref_in, n, tol in [("G16", 19, "in_19.bin", 3072, 1e-3),
+                               ("U16", 20, "in_20.bin", 3072, 1e-3),
+                               ("D16", 15, "in_22.bin", 1024, 1e-2)]:
+    g16 = rd("out_%d.bin" % ob, np.float16)[:n]
+    r16 = rd(ref_in, np.float16)[:n]
+    neq = int(np.sum(g16.view(np.uint16) != r16.view(np.uint16)))
+    e = rel(g16.astype(np.float32), r16.astype(np.float32))
+    bad = e > tol
+    ok = ok and not bad
+    print("%s %-4s: f16 bit-diff %d/%d  relL2=%.3e" % ("*" if bad else " ", nm, neq, n, e))
 print("RESULT:", "PASS" if ok else "CHECK")
 sys.exit(0 if ok else 1)
