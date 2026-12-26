@@ -201,3 +201,7 @@ task2_28/
   - 原因：我把 triple 第 3 条 imm 写成了 0；native 是 `f8f00008 imm=8`。isa2 改成 imm=8 重建 `slotA2/slotB2`（md5 a1a884d4/2fac719f）**仍 hang** → 结论：**段尾（S1/S4 之后）重复 slot-wait triple 本身会等死**；不要再用 `SUPER_SLOT`。
   - 处理：`SUPER_SLOT` 与早先 `SUPER_SYNC=s4/s4vpu/s4all`（只删 4 条、未处理 packed 0-padding 的旧实验）已从 `super_emit.py` 删除；**默认构建与交付 `task2_28_fix` 完全一致**（重建校验 image `5cd81512` / blob `3d1c72c5` / meta `775c9acd`）。`super_emit.py` 剩余改动仅为 `SUPER_SYNC=all|vpu`（默认关；`all` 会改数值，勿默认开）+ isa2 的 `SUPER_SINGLE_S4`。
   - 剩余方向（未做）：只在**最后一个 VPU 调用后**保留 native 双 triple（`fc000010/0x40000000`+`f840201d`+`f8f00008`），或改 native hybrid 的排布；`t2_q11c` 是最小验证用例。
+- **`SUPER_SINGLE_S4` 板测结论（isa2，用 C 工具 `test_super_tailscan -N`）**：
+  - 默认构建（无开关，image `5cd81512`）在 `t2c_base` 上一次 **20/20 一致**（hash `868550c8`）；另有多次测得 5–10% 变体（rate 随负载波动）。
+  - **`SUPER_SINGLE_S4=1` 单独使用会 HANG**（image `a4158ab8`：`timeout 15` 只有 BPULib 一行、无 BASE、EXIT=124；持续 hang）→ 已加硬性守卫：`SUPER_SINGLE_S4=1` 必须同时 `SUPER_SYNC=vpu|all`，否则 emit 时报 `SystemExit`（校验：默认构建仍 `5cd81512`；`S4=1 SYNC=vpu` → `0bf23fe9` 与 isa2 一致）。
+  - `S4=1 + SUPER_SYNC=vpu`（image `0bf23fe9`）能返回但 20 次里多次变体，**不比默认构建更稳**；`S4=1 + SUPER_SYNC=all` 会改数值。→ 三个开关都只作实验，**默认全部关闭**。
