@@ -782,8 +782,19 @@ class SuperEmitter:
         # Optional (isa2): strip per-segment own-kernel S4 finish flags
         # (imm 0x400,0x800,0x4000000,0x8000000 at the tail of every own VPU
         # text, plus trailing zero padding in packed texts) and append ONE S4
-        # at the very end of the super-task.  Env-gated for A/B testing.
+        # at the very end of the super-task.  Env-gated A/B experiment.
+        #
+        # WARNING (board-verified 2026-12-26): SUPER_SINGLE_S4=1 WITHOUT
+        # SUPER_SYNC=vpu|all HANGS the task (back-to-back VPU calls with no
+        # inter-segment wait never return).  It is therefore only allowed
+        # together with SUPER_SYNC=vpu|all; even then it is NOT more
+        # deterministic than the default build (s4+vpu is still flaky, s4+all
+        # changes the numerics) -> default OFF, do not ship.
         _single_s4 = os.environ.get("SUPER_SINGLE_S4", "") in ("1", "true", "yes")
+        if _single_s4 and os.environ.get("SUPER_SYNC", "").lower()                 not in ("vpu", "all"):
+            raise SystemExit(
+                "SUPER_SINGLE_S4=1 requires SUPER_SYNC=vpu|all "
+                "(S4 strip without inter-segment wait hangs the BPU task)")
         if _single_s4:
             _S4 = [(0x400, 0xfc000000), (0x800, 0xfc000000),
                    (0x04000000, 0xfc000000), (0x08000000, 0xfc000000)]
@@ -847,6 +858,10 @@ class SuperEmitter:
         # inter-segment sync: FLAG(S1) waits the TAE/VPU engines (README.md
         # "ACU<->VPU sync"): insert S1={1,4,0x4000,0x10000} after a segment
         # when SUPER_SYNC is "all" (both kinds) or "vpu" (only after VPU).
+        # WARNING (experiment-only, default off): SUPER_SYNC=all changes the
+        # numerical result; SUPER_SINGLE_S4=1 alone HANGS (stripped S4 leaves
+        # nothing waiting the final VPU); neither fixes the residual ~5-10%
+        # VPU<->VPU/TAE write-back race.  Keep them off unless debugging.
         # NOTE: "all" changes the numerics (fb83d942/f19264e1 vs fc28fe3c) ->
         # do not enable by default.  (SUPER_SLOT slot-wait triple at segment
         # end was tried and hangs; SUPER_SYNC=s4* strip modes are superseded
