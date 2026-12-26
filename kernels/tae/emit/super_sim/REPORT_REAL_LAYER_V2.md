@@ -246,3 +246,15 @@ task2_28/
 - 下一步（性能/根治）：把 body 写成 **per-call 小块**（约 ≤200–400 条，每 call 用 `call_base` 处理自己的 1KB 输入/512B 输出，真正利用硬件 hard loop），既去掉 2–6× 冗余，又回到 hbdk 验证过的 body 尺寸；预期可收回并低于旧 0.657ms。拆段只是已验证的确定性止血方案。
 - 其他模板审计：rmsnorm row2 body 约 2208 条、cast ~663–678 条、add 196 条、silu 143 条，尚无单段 1000× + 前缀 NOP 压力结论；若继续用当前长 body 方案，需要同样拆分或改 per-call 小块。
 - 复现目录：`/tmp/sqK1024, /tmp/sqK1280..3072, /tmp/sqpre{0,512}`, `/tmp/lab_amaxfix2_{1024,2048,3072}`, `/tmp/t2split`；工具 `test_super_tailscan`、`probe_dump`、`probe_hot`。
+
+## 10.5 FD super-task 重接验证（split Task2，2026-12-26）
+
+- **目录**：`~/super6/task2_28_split/`（root 下 image `913508ec…` / blob `776a3ab6…` / meta `63e74932…`，与主树 `--case task2` 重建一致；`layer_0..27` 为 `task2_28_fix/layer_*` 的软链，共享权重）。`~/super6/task2_28_fix/` 保留旧 16 段 image `5cd81512`。
+- **FD 无需改代码**：`FLAGOS_S600_SUPER_DIR=~/super6/task2_28_split` 直接识别 `Task2 ready`（nbufs=22），因为 super loader 按 meta/bufnames 通用加载，不绑定 16 段。
+- **确定性端到端验证**：
+  - `FLAGOS_S600_SUPER_LAYERS=1` 独立进程 3 次：`DEC24 tok 38297` 3/3 相同（旧路径 `tok 389`）。
+  - L=1 带 `FLAGOS_S600_SUPER_DUMP` 两个独立进程：dump 目录下全部 30 个文件（`lay0_state_out_super.bin=bdc1b054…`、`lay00..27_state.bin`、`logits.bin` 等）**md5 完全一致**。→ FD super 路径与 C 独立工具一致，原“跨进程变体”已消失。
+  - `FLAGOS_S600_SUPER_LAYERS=28` + `FLAGOS_S600_SUPER_PAD=0`：`DEC24 tok 1550 ok False`，两次运行 **1550** 相同；wall **79.11 / 79.87 ms**（旧 f16 路径 101–104ms；旧 super 76.5–80ms）。
+  - 默认 `FLAGOS_S600_SUPER_PAD=2048` 在 L=28 装载到 **layer 24** 时 `CachingDeviceAllocator: failed to allocate 2099200 bytes` OOM；新 image 368,640B 比旧 327,680B 大 40,960B，28 层叠加 pad 后越界。现 `PAD=0` 可全 28 层运行；若需保留 padding，需 FD 侧共享 image 或减小 PAD（待做）。
+- **精度**：L=1 old-vs-super 单层 `x2 relL2=4.538e-2`、`h_next relL2=4.926e-2`（与 split 前相同）；旧路径 f16 token 389，super int8 token 38297（L=1）/1550（L=28）。simulation（`REPORT.md`）表明激活 int8 是主要误差，A2 激活 2-term 可把 logits relL2 从 0.164 降到 0.042；当前 token 差异是 int8 精度翻转，不是确定性问题。
+- **结论**：Task2 级非确定已闭环；FD super 路径恢复确定性（L=1/L=28 均跨进程一致）。下一步：① 性能（quant per-call/瘦身，目标把 0.986ms 降到 ≤0.657ms）；② 精度（A2 或其它方案）以恢复 token 389；③ FD 侧 PAD/image 共享或减 image。
