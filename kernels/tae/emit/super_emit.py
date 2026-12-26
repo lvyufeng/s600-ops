@@ -727,7 +727,9 @@ class SuperEmitter:
         ro_map = {}
         for ld in loaded:
             sp = ld["spec"]
-            if "ro_key" in sp and sp["ro_key"] is not None:
+            if sp.get("ro_bytes") is not None:
+                key = sp.get("ro_key", ("robytes", len(ro_regions)))
+            elif "ro_key" in sp and sp["ro_key"] is not None:
                 key = sp["ro_key"]
             elif ld["kind"] == "tae":
                 key = ("tae", ld["shape"], tuple(ld["ro"]["rec"]))
@@ -737,7 +739,11 @@ class SuperEmitter:
             ld["ro_key"] = key
             if key not in ro_map:
                 ro_map[key] = len(ro_regions)
-                if ld["kind"] == "tae":
+                if sp.get("ro_bytes") is not None:
+                    rb = bytes(sp["ro_bytes"])
+                    ro_regions.append({"N": 0, "rec": None, "bytes": rb,
+                                       "size": len(rb)})
+                elif ld["kind"] == "tae":
                     ro_regions.append({"N": ld["ro"]["N"], "rec": ld["ro"]["rec"],
                                        "bytes": None,
                                        "size": ld["ro"]["N"] * 16})

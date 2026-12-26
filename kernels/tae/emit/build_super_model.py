@@ -13,6 +13,7 @@ Usage:
 """
 import argparse
 import os
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -91,6 +92,7 @@ def main():
     ap.add_argument("--b-reg", type=int, default=4)
     ap.add_argument("--c-reg", type=int, default=6)
     ap.add_argument("--ro-reg", type=int, default=5)
+    ap.add_argument("--data", default="")
     args = ap.parse_args()
     shape = tuple(int(x) for x in args.shape.split(","))
     se = SuperEmitter()
@@ -250,6 +252,56 @@ def main():
                 "tae 1 1024 3072 6 7 15",
                 "tae 1 1024 3072 6 8 16",
                 "tae 1 3072 1024 9 10 17"]
+    elif args.case == "layer_real":
+        # Real-weight layer0: 7 TAE int8 mm (real weights + activations filled
+        # by tests/test_tae_real_layer.c from files) + own VPU silu + rmsnorm.
+        # rodata is merged per output width N: one region per class
+        # (N=1024: k/v/o/down, N=2048: q, N=3072: gate/up), each record
+        # (0, s_c, 1, 0) where s_c = s_w[c]*s_a(class) from gen_real_layer.py.
+        # GPR budget: 23 buffers + 3 ro + 1 VPU ro + special = 28 <= 29.
+        import json
+        if not args.data:
+            raise SystemExit("--data DIR required (gen_real_layer.py output)")
+        ro = {}
+        for N in (1024, 2048, 3072):
+            b = open(os.path.join(args.data, "ro_%d.bin" % N), "rb").read()
+            assert len(b) == N * 4, (N, len(b))
+            ro[N] = b
+
+        def breg(i):
+            return 7 + i
+
+        def tae(sh, a, b, c, ro_reg):
+            return {"dtype": "tae", "shape": sh,
+                    "gpr": {"A": breg(a), "B": breg(b), "C": breg(c),
+                            "ro": ro_reg},
+                    "buf": {"A": a, "B": b, "C": c},
+                    "ro_bytes": ro[sh[2]],
+                    "ro_key": ("tae_ro_N", sh[2])}
+
+        segs = [
+            tae((1, 1024, 2048), 3, 0, 11, 4),    # Q:  A_h(3)  x Wq(0) -> Q(11)
+            tae((1, 1024, 1024), 3, 1, 12, 2),    # K
+            tae((1, 1024, 1024), 3, 2, 13, 2),    # V
+            tae((1, 2048, 1024), 5, 4, 14, 2),    # O:  A_attn(5) x Wo(4) -> O(14)
+            tae((1, 1024, 3072), 8, 6, 15, 5),    # gate: A_h2(8) x Wg(6) -> G(15)
+            tae((1, 1024, 3072), 8, 7, 16, 5),    # up
+            tae((1, 3072, 1024), 10, 9, 17, 2),   # down: A_act(10) x Wd(9) -> D(17)
+            {"dtype": "vpu", "shape_key": "bin512",
+             "template_bytes": build_silu_template(),
+             "gpr": {"b0": breg(18), "b1": breg(19), "b2": breg(20),
+                     "ro": 6},
+             "buf": {"b0": 18, "b1": 19, "b2": 20},
+             "ro_key": ("vpu", "bin512")},
+            {"dtype": "vpu", "shape_key": "bin512",
+             "template_bytes": build_rmsnorm_template(),
+             "gpr": {"b0": breg(20), "b1": breg(21), "b2": breg(22),
+                     "ro": 6},
+             "buf": {"b0": 20, "b1": 21, "b2": 22},
+             "ro_key": ("vpu", "bin512")},
+        ]
+        ker = se.emit(segs, name="super_layer_real")
+        plan = ["nseg 9"]
     else:
         raise SystemExit("unknown case %r" % args.case)
     write_case(out, ker, plan)
