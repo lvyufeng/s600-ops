@@ -205,3 +205,44 @@ task2_28/
   - 默认构建（无开关，image `5cd81512`）在 `t2c_base` 上一次 **20/20 一致**（hash `868550c8`）；另有多次测得 5–10% 变体（rate 随负载波动）。
   - **`SUPER_SINGLE_S4=1` 单独使用会 HANG**（image `a4158ab8`：`timeout 15` 只有 BPULib 一行、无 BASE、EXIT=124；持续 hang）→ 已加硬性守卫：`SUPER_SINGLE_S4=1` 必须同时 `SUPER_SYNC=vpu|all`，否则 emit 时报 `SystemExit`（校验：默认构建仍 `5cd81512`；`S4=1 SYNC=vpu` → `0bf23fe9` 与 isa2 一致）。
   - `S4=1 + SUPER_SYNC=vpu`（image `0bf23fe9`）能返回但 20 次里多次变体，**不比默认构建更稳**；`S4=1 + SUPER_SYNC=all` 会改数值。→ 三个开关都只作实验，**默认全部关闭**。
+
+## 10.4 quant 单模板非确定定位与两段拆分修复（第 5 轮）
+
+### 10.4.1 结论
+上一节残余的 5–10% 变体不是段间/SYNC 竞态，而是**单个 VPU 模板自身在 K 较大（或前面有长 NOP 前缀）时非确定**：同一输入下出现固定的坏输出块，且坏块只出现在输出**前缀**（前 128B 或前 640B），其余 dense 与 scale slot 与参考逐字节一致；不是 buffer padding、cache 策略、模板总长度或 scratch 地址问题（逐项排除见下）。
+
+### 10.4.2 最小复现（单段、单 VPU 调用）
+构造只含 1 个 VPU 段的 supertask（模板=`own_quant.build_body` + `Skeleton("bin")`，GPR 加 2 个 dummy），每 rep 完全重置 buffer 并重载输入：
+| 用例 | 结果 |
+|---|---|
+| K=1024 bin512（默认模板） | **1000/1000** 同 hash |
+| K=1280 bin1024 | **1000/1000** |
+| K=1536 / 1792 / 2048 / 3072 | 1.5% / 6.5% / 8–13% / 15–40% 变体 |
+| K=1024 + 尾部 256/512/1024 nop（模板 16.5/20.6/28.8KB） | **1000/1000**（排除模板总长） |
+| K=1024 + quant loop 前 `gap(N)` | N=0: 0%；32: 43%；64: 1%；128: 34%；256: 61%；512: 94%；1024/2048: 94–96% |
+| fixed-scale K=1024/2048/3072（无 amax/rec/scratch 广播/scale store） | **均 1000/1000** |
+| fixed-scale K=1024 + 512 前缀 nop | flaky（2 个固定 hash） |
+| copy-only（LD→ST）K=2048 / K=1024+512nop | 均 1000/1000 |
+| 最小 scratch ST→LD+2×SH 广播 | 1000/1000 |
+- 变体数据特征：随机输入坏块为固定 128B（如 `00 00 7f 00 ...`，与本输入绑定）；delta 输入坏块 dense 全 0；step(x0..127=1) 坏块 `[127×64, 0×64]`；identity ramp 分段饱和 127；scale slot 始终正确。
+- 改 `SCR_INV`（0x1000..0x3C00 及非对齐偏移）无效；pack/conv/LD gap（4..32）全部不能根治；非 cacheable buffer 仍变体；CPU 侧 invalidate/延迟只改概率。
+- 同进程连续不重置也变体（`probe_hot`），且可连续多 rep 同一 hash → 慢变微架构状态。
+- 触发与**指令取指/流水相位**一致：K 影响 unrolled quant loop 前的 prologue 长度；加 NOP 改变同一条 ST 的相位；fixed 长模板（22.8KB）反而稳定。
+- llc-isa 静态确认：`Skeleton("bin")` 的 loop 是 **per-call hard loop**（`call_base += 0x400`，`n_calls = input_bytes/0x400`）；bin512/bin1024/packed 对 K=1024/2048/3072 分别执行 **2/4/6 次 call**。diag 实测 bin512 确实有 `call_base=0` 与 `0x400` 两次。当前 body 忽略 call_base、每次 call 都处理整行（只有 c=0 active，其余 mask 到 scratch `0xC000`），因此既有多余 2–6× 工作，也把 hbdk 16 条 body 的 hard-loop 撑到 1500–3100 条，超出微架构验证范围。
+
+### 10.4.3 修复：动态 quant 拆成两段（amax + fixed）
+- `own_quant.build_body` 新增 `amax_only` / `write_scale`：
+  1. **amax 段**（`fixed=False, amax_only=True`）：完成 amax/rec/Newton/zero-mask 后直接 `ST(0,26,27,0)`（广播 inv 写 out word0..63，word63=inv）与 `ST(0,16,17,0)`（scale 写 out[K..K+255]），不跑 quant loop。
+  2. **fixed 段**（`fixed=True, write_scale=True`）：`b0=input, b1=out, b2=out`；从 B word63 读 inv 广播后量化；loop 后从 B word `dense//4` 读 scale 广播并写回 scale slot（否则 VPU 输出按整 bucket 回写会用 L1 垃圾盖掉 amax 段的 scale 与 inv）。
+- 默认参数 rd 构建字节不变；`build_super_model.py` 的 task2 `quant()` 改为返回 `[amax, fixed]` 两段，3 个 quant 全拆；用 `groups` 保留 `T2_ONLY/T2_STOP` 旧索引。
+
+### 10.4.4 验证（main 树，image `913508ecf271ecd06906b3b2380f3846` / blob `776a3ab67d2891d94148d8587c78984a` / meta `63e74932bb8728a4f563204056a2a6b2`，nseg=19）
+- 单 quant 2 段：K=1024/2048/3072 各 **1000/1000**；`test_tae_real_layer` 后 dense **0 diff**，scale slot 64 word 全 == `amax/127`（bit-exact）。
+- full Task2：`test_super_tailscan <dir> -1000` 连跑两次均 **1000/1000** 同 hash `23d5ba84e369252f`（全 buffer）；20 个独立进程 `test_tae_real_layer 1` **20/20** canonical `fc28fe3c7781461d62e12ca6230c0fa8 / 85a3b5bb0836f3d45efd680cfde6864d`；`~/super5/sim/cmp_task2.py` **PASS**。
+- 与旧 16 段输出相比：`out_13` 仅 Aq scale slot 的 word15..63 不同（旧模板只 word0 是有效 scale，其余为残留；新模板 64 word 全是统一 scale，word0 相同，下游不读其余 word），dense 0..K-1 与其余输出逐字节一致。
+
+### 10.4.5 代价与后续
+- 时间：full Task2 约 **0.986 ms/task**（20 iters，旧 0.756ms；1-iter 约 1.0–1.1ms），比旧版慢约 30%，主要因为 3 个 quant 各多一次 VPU call，且 body 仍按 n_calls（2/4/6）重复执行整行。改 cmd `f00167f4`（0x8000|buf_size）不能改变 call 数。
+- 下一步（性能/根治）：把 body 写成 **per-call 小块**（约 ≤200–400 条，每 call 用 `call_base` 处理自己的 1KB 输入/512B 输出，真正利用硬件 hard loop），既去掉 2–6× 冗余，又回到 hbdk 验证过的 body 尺寸；预期可收回并低于旧 0.657ms。拆段只是已验证的确定性止血方案。
+- 其他模板审计：rmsnorm row2 body 约 2208 条、cast ~663–678 条、add 196 条、silu 143 条，尚无单段 1000× + 前缀 NOP 压力结论；若继续用当前长 body 方案，需要同样拆分或改 per-call 小块。
+- 复现目录：`/tmp/sqK1024, /tmp/sqK1280..3072, /tmp/sqpre{0,512}`, `/tmp/lab_amaxfix2_{1024,2048,3072}`, `/tmp/t2split`；工具 `test_super_tailscan`、`probe_dump`、`probe_hot`。

@@ -57,7 +57,7 @@ def build_rmsnorm_template(d=1024, cross=True):
     return sk.words(sk.assemble(R.gen_body_f32(d, cross)))
 
 
-def build_quant_template(k=1024, fixed=True, bucket=None):
+def build_quant_template(k=1024, fixed=True, bucket=None, write_scale=False):
     own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
     if own_dir not in sys.path:
         sys.path.insert(0, own_dir)
@@ -65,7 +65,21 @@ def build_quant_template(k=1024, fixed=True, bucket=None):
     import own_asm as A  # noqa: E402
     if bucket is None:
         bucket = 2048 if k <= 1024 else 4096
-    body = OQ.build_body(k, 1, bucket, fixed=fixed)
+    body = OQ.build_body(k, 1, bucket, fixed=fixed,
+                         write_scale=write_scale)
+    sk = A.Skeleton("bin")
+    return sk.words(sk.assemble(body))
+
+
+def build_amax_template(k=1024, bucket=None):
+    own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+    if own_dir not in sys.path:
+        sys.path.insert(0, own_dir)
+    import own_quant as OQ  # noqa: E402
+    import own_asm as A  # noqa: E402
+    if bucket is None:
+        bucket = 2048 if k <= 1024 else 4096
+    body = OQ.build_body(k, 1, bucket, fixed=False, amax_only=True)
     sk = A.Skeleton("bin")
     return sk.words(sk.assemble(body))
 
@@ -416,12 +430,24 @@ def main():
             return d
 
         def quant(k, bucket, shape, xb, ob, rreg, packed=None):
-            tp = build_quant_template(k, fixed=False, bucket=bucket)
-            return vpu(shape, tp, {"b0": R[xb], "b1": R[xb], "b2": R[ob],
-                                   "ro": rreg},
-                       {"b0": xb, "b1": xb, "b2": ob}, rreg,
-                       ("vpu", shape) if packed is None else ("pk", packed),
+            # Split dynamic quant into two VPU segments:
+            #   1) amax: computes inv/scale, writes inv broadcast to out[0..63]
+            #      (word63=inv) and scale to out[K..]; no dense quant.
+            #   2) fixed: quantizes with inv read from B word63, then reads
+            #      scale from B word K/4 and rewrites the scale slot.
+            rk = ("vpu", shape) if packed is None else ("pk", packed)
+            amax = vpu(shape, build_amax_template(k, bucket=bucket),
+                       {"b0": R[xb], "b1": R[xb], "b2": R[ob],
+                        "ro": rreg},
+                       {"b0": xb, "b1": xb, "b2": ob}, rreg, rk,
                        packed=packed)
+            fixed = vpu(shape, build_quant_template(
+                            k, fixed=True, bucket=bucket, write_scale=True),
+                        {"b0": R[xb], "b1": R[ob], "b2": R[ob],
+                         "ro": rreg},
+                        {"b0": xb, "b1": ob, "b2": ob}, rreg, rk,
+                        packed=packed)
+            return [amax, fixed]
 
         def tae(shape, ab, wb, cb, rb):
             return {"dtype": "tae", "shape": shape,
@@ -479,33 +505,37 @@ def main():
                        {"b0": G16, "b1": U16, "b2": ACT16}, R_RO_PK2048,
                        ("pk", 2048), packed=2048)
 
-        segs = []
-        segs.append(quant(2048, 4096, "bin1024", ATT, AQ, R_RO_B1024))
-        segs.append(tae((1, 2048, 1024), AQ, WO, OF32, RO_O))
+        # Logical groups: a quant group expands to two VPU segments (amax +
+        # fixed), so T2_ONLY/T2_STOP indices keep their historical meaning
+        # (0..15) independent of the split.
+        groups = []
+        groups.append(quant(2048, 4096, "bin1024", ATT, AQ, R_RO_B1024))
+        groups.append([tae((1, 2048, 1024), AQ, WO, OF32, RO_O)])
         if not PH:
-            segs.append(cast(OF32, O16, 2048))
-        segs += addnorm(X, O16, X1, POSTW)
-        segs.append(quant(1024, 2048, "bin512", H, AQ, R_RO_B512))
-        segs.append(tae((1, 1024, 3072), AQ, WG, G, RO_G))
-        segs.append(tae((1, 1024, 3072), AQ, WU, U, RO_U))
+            groups.append([cast(OF32, O16, 2048)])
+        groups.append(addnorm(X, O16, X1, POSTW))
+        groups.append(quant(1024, 2048, "bin512", H, AQ, R_RO_B512))
+        groups.append([tae((1, 1024, 3072), AQ, WG, G, RO_G)])
+        groups.append([tae((1, 1024, 3072), AQ, WU, U, RO_U)])
         if not PH:
-            segs.append(cast(G, G16, 1024, packed=3072))
-            segs.append(cast(U, U16, 1024, packed=3072))
-        segs.append(silu())
-        segs.append(quant(3072, 8192, "packed", ACT16, AQ, R_RO_PK2048,
-                          packed=2048))
-        segs.append(tae((1, 3072, 1024), AQ, WD, OF32, RO_D))
+            groups.append([cast(G, G16, 1024, packed=3072)])
+            groups.append([cast(U, U16, 1024, packed=3072)])
+        groups.append([silu()])
+        groups.append(quant(3072, 8192, "packed", ACT16, AQ, R_RO_PK2048,
+                            packed=2048))
+        groups.append([tae((1, 3072, 1024), AQ, WD, OF32, RO_D)])
         if not PH:
-            segs.append(cast(OF32, O16, 3072))
+            groups.append([cast(OF32, O16, 3072)])
         d16buf = 22 if PH else O16
-        segs += addnorm(X1, d16buf, X, NEXTW)
+        groups.append(addnorm(X1, d16buf, X, NEXTW))
         _stop = os.environ.get("T2_STOP", "")
         _only = os.environ.get("T2_ONLY", "")
         if _only:
             _keep = set(int(x) for x in _only.split(","))
-            segs = [s for i, s in enumerate(segs) if i in _keep]
+            groups = [g for i, g in enumerate(groups) if i in _keep]
         if _stop:
-            segs = segs[:int(_stop)]
+            groups = groups[:int(_stop)]
+        segs = [s for g in groups for s in g]
         ker = se.emit(segs, name="super_task2"
                       + ("_ph" if PH else ""))
         plan = ["nseg %d" % len(segs), "placeholder_cast %d" % (1 if PH else 0)]

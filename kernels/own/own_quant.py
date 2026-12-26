@@ -119,8 +119,11 @@ def add_small_const(e, dst, val, gap=2):
                 e.em(I(IADD, dst, dst, t, 0), gap)
         rem >>= 1; b += 1
 
-def build_body(K, rows_per_task, bucket_bytes, fixed=False, debug=False):
+def build_body(K, rows_per_task, bucket_bytes, fixed=False, debug=False,
+               amax_only=False, write_scale=False):
     assert rows_per_task == 1
+    assert not (amax_only and fixed)
+    assert not (write_scale and not fixed)
     assert fixed or K % 128 == 0
     dense = rows_per_task * K
     e = B()
@@ -221,6 +224,14 @@ def build_body(K, rows_per_task, bucket_bytes, fixed=False, debug=False):
         e.em(LD(0, 27, 1, SCR_INV), 8)
         e.em(SH(14, 27, 0x80, 1), 6)
         e.em(SH(27, 14, 0x80, 1), 8)
+        if amax_only:
+            # Split dynamic quant part 1/2: write the broadcast inv (word63 =
+            # inv) at the start of the dense output and the scale at the own
+            # scale slot; part 2 (fixed=True, write_scale=True) does the dense
+            # quant and re-writes the scale slot.
+            e.em(ST(0, 26, 27, 0), 8)
+            e.em(ST(0, 16, 17, 0), 8)
+            return e.b
     else:
         # fixed scale: B buffer (buf1) word63 holds inv_scale f32; every call
         # reads B base (v5 - call_base = B_base + 4*lane), then broadcasts
@@ -261,6 +272,25 @@ def build_body(K, rows_per_task, bucket_bytes, fixed=False, debug=False):
         e.em(ST(0, 26, 14, 64 * b), 8)
     if not fixed:
         e.em(ST(0, 16, 17, 0), 8)            # own scale slot
+    if write_scale:
+        # Split fixed-quant part 2/2: B == output buffer.  Read the scale
+        # written by part 1 at B word dense//4 (lane63 after offset) and
+        # write it back to the own scale slot, so the VPU output bucket
+        # writeback cannot clobber it.
+        e.em(I(ISUB, 17, 5, 30, 0), 4)
+        e.em(LD(0, 16, 17, dense // 4 - 63), 8)
+        e.em(SH(14, 16, 0x80, 1), 6)
+        e.em(SH(16, 14, 0x80, 1), 8)
+        e.em(A.mov3(21, 18, 0), 2)
+        add_small_const(e, 19, dense)
+        e.em(I(IADD, 19, 19, 31, 0), 4)
+        add_small_const(e, 17, 0xC000)
+        e.em(I(IADD, 17, 17, 31, 0), 4)
+        e.em(IC(IXOR, 18, 21, U_M1, 0), 4)
+        e.em(I(IAND, 19, 19, 21, 0), 4)
+        e.em(I(IAND, 17, 17, 18, 0), 4)
+        e.em(I(IOR, 19, 19, 17, 0), 6)
+        e.em(ST(0, 19, 16, 0), 8)
     return e.b
 
 def patch_uregs(img, fixed_scale=None):
