@@ -1,0 +1,21 @@
+# taskA board benchmark (sunrise@192.168.100.167, ~/bpu_lock.sh, iters=200)
+# harness: tests/test_fusion_task.c  models: gen_taska_models.py -> /tmp/fusion_taska
+# runtime t_us from s600_run_ext_ex (avg of 200 iters after 3 warmup; min/max)
+== pass 1 (iters=200) ==
+model taskA      nbufs=17 iters=200 rc=0 avg=0.3428ms min=0.2805ms max=0.6876ms
+model qkv        nbufs=14 iters=200 rc=0 avg=0.2411ms min=0.2345ms max=0.4740ms
+model qkv_mm     nbufs=11 iters=200 rc=0 avg=0.2242ms min=0.2179ms max=0.4573ms
+model tae3       nbufs=10 iters=200 rc=0 avg=0.2025ms min=0.1951ms max=0.4379ms
+model tae1_q     nbufs=4  iters=200 rc=0 avg=0.1656ms min=0.1599ms max=0.1841ms
+model cast3      nbufs=7  iters=200 rc=0 avg=0.1647ms min=0.1578ms max=0.1758ms
+model cast_qk    nbufs=10 iters=200 rc=0 avg=0.2623ms min=0.2028ms max=0.5781ms
+model qknorm2    nbufs=5  iters=200 rc=0 avg=0.2258ms min=0.1775ms max=0.5335ms
+model qknorm_q   nbufs=3  iters=200 rc=0 avg=0.1847ms min=0.1507ms max=0.3715ms
+model qknorm_k   nbufs=3  iters=200 rc=0 avg=0.1900ms min=0.1520ms max=0.3677ms
+== pass 2 (iters=200, cut short by the outer timeout; first 2 models) ==
+model taskA      nbufs=17 iters=200 rc=0 avg=0.3515ms min=0.2783ms max=0.6622ms
+model qkv        nbufs=14 iters=200 rc=0 avg=0.2372ms min=0.2318ms max=0.4711ms
+# earlier pass (iters=100): taskA avg=0.3755 min=0.2869; qkv 0.2613/0.2497;
+# qkv_mm 0.2462/0.2286; tae3 0.2278/0.2132; tae1_q 0.1756/0.1675;
+# cast3 0.1774/0.1645; cast_qk 0.2682/0.2111; qknorm2 0.2385/0.1891;
+# qknorm_q 0.1862/0.1549; qknorm_k 0.1804/0.1527

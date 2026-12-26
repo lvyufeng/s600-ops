@@ -971,6 +971,12 @@ def emit_c_i8(check=False):
         w('static const uint32_t q_%s[4] = { %s };'
           % (b, ', '.join('0x%08xu' % struct.unpack('<I',
               struct.pack('<f', x))[0] for x in k['q'])))
+        # Non-NULL placeholder reloc table with nreloc == 0: keeps the image
+        # on the runtime arena path (reloc == NULL forces the legacy base-0
+        # copy path, which drains and copies 1.38MB on every QK<->PV switch).
+        w('const s600_reloc_t reloc_%s[] = {' % b)
+        w('    { 0x0u, 0u }, /* placeholder; nreloc == 0 */')
+        w('};')
         w('static const s600_kernel_t kern_%s = {' % b)
         w('    .name = "tae_%s",' % b)
         w('    .blob = blob_%s, .blob_len = sizeof(blob_%s),' % (b, b))
@@ -978,7 +984,7 @@ def emit_c_i8(check=False):
         w('    .bufs = bufs_%s, .nbufs = 3,' % b)
         w('    .patches = patches_%s, .npatches = %d,'
           % (b, len(k['patches'])))
-        w('    .reloc = 0, .nreloc = 0,')
+        w('    .reloc = reloc_%s, .nreloc = 0,' % b)
         w('};')
         w('')
     for key, sel in (('qk2', (2, 'qk')), ('pv2', (2, 'pv')),

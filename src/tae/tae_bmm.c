@@ -369,7 +369,7 @@ int s600_tae_bmm_qk_i8_2term_bmm24_dev(s600_ctx *ctx, int M, int Lpad,
         void *bufs[3];
         bufs[0] = (void *)(uintptr_t)(b_dev + (size_t)c * 24 * 128 * 64);
         bufs[1] = (void *)(uintptr_t)a_dev;
-        bufs[2] = (void *)(uintptr_t)(c_dev + (size_t)c * 48 * 16 * 64);
+        bufs[2] = (void *)((uint8_t *)c_dev + (size_t)c * 48 * 16 * 64);
         if (s600_run_ext_ex(ctx, g_b24_qk_kern, bufs, 3, 0ull,
                             (1ull << 2), NULL) != 0)
             return -2;
@@ -399,7 +399,7 @@ int s600_tae_bmm_pv_i8_2term_bmm24_dev(s600_ctx *ctx, int M, int L,
         void *bufs[3];
         bufs[0] = (void *)(uintptr_t)(b_dev + (size_t)c * 24 * 64 * 128);
         bufs[1] = (void *)(uintptr_t)(a_dev + (size_t)c * 48 * 16 * 64);
-        bufs[2] = (void *)(uintptr_t)(c_dev + (size_t)c * 48 * 16 * 128);
+        bufs[2] = (void *)((uint8_t *)c_dev + (size_t)c * 48 * 16 * 128);
         if (s600_run_ext_ex(ctx, g_b24_pv_kern, bufs, 3, 0ull,
                             (1ull << 2), NULL) != 0)
             return -2;
@@ -436,7 +436,7 @@ static int i8_run_blocks(s600_ctx *ctx, int terms, int kind, int M, int nblk,
         void *bufs[3];
         bufs[0] = (void *)(uintptr_t)(b_dev + (size_t)blk * sh->B_block_stride);
         bufs[1] = (void *)(uintptr_t)(a_dev + (size_t)blk * sh->A_block_stride);
-        bufs[2] = (void *)(uintptr_t)(c_dev + (size_t)blk * sh->C_block_stride);
+        bufs[2] = (void *)((uint8_t *)c_dev + (size_t)blk * sh->C_block_stride);
         if (s600_run_ext_ex(ctx, sh->kernel, bufs, 3, 0ull,
                             (1ull << 2), NULL) != 0)
             return -2;

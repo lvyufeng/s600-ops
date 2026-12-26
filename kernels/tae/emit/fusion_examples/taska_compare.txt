@@ -1,0 +1,28 @@
+== exact: taskA (1 task, 10 segs) vs split flows ==
+  taskA.q vs qkv->qknorm2.q                            exact=2048/2048 PASS
+  taskA.k vs qkv->qknorm2.k                            exact=1024/1024 PASS
+  taskA.qr vs qkv->qknorm2.qr                          exact=2048/2048 PASS
+  taskA.kr vs qkv->qknorm2.kr                          exact=1024/1024 PASS
+  taskA.q vs qkv_mm->cast_qk.q                         exact=2048/2048 PASS
+  taskA.k vs qkv_mm->cast_qk.k                         exact=1024/1024 PASS
+  taskA.v vs qkv_mm->cast_qk.v                         exact=1024/1024 PASS
+  taskA.qr vs qkv_mm->cast_qk.qr                       exact=2048/2048 PASS
+  taskA.kr vs qkv_mm->cast_qk.kr                       exact=1024/1024 PASS
+  taskA.q vs qkv_mm->cast3->qknorm2.q                  exact=2048/2048 PASS
+  taskA.k vs qkv_mm->cast3->qknorm2.k                  exact=1024/1024 PASS
+  taskA.qr vs qkv_mm->cast3->qknorm2.qr                exact=2048/2048 PASS
+  taskA.kr vs qkv_mm->cast3->qknorm2.kr                exact=1024/1024 PASS
+  taskA.q vs qkv.q                                     exact=2048/2048 PASS
+  taskA.k vs qkv.k                                     exact=1024/1024 PASS
+  taskA.v vs qkv.v                                     exact=1024/1024 PASS
+  taskA.q_f32 vs qkv_mm.q_f32                          exact=8192/8192 PASS
+  taskA.k_f32 vs qkv_mm.k_f32                          exact=4096/4096 PASS
+  taskA.Aq[0:1028] vs qkv_mm.Aq[0:1028]                exact=1028/1028 PASS
+== CPU ref: casts  y = f16(f32_in * a_scale) ==
+  cast q  a_scale=0.00786633 exact=2048/2048 relL2=0.000e+00 maxabs=0.00e+00
+  cast k  a_scale=0.00786633 exact=1024/1024 relL2=0.000e+00 maxabs=0.00e+00
+  cast v  a_scale=0.00786633 exact=1024/1024 relL2=0.000e+00 maxabs=0.00e+00
+== CPU ref: qknorm+rope (f16 math, rotate_half) ==
+  qr vs CPU ref: relL2=0.000e+00 maxabs=0.000e+00  PASS
+  kr vs CPU ref: relL2=0.000e+00 maxabs=0.000e+00  PASS
+RESULT: PASS

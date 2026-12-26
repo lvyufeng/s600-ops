@@ -1,0 +1,170 @@
+### reference build: python3 kernels/tae/emit/build_super_model.py --case task2 --data /tmp/emptyd --out /tmp/fusion_ref
+case task2 -> /tmp/fusion_ref: image=352256 blob=5112 patches=135 relocs=45 bufs=[(0, 4096, 1), (1, 2048, 2), (2, 2048, 2), (3, 2048, 1), (4, 2048, 1), (5, 2097152, 1), (6, 3145728, 1), (7, 3145728, 1), (8, 3145728, 1), (9, 16384, 1), (10, 49152, 1), (11, 49152, 1), (12, 16384, 1), (13, 12288, 2), (14, 4096, 2), (15, 4096, 2), (16, 2048, 2), (17, 12288, 2), (18, 12288, 2), (19, 12288, 2), (20, 12288, 2), (21, 8192, 2)]
+
+### fusion pass: task2 regression (--mode task2 --ref)
+== fusion pass: task2 regression ==
+IR ops      : 13
+regions     : 6
+   P_MATMUL_GROUP ['o_proj']
+   P_ADD_RMSNORM  ['add_res1', 'post_ln']
+   P_MATMUL_GROUP ['gate_proj', 'up_proj']
+   P_SILU_MUL     ['silu_mul']
+   P_MATMUL_GROUP ['down_proj']
+   P_ADD_RMSNORM  ['add_res2', 'next_in_ln']
+segments    : 19
+  seg0  amax    quant_amax:attn                buf={'b0': 0, 'b1': 0, 'b2': 13}
+  seg1  quant   quant_fixed:attn               buf={'b0': 0, 'b1': 13, 'b2': 13}
+  seg2  tae     o_proj                         buf={'A': 13, 'B': 5, 'C': 14}
+  seg3  cast    cast:cast_o                    buf={'b0': 14, 'b1': 13, 'b2': 15}
+  seg4  add     add:add_res1                   buf={'b0': 1, 'b1': 15, 'b2': 16}
+  seg5  rmsnorm rmsnorm:post_ln                buf={'b0': 16, 'b1': 3, 'b2': 2}
+  seg6  amax    quant_amax:h                   buf={'b0': 2, 'b1': 2, 'b2': 13}
+  seg7  quant   quant_fixed:h                  buf={'b0': 2, 'b1': 13, 'b2': 13}
+  seg8  tae     gate_proj                      buf={'A': 13, 'B': 6, 'C': 17}
+  seg9  tae     up_proj                        buf={'A': 13, 'B': 7, 'C': 18}
+  seg10 cast    cast:cast_g                    buf={'b0': 17, 'b1': 13, 'b2': 19}
+  seg11 cast    cast:cast_u                    buf={'b0': 18, 'b1': 13, 'b2': 20}
+  seg12 silu    silu_mul:silu_mul              buf={'b0': 19, 'b1': 20, 'b2': 21}
+  seg13 amax    quant_amax:ACT16               buf={'b0': 21, 'b1': 21, 'b2': 13}
+  seg14 quant   quant_fixed:ACT16              buf={'b0': 21, 'b1': 13, 'b2': 13}
+  seg15 tae     down_proj                      buf={'A': 13, 'B': 8, 'C': 14}
+  seg16 cast    cast:cast_d                    buf={'b0': 14, 'b1': 13, 'b2': 15}
+  seg17 add     add:add_res2                   buf={'b0': 16, 'b1': 15, 'b2': 1}
+  seg18 rmsnorm rmsnorm:next_in_ln             buf={'b0': 1, 'b1': 4, 'b2': 2}
+buffers     : 22 (+4 ro blocks = 27 GPRs, limit 30)
+image=352256 blob=5112 patches=135 relocs=45
+  image.bin      3415587f620f IDENTICAL
+  blob.bin       776a3ab67d28 IDENTICAL
+  meta.txt       edda983dbab1 IDENTICAL
+  bufnames.json  ccf2638c1993 IDENTICAL
+REGRESSION: PASS (bit-identical image/blob/meta/bufnames)
+
+### fusion pass: --mode task2 --naive (no cast+scale folding: 23 segs)
+segments    : 23
+  seg3  scale   scale:cast_o                   buf={'b0': 14, 'b1': 13, 'b2': 14}
+  seg4  cast    cast:cast_o                    buf={'b0': 14, 'b1': 13, 'b2': 15}
+  seg11 scale   scale:cast_g                   buf={'b0': 17, 'b1': 13, 'b2': 17}
+  seg12 cast    cast:cast_g                    buf={'b0': 17, 'b1': 13, 'b2': 19}
+  seg13 scale   scale:cast_u                   buf={'b0': 18, 'b1': 13, 'b2': 18}
+  seg14 cast    cast:cast_u                    buf={'b0': 18, 'b1': 13, 'b2': 20}
+  seg19 scale   scale:cast_d                   buf={'b0': 14, 'b1': 13, 'b2': 14}
+  seg20 cast    cast:cast_d                    buf={'b0': 14, 'b1': 13, 'b2': 15}
+buffers     : 22 (+4 ro blocks = 27 GPRs, limit 30)
+image=380928 blob=5112 patches=135 relocs=57
+
+### fusion pass: --mode qkv
+== fusion pass: QKV group super-task ==
+IR ops: 6 -> regions: ['P_MATMUL_GROUP'] -> segments: 8
+  seg0  amax    quant_amax:x               buf={'b0': 0, 'b1': 0, 'b2': 7}
+  seg1  quant   quant_fixed:x              buf={'b0': 0, 'b1': 7, 'b2': 7}
+  seg2  tae     q_proj                     buf={'A': 7, 'B': 1, 'C': 8}
+  seg3  tae     k_proj                     buf={'A': 7, 'B': 2, 'C': 9}
+  seg4  tae     v_proj                     buf={'A': 7, 'B': 3, 'C': 10}
+  seg5  cast    cast:cast_q                buf={'b0': 8, 'b1': 7, 'b2': 11}
+  seg6  cast    cast:cast_k                buf={'b0': 9, 'b1': 7, 'b2': 12}
+  seg7  cast    cast:cast_v                buf={'b0': 10, 'b1': 7, 'b2': 13}
+buffers=14 ro=3 GPRs=18 image=143360 blob=3704
+
+### fusion pass: --mode addnorm
+== fusion pass: add+rmsnorm super-task ==
+IR ops: 2 -> regions: ['P_ADD_RMSNORM'] -> segments: 2  (GPRs=7)
+  seg0  add     add:add_res1             buf={'b0': 0, 'b1': 3, 'b2': 4}
+  seg1  rmsnorm rmsnorm:post_ln          buf={'b0': 4, 'b1': 2, 'b2': 1}
+image=53248 blob=1992 bufs=5
+
+### fusion pass: --mode decode (full layer mixed plan)
+== fusion pass: full decode layer plan ==
+IR ops (full layer): 25
+
+-- super-task A (super_fusion_attnpre) --
+   regions : [('P_MATMUL_GROUP', 'group:x'), ('P_QKNORM_ROPE', 'qknorm_rope')]
+   segments: 10
+     seg0  amax    quant_amax:x                 buf={'b0': 0, 'b1': 0, 'b2': 8}
+     seg1  quant   quant_fixed:x                buf={'b0': 0, 'b1': 8, 'b2': 8}
+     seg2  tae     q_proj                       buf={'A': 8, 'B': 1, 'C': 9}
+     seg3  tae     k_proj                       buf={'A': 8, 'B': 3, 'C': 10}
+     seg4  tae     v_proj                       buf={'A': 8, 'B': 5, 'C': 11}
+     seg5  cast    cast:cast_q                  buf={'b0': 9, 'b1': 8, 'b2': 12}
+     seg6  cast    cast:cast_k                  buf={'b0': 10, 'b1': 8, 'b2': 13}
+     seg7  cast    cast:cast_v                  buf={'b0': 11, 'b1': 8, 'b2': 14}
+     seg8  qknorm  qknorm_rope:qknorm_rope_q    buf={'b0': 12, 'b1': 7, 'b2': 15}
+     seg9  qknorm  qknorm_rope:qknorm_rope_k    buf={'b0': 13, 'b1': 7, 'b2': 16}
+   buffers=17 ro=3 GPRs=21 image=188416 blob=4176 -> /tmp/fusion_dec/taskA
+
+-- super-task C (super_task2) --
+   regions : [('P_MATMUL_GROUP', 'group:attn'), ('P_ADD_RMSNORM', 'addnorm:add_res1'), ('P_MATMUL_GROUP', 'group:h'), ('P_SILU_MUL', 'silu_mul'), ('P_MATMUL_GROUP', 'group:ACT16'), ('P_ADD_RMSNORM', 'addnorm:add_res2')]
+   segments: 19
+     seg0  amax    quant_amax:attn              buf={'b0': 0, 'b1': 0, 'b2': 13}
+     seg1  quant   quant_fixed:attn             buf={'b0': 0, 'b1': 13, 'b2': 13}
+     seg2  tae     o_proj                       buf={'A': 13, 'B': 5, 'C': 14}
+     seg3  cast    cast:cast_o                  buf={'b0': 14, 'b1': 13, 'b2': 15}
+     seg4  add     add:add_res1                 buf={'b0': 1, 'b1': 15, 'b2': 16}
+     seg5  rmsnorm rmsnorm:post_ln              buf={'b0': 16, 'b1': 3, 'b2': 2}
+     seg6  amax    quant_amax:h                 buf={'b0': 2, 'b1': 2, 'b2': 13}
+     seg7  quant   quant_fixed:h                buf={'b0': 2, 'b1': 13, 'b2': 13}
+     seg8  tae     gate_proj                    buf={'A': 13, 'B': 6, 'C': 17}
+     seg9  tae     up_proj                      buf={'A': 13, 'B': 7, 'C': 18}
+     seg10 cast    cast:cast_g                  buf={'b0': 17, 'b1': 13, 'b2': 19}
+     seg11 cast    cast:cast_u                  buf={'b0': 18, 'b1': 13, 'b2': 20}
+     seg12 silu    silu_mul:silu_mul            buf={'b0': 19, 'b1': 20, 'b2': 21}
+     seg13 amax    quant_amax:ACT16             buf={'b0': 21, 'b1': 21, 'b2': 13}
+     seg14 quant   quant_fixed:ACT16            buf={'b0': 21, 'b1': 13, 'b2': 13}
+     seg15 tae     down_proj                    buf={'A': 13, 'B': 8, 'C': 14}
+     seg16 cast    cast:cast_d                  buf={'b0': 14, 'b1': 13, 'b2': 15}
+     seg17 add     add:add_res2                 buf={'b0': 16, 'b1': 15, 'b2': 1}
+     seg18 rmsnorm rmsnorm:next_in_ln           buf={'b0': 1, 'b1': 4, 'b2': 2}
+   buffers=22 ro=4 GPRs=27 image=352256 blob=5112 -> /tmp/fusion_dec/taskC
+
+-- external (not lowered by super_emit) --
+   ops: ['kv_write', 'attn_qk', 'attn_softmax', 'attn_pv']
+   gap: attn_qk / attn_pv: f16 TAE GQA kernels (src/tae/tae_bmm.c) are multi-task (parallel_for over head groups) and are not AcuEmitter segments; super_emit.load_tae only loads int8 qwen_i8 mm segments
+   gap: attn_softmax: own_softmax needs 8-32 KiB buffers (packed buckets) plus a per-pass parameter slice -> not a bin<=4 KiB segment
+   gap: kv_write: runtime copy-engine job (token-major cache = 2 contiguous 2 KiB copies), not a VPU/TAE segment
+   fallback: existing f16 path: _s600_attn_f16_out fused TAE attention task + kv_write copy job; qknorm+rope VPU segments stay in the preceding super-task (task A)
+
+== fusion summary (per decode layer) ==
+  super-tasks / layer (task A + task C)      2
+  segments in super-tasks (non-attn)         29
+  external tasks (attn task + kv copy job)   2
+  logical tasks / layer: before -> after     31 -> 4
+  est ms/layer: before -> after              5.85 -> 1.17
+  est ms/step (28 layers): before -> after   163.8 -> 32.9
+  calibration                                0.17ms/task + 0.02ms/seg (Task2: 0.55 predicted, 0.541 measured); FD eager decode plan: 312 logical tasks / 621 hw launches per 28-layer step
+
+### fusion pass: --mode split --max-buffers 12
+== fusion pass: budget splitting of the task2 chain ==
+segments=19  externals=13  (1 task = 0.17ms fixed + 0.02ms/seg; Task2 measured 0.541ms for 1 task/19 segs)
+budget  tasks   segs    max_buf est ms/layer
+    32      1     19         22      0.550
+        task0: 19 segs  [quant_amax:attn, quant_fixed:attn, o_proj, cast:cast_o, add:add_res1, rmsnorm:post_ln, quant_amax:h, quant_fixed:h, gate_proj, up_proj, cast:cast_g, cast:cast_u, silu_mul:silu_mul, quant_amax:ACT16, quant_fixed:ACT16, down_proj, cast:cast_d, add:add_res2, rmsnorm:next_in_ln]
+    14      3     19         11      0.890
+        task0:  6 segs  [quant_amax:attn, quant_fixed:attn, o_proj, cast:cast_o, add:add_res1, rmsnorm:post_ln]
+        task1:  7 segs  [quant_amax:h, quant_fixed:h, gate_proj, up_proj, cast:cast_g, cast:cast_u, silu_mul:silu_mul]
+        task2:  6 segs  [quant_amax:ACT16, quant_fixed:ACT16, down_proj, cast:cast_d, add:add_res2, rmsnorm:next_in_ln]
+    12      3     19         11      0.890
+        task0:  6 segs  [quant_amax:attn, quant_fixed:attn, o_proj, cast:cast_o, add:add_res1, rmsnorm:post_ln]
+        task1:  7 segs  [quant_amax:h, quant_fixed:h, gate_proj, up_proj, cast:cast_g, cast:cast_u, silu_mul:silu_mul]
+        task2:  6 segs  [quant_amax:ACT16, quant_fixed:ACT16, down_proj, cast:cast_d, add:add_res2, rmsnorm:next_in_ln]
+    10      4     19         10      1.060
+        task0:  6 segs  [quant_amax:attn, quant_fixed:attn, o_proj, cast:cast_o, add:add_res1, rmsnorm:post_ln]
+        task1:  6 segs  [quant_amax:h, quant_fixed:h, gate_proj, up_proj, cast:cast_g, cast:cast_u]
+        task2:  5 segs  [silu_mul:silu_mul, quant_amax:ACT16, quant_fixed:ACT16, down_proj, cast:cast_d]
+        task3:  2 segs  [add:add_res2, rmsnorm:next_in_ln]
+     8      5     19         10      1.230
+        task0:  4 segs  [quant_amax:attn, quant_fixed:attn, o_proj, cast:cast_o]
+        task1:  2 segs  [add:add_res1, rmsnorm:post_ln]
+        task2:  6 segs  [quant_amax:h, quant_fixed:h, gate_proj, up_proj, cast:cast_g, cast:cast_u]
+        task3:  5 segs  [silu_mul:silu_mul, quant_amax:ACT16, quant_fixed:ACT16, down_proj, cast:cast_d]
+        task4:  2 segs  [add:add_res2, rmsnorm:next_in_ln]
+     6      6     19         10      1.400
+        task0:  4 segs  [quant_amax:attn, quant_fixed:attn, o_proj, cast:cast_o]
+        task1:  2 segs  [add:add_res1, rmsnorm:post_ln]
+        task2:  6 segs  [quant_amax:h, quant_fixed:h, gate_proj, up_proj, cast:cast_g, cast:cast_u]
+        task3:  1 segs  [silu_mul:silu_mul]
+        task4:  4 segs  [quant_amax:ACT16, quant_fixed:ACT16, down_proj, cast:cast_d]
+        task5:  2 segs  [add:add_res2, rmsnorm:next_in_ln]
+
+-- emitting --max-buffers 12 (3 tasks) to /tmp/fusion_split --
+  task0: segs=6 bufs=10 gprs=13 image=122880 blob=2928 -> /tmp/fusion_split/task0
+  task1: segs=7 bufs=11 gprs=15 image=155648 blob=3240 -> /tmp/fusion_split/task1
+  task2: segs=6 bufs=10 gprs=14 image=139264 blob=3080 -> /tmp/fusion_split/task2

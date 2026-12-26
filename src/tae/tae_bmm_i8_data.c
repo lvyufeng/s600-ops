@@ -702,13 +702,16 @@ static const s600_patch_t patches_tae_bmm_i8_2term_qk_m16_k128_n64[] = {
 };
 static uint8_t img_tae_bmm_i8_2term_qk_m16_k128_n64[1376256] __attribute__((aligned(64)));
 static const uint32_t q_tae_bmm_i8_2term_qk_m16_k128_n64[4] = { 0x00000000u, 0x3f800000u, 0x3f800000u, 0x00000000u };
+const s600_reloc_t reloc_tae_bmm_i8_2term_qk_m16_k128_n64[] = {
+    { 0x0u, 0u }, /* placeholder; nreloc == 0 */
+};
 static const s600_kernel_t kern_tae_bmm_i8_2term_qk_m16_k128_n64 = {
     .name = "tae_tae_bmm_i8_2term_qk_m16_k128_n64",
     .blob = blob_tae_bmm_i8_2term_qk_m16_k128_n64, .blob_len = sizeof(blob_tae_bmm_i8_2term_qk_m16_k128_n64),
     .image = img_tae_bmm_i8_2term_qk_m16_k128_n64, .image_len = sizeof(img_tae_bmm_i8_2term_qk_m16_k128_n64),
     .bufs = bufs_tae_bmm_i8_2term_qk_m16_k128_n64, .nbufs = 3,
     .patches = patches_tae_bmm_i8_2term_qk_m16_k128_n64, .npatches = 26,
-    .reloc = 0, .nreloc = 0,
+    .reloc = reloc_tae_bmm_i8_2term_qk_m16_k128_n64, .nreloc = 0,
 };
 
 /* tae_bmm_i8_2term_pv_m16_k64_n128: terms=2 kind=pv 16x64x128  A=49152 B=131072 C=393216 bytes */
@@ -1507,13 +1510,16 @@ static const s600_patch_t patches_tae_bmm_i8_2term_pv_m16_k64_n128[] = {
 };
 static uint8_t img_tae_bmm_i8_2term_pv_m16_k64_n128[1376256] __attribute__((aligned(64)));
 static const uint32_t q_tae_bmm_i8_2term_pv_m16_k64_n128[4] = { 0x00000000u, 0x3f800000u, 0x3f800000u, 0x00000000u };
+const s600_reloc_t reloc_tae_bmm_i8_2term_pv_m16_k64_n128[] = {
+    { 0x0u, 0u }, /* placeholder; nreloc == 0 */
+};
 static const s600_kernel_t kern_tae_bmm_i8_2term_pv_m16_k64_n128 = {
     .name = "tae_tae_bmm_i8_2term_pv_m16_k64_n128",
     .blob = blob_tae_bmm_i8_2term_pv_m16_k64_n128, .blob_len = sizeof(blob_tae_bmm_i8_2term_pv_m16_k64_n128),
     .image = img_tae_bmm_i8_2term_pv_m16_k64_n128, .image_len = sizeof(img_tae_bmm_i8_2term_pv_m16_k64_n128),
     .bufs = bufs_tae_bmm_i8_2term_pv_m16_k64_n128, .nbufs = 3,
     .patches = patches_tae_bmm_i8_2term_pv_m16_k64_n128, .npatches = 26,
-    .reloc = 0, .nreloc = 0,
+    .reloc = reloc_tae_bmm_i8_2term_pv_m16_k64_n128, .nreloc = 0,
 };
 
 /* tae_bmm_i8_1term_qk_m16_k128_n64: terms=1 kind=qk 16x128x64  A=32768 B=65536 C=65536 bytes */
@@ -2204,13 +2210,16 @@ static const s600_patch_t patches_tae_bmm_i8_1term_qk_m16_k128_n64[] = {
 };
 static uint8_t img_tae_bmm_i8_1term_qk_m16_k128_n64[1376256] __attribute__((aligned(64)));
 static const uint32_t q_tae_bmm_i8_1term_qk_m16_k128_n64[4] = { 0x00000000u, 0x3f800000u, 0x3f800000u, 0x00000000u };
+const s600_reloc_t reloc_tae_bmm_i8_1term_qk_m16_k128_n64[] = {
+    { 0x0u, 0u }, /* placeholder; nreloc == 0 */
+};
 static const s600_kernel_t kern_tae_bmm_i8_1term_qk_m16_k128_n64 = {
     .name = "tae_tae_bmm_i8_1term_qk_m16_k128_n64",
     .blob = blob_tae_bmm_i8_1term_qk_m16_k128_n64, .blob_len = sizeof(blob_tae_bmm_i8_1term_qk_m16_k128_n64),
     .image = img_tae_bmm_i8_1term_qk_m16_k128_n64, .image_len = sizeof(img_tae_bmm_i8_1term_qk_m16_k128_n64),
     .bufs = bufs_tae_bmm_i8_1term_qk_m16_k128_n64, .nbufs = 3,
     .patches = patches_tae_bmm_i8_1term_qk_m16_k128_n64, .npatches = 26,
-    .reloc = 0, .nreloc = 0,
+    .reloc = reloc_tae_bmm_i8_1term_qk_m16_k128_n64, .nreloc = 0,
 };
 
 /* tae_bmm_i8_1term_pv_m16_k64_n128: terms=1 kind=pv 16x64x128  A=49152 B=65536 C=131072 bytes */
@@ -3000,13 +3009,16 @@ static const s600_patch_t patches_tae_bmm_i8_1term_pv_m16_k64_n128[] = {
 };
 static uint8_t img_tae_bmm_i8_1term_pv_m16_k64_n128[1376256] __attribute__((aligned(64)));
 static const uint32_t q_tae_bmm_i8_1term_pv_m16_k64_n128[4] = { 0x00000000u, 0x3f800000u, 0x3f800000u, 0x00000000u };
+const s600_reloc_t reloc_tae_bmm_i8_1term_pv_m16_k64_n128[] = {
+    { 0x0u, 0u }, /* placeholder; nreloc == 0 */
+};
 static const s600_kernel_t kern_tae_bmm_i8_1term_pv_m16_k64_n128 = {
     .name = "tae_tae_bmm_i8_1term_pv_m16_k64_n128",
     .blob = blob_tae_bmm_i8_1term_pv_m16_k64_n128, .blob_len = sizeof(blob_tae_bmm_i8_1term_pv_m16_k64_n128),
     .image = img_tae_bmm_i8_1term_pv_m16_k64_n128, .image_len = sizeof(img_tae_bmm_i8_1term_pv_m16_k64_n128),
     .bufs = bufs_tae_bmm_i8_1term_pv_m16_k64_n128, .nbufs = 3,
     .patches = patches_tae_bmm_i8_1term_pv_m16_k64_n128, .npatches = 26,
-    .reloc = 0, .nreloc = 0,
+    .reloc = reloc_tae_bmm_i8_1term_pv_m16_k64_n128, .nreloc = 0,
 };
 
 const int16_t s600__tae_bmm_i8_qk2_cmap[16][3] = {
