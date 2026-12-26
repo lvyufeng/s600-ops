@@ -57,15 +57,48 @@ def build_rmsnorm_template(d=1024, cross=True):
     return sk.words(sk.assemble(R.gen_body_f32(d, cross)))
 
 
-def build_quant_template(k=1024, fixed=True):
+def build_quant_template(k=1024, fixed=True, bucket=None):
     own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
     if own_dir not in sys.path:
         sys.path.insert(0, own_dir)
     import own_quant as OQ  # noqa: E402
     import own_asm as A  # noqa: E402
-    body = OQ.build_body(k, 1, 2048, fixed=fixed)
+    if bucket is None:
+        bucket = 2048 if k <= 1024 else 4096
+    body = OQ.build_body(k, 1, bucket, fixed=fixed)
     sk = A.Skeleton("bin")
     return sk.words(sk.assemble(body))
+
+
+def build_scale_template(scale_off_words):
+    """own VPU f32 in-place scale: out = in * s, s read from B buffer at
+    word (63 + scale_off_words) (word 63 = the own_quant a_scale slot when
+    scale_off_words = K/4 - 63).  Processes 1024 f32 (4 vectors per call,
+    bin1024 shape).  One segment can only reach the first 1024 f32 of a
+    buffer: a larger buffer needs a separate buffer view / GPR per chunk (or
+    the scale fused into the next VPU op)."""
+    own_dir = os.path.normpath(os.path.join(HERE, "..", "..", "own"))
+    if own_dir not in sys.path:
+        sys.path.insert(0, own_dir)
+    import own_asm as A  # noqa: E402
+    import own_quant as Q  # noqa: E402
+    import rmsnorm_gen as R  # noqa: E402
+    sk = A.Skeleton("bin")
+    e = R.B()
+    e.em(Q.I(Q.ISUB, 20, 6, 6), 4)               # v20 = 0
+    e.em(Q.IC(Q.IADD, 17, 20, Q.U_M1, 0), 4)     # -1
+    Q.shl(e, 17, 10, gap=2)                      # 0xFFFFFC00
+    e.em(Q.I(Q.IAND, 30, 1, 17, 0), 4)           # v30 = call_base
+    e.em(Q.I(Q.ISUB, 17, 5, 30, 0), 4)           # v17 = B base + 4*lane
+    e.em(Q.LD(0, 8, 17, scale_off_words), 8)     # lane63 = scale word
+    e.em(Q.SH(16, 8, 0x80, 1), 6)
+    e.em(Q.SH(27, 16, 0x80, 1), 8)               # v27 = broadcast scale
+    for sl in range(4):
+        off = 0x40 * sl
+        e.em(Q.LD(0, 8 + sl, 1, off), 8)
+        e.em(A.binop("mul", 8 + sl, 8 + sl, 27, slot=0, f16=False), 8)
+        e.em(Q.ST(0, 1, 8 + sl, off), 8)
+    return sk.words(sk.assemble(e.b))
 
 
 def write_case(out, ker, plan):
@@ -253,55 +286,98 @@ def main():
                 "tae 1 1024 3072 6 8 16",
                 "tae 1 3072 1024 9 10 17"]
     elif args.case == "layer_real":
-        # Real-weight layer0: 7 TAE int8 mm (real weights + activations filled
-        # by tests/test_tae_real_layer.c from files) + own VPU silu + rmsnorm.
-        # rodata is merged per output width N: one region per class
-        # (N=1024: k/v/o/down, N=2048: q, N=3072: gate/up), each record
-        # (0, s_c, 1, 0) where s_c = s_w[c]*s_a(class) from gen_real_layer.py.
-        # GPR budget: 23 buffers + 3 ro + 1 VPU ro + special = 28 <= 29.
+        # Real-weight layer0 single task (per-channel int8 weights + per-row
+        # dynamic int8 activations + runtime a_scale multiply in VPU):
+        #   3x own_quant per-row (h K=1024, attn K=2048, h2 K=1024)
+        #   7x TAE int8 mm with real per-channel rodata (one region each)
+        #   12x own VPU f32 in-place scale chunks (Q 2, K 1, V 1, O 1,
+        #        G 3, U 3, D 1) reading a_scale from the quant output slot
+        # GPR budget: 12 buffers + 7 weights + 7 TAE ro + 2 VPU ro (bin512
+        # for the K=1024 quants, bin1024 for K=2048 quant + scale) + special
+        # = 29 regs (2, 4..31) exactly.  Buffer reuse: x_h -> A_h2, x_attn -> D.
         import json
         if not args.data:
             raise SystemExit("--data DIR required (gen_real_layer.py output)")
+        D = args.data
+        BUF = {"x_h": 0, "x_attn": 1, "x_h2": 2, "A_act": 3, "A_h": 4,
+               "A_attn": 5, "Q": 6, "K": 7, "V": 8, "O": 9, "G": 10, "U": 11}
+        WREG = {"q_proj": 12, "k_proj": 13, "v_proj": 14, "o_proj": 15,
+                "gate_proj": 16, "up_proj": 17, "down_proj": 18}
+        ROREG = {"q_proj": 5, "k_proj": 6, "v_proj": 7, "o_proj": 8,
+                 "gate_proj": 9, "up_proj": 10, "down_proj": 11}
+        BREG = {v: 19 + v for v in BUF.values()}
+        R_BIN512, R_BIN1024 = 2, 4
         ro = {}
-        for N in (1024, 2048, 3072):
-            b = open(os.path.join(args.data, "ro_%d.bin" % N), "rb").read()
-            assert len(b) == N * 4, (N, len(b))
-            ro[N] = b
+        for p in WREG:
+            b = open(os.path.join(D, "ro_%s.bin" % p), "rb").read()
+            ro[p] = b
+        segs = []
 
-        def breg(i):
-            return 7 + i
+        def quant(k, bucket, shape, xbuf, outbuf):
+            return {"dtype": "vpu", "shape_key": shape,
+                    "template_bytes": build_quant_template(k, fixed=False,
+                                                           bucket=bucket),
+                    "gpr": {"b0": BREG[xbuf], "b1": BREG[xbuf],
+                            "b2": BREG[outbuf],
+                            "ro": R_BIN512 if shape == "bin512" else R_BIN1024},
+                    "buf": {"b0": xbuf, "b1": xbuf, "b2": outbuf},
+                    "ro_key": ("vpu", shape)}
 
-        def tae(sh, a, b, c, ro_reg):
-            return {"dtype": "tae", "shape": sh,
-                    "gpr": {"A": breg(a), "B": breg(b), "C": breg(c),
-                            "ro": ro_reg},
-                    "buf": {"A": a, "B": b, "C": c},
-                    "ro_bytes": ro[sh[2]],
-                    "ro_key": ("tae_ro_N", sh[2])}
+        def tae(shape, abuf, proj, cbuf):
+            return {"dtype": "tae", "shape": shape,
+                    "gpr": {"A": BREG[abuf], "B": WREG[proj],
+                            "C": BREG[cbuf], "ro": ROREG[proj]},
+                    "buf": {"A": abuf, "B": WREG[proj], "C": cbuf},
+                    "ro_bytes": ro[proj], "ro_key": ("tae_ro", proj)}
 
-        segs = [
-            tae((1, 1024, 2048), 3, 0, 11, 4),    # Q:  A_h(3)  x Wq(0) -> Q(11)
-            tae((1, 1024, 1024), 3, 1, 12, 2),    # K
-            tae((1, 1024, 1024), 3, 2, 13, 2),    # V
-            tae((1, 2048, 1024), 5, 4, 14, 2),    # O:  A_attn(5) x Wo(4) -> O(14)
-            tae((1, 1024, 3072), 8, 6, 15, 5),    # gate: A_h2(8) x Wg(6) -> G(15)
-            tae((1, 1024, 3072), 8, 7, 16, 5),    # up
-            tae((1, 3072, 1024), 10, 9, 17, 2),   # down: A_act(10) x Wd(9) -> D(17)
-            {"dtype": "vpu", "shape_key": "bin512",
-             "template_bytes": build_silu_template(),
-             "gpr": {"b0": breg(18), "b1": breg(19), "b2": breg(20),
-                     "ro": 6},
-             "buf": {"b0": 18, "b1": 19, "b2": 20},
-             "ro_key": ("vpu", "bin512")},
-            {"dtype": "vpu", "shape_key": "bin512",
-             "template_bytes": build_rmsnorm_template(),
-             "gpr": {"b0": breg(20), "b1": breg(21), "b2": breg(22),
-                     "ro": 6},
-             "buf": {"b0": 20, "b1": 21, "b2": 22},
-             "ro_key": ("vpu", "bin512")},
-        ]
+        def scale(dst, srcA, k_slot):
+            # in-place scale of the first 1024 f32 of dst buffer; scale s_a
+            # read from srcA's a_scale slot (word k_slot/4).
+            soff = k_slot // 4 - 63
+            return {"dtype": "vpu", "shape_key": "bin1024",
+                    "template_bytes": build_scale_template(soff),
+                    "gpr": {"b0": BREG[dst], "b1": BREG[srcA],
+                            "b2": BREG[dst], "ro": R_BIN1024},
+                    "buf": {"b0": dst, "b1": srcA, "b2": dst},
+                    "ro_key": ("vpu", "bin1024"), "_is_scale": True}
+
+        # 1. quant h -> A_h ; 2-4. Q,K,V mm ; 5. scale Q,K,V (s_a1)
+        segs.append(quant(1024, 2048, "bin512", BUF["x_h"], BUF["A_h"]))
+        segs.append(tae((1, 1024, 2048), BUF["A_h"], "q_proj", BUF["Q"]))
+        segs.append(tae((1, 1024, 1024), BUF["A_h"], "k_proj", BUF["K"]))
+        segs.append(tae((1, 1024, 1024), BUF["A_h"], "v_proj", BUF["V"]))
+        segs.append(scale(BUF["Q"], BUF["A_h"], 1024))   # Q[0:1024]
+        segs.append(scale(BUF["K"], BUF["A_h"], 1024))
+        segs.append(scale(BUF["V"], BUF["A_h"], 1024))
+        # 6. quant attn -> A_attn ; 7. O mm ; 8. scale O (s_a2)
+        segs.append(quant(2048, 4096, "bin1024", BUF["x_attn"],
+                          BUF["A_attn"]))
+        segs.append(tae((1, 2048, 1024), BUF["A_attn"], "o_proj", BUF["O"]))
+        segs.append(scale(BUF["O"], BUF["A_attn"], 2048))
+        # 9. quant h2 -> A_h2 (reuses x_h buf) ; 10-11. gate,up mm ;
+        # 12. scale G,U (s_a3)
+        segs.append(quant(1024, 2048, "bin512", BUF["x_h2"], BUF["x_h"]))
+        segs.append(tae((1, 1024, 3072), BUF["x_h"], "gate_proj", BUF["G"]))
+        segs.append(tae((1, 1024, 3072), BUF["x_h"], "up_proj", BUF["U"]))
+        segs.append(scale(BUF["G"], BUF["x_h"], 1024))   # G[0:1024]
+        segs.append(scale(BUF["U"], BUF["x_h"], 1024))   # U[0:1024]
+        # 13. down mm (A_act external) -> D (reuses x_attn buf) ; 14. scale D
+        segs.append(tae((1, 3072, 1024), BUF["A_act"], "down_proj",
+                        BUF["x_attn"]))
+        segs.append(scale(BUF["x_attn"], BUF["A_act"], 3072))
+        if os.environ.get("SKIP_SCALE"):
+            segs = [s for s in segs if not s.get("_is_scale")]
         ker = se.emit(segs, name="super_layer_real")
-        plan = ["nseg 9"]
+        # weight buffers are plain buffers filled from w_<proj>.bin: map the
+        # weight GPRs (12..18) to buffer indices; emit() assigned buffer idx
+        # from "B" roles; rename plan for the C probe (files use same idx).
+        plan = ["nseg %d" % len(segs)]
+        # names for the test: buf -> file mapping is by index; write mapping
+        names = {v: k for k, v in BUF.items()}
+        for p, r in WREG.items():
+            names[r] = "W_" + p
+        with open(os.path.join(D, "bufnames.json"), "w") as fh:
+            json.dump(names, fh, indent=1)
     else:
         raise SystemExit("unknown case %r" % args.case)
     write_case(out, ker, plan)
