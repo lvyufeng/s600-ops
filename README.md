@@ -22,6 +22,17 @@ Horizon S600 (J6P / BPU `b30p`) 的**板端原生算子库**：
 未做：conv2d / layernorm / argmax；TAE 非 64×64 形状；新 21 op 的 f16 版本；
 一般 op N>49152（bmm 专用的 `binary.mul` 已扩到 131072）；未在 Qwen3 用到的 op 大桶（见 `docs/vpu.md` §1/§6）。
 
+## Qwen3-0.6B A3+QK4 解码（0.3.0 新增）
+
+- 6 个 supertask 模型（P' / A1 / A2 / T1–T3）+ `qktab`/`sK`/`sV` 位于
+  `examples/qwen3_a3/models/`，用 `python3 kernels/tae/emit/super_sim/build_qwen3_a3.py --out DIR --verify`
+  可逐字节重建；说明见 `examples/qwen3_a3/README.md`。
+- 权重不随仓库发布：`python3 tools/qwen3/export_a3_weights.py --hf-model <Qwen3-0.6B> --out <dir>`
+  从 HF 权重导出 W2/A3 QKV/norm/qktab（与板端导出 1012 个文件逐字节一致），详见
+  `tools/qwen3/README.md`。
+- 端到端结果（S600，单核，L≤64）：**50.82–51.03 ms/token**，24/24 tokens 与 f16 参考一致；
+  需要 Torch-FL 的 `FLAGOS_S600_A3=1` 路径与模型包/权重布局；设计记录见 `docs/dev/a3/`。
+
 ## 构建与测试（在板子上）
 
 ```bash
