@@ -1,0 +1,137 @@
+name a2_taskA_qk4a
+M 1
+K 128
+N 64
+family super
+dtype int8
+image_len 122880
+blob_len 3704
+ro_off 117504
+acu_off 4096
+text_bytes 60112
+nbufs 15
+buf 0 16384 2
+buf 1 16384 1
+buf 2 16384 2
+buf 3 16384 1
+buf 4 16384 2
+buf 5 16384 2
+buf 6 24576 2
+buf 7 16384 2
+buf 8 16384 2
+buf 9 16384 1
+buf 10 4096 1
+buf 11 16384 2
+buf 12 163840 1
+buf 13 196608 1
+buf 14 16384 1
+npatches 90
+patch 6 288 -1 4096
+patch 4 304 -1 4096
+patch 5 312 -1 4096
+patch 4 352 -1 4096
+patch 5 376 -1 4096
+patch 1 416 10 0
+patch 2 432 10 0
+patch 3 440 10 0
+patch 2 480 10 0
+patch 3 504 10 0
+patch 1 544 12 0
+patch 2 560 12 0
+patch 3 568 12 0
+patch 2 608 12 0
+patch 3 632 12 0
+patch 1 672 0 0
+patch 2 688 0 0
+patch 3 696 0 0
+patch 2 736 0 0
+patch 3 760 0 0
+patch 6 800 -1 117504
+patch 4 816 -1 117504
+patch 5 824 -1 117504
+patch 4 864 -1 117504
+patch 5 888 -1 117504
+patch 1 928 1 0
+patch 2 944 1 0
+patch 3 952 1 0
+patch 2 992 1 0
+patch 3 1016 1 0
+patch 1 1056 2 0
+patch 2 1072 2 0
+patch 3 1080 2 0
+patch 2 1120 2 0
+patch 3 1144 2 0
+patch 1 1184 3 0
+patch 2 1200 3 0
+patch 3 1208 3 0
+patch 2 1248 3 0
+patch 3 1272 3 0
+patch 1 1312 4 0
+patch 2 1328 4 0
+patch 3 1336 4 0
+patch 2 1376 4 0
+patch 3 1400 4 0
+patch 1 1440 9 0
+patch 2 1456 9 0
+patch 3 1464 9 0
+patch 2 1504 9 0
+patch 3 1528 9 0
+patch 1 1568 7 0
+patch 2 1584 7 0
+patch 3 1592 7 0
+patch 2 1632 7 0
+patch 3 1656 7 0
+patch 1 1696 5 0
+patch 2 1712 5 0
+patch 3 1720 5 0
+patch 2 1760 5 0
+patch 3 1784 5 0
+patch 1 1824 13 0
+patch 2 1840 13 0
+patch 3 1848 13 0
+patch 2 1888 13 0
+patch 3 1912 13 0
+patch 1 1952 6 0
+patch 2 1968 6 0
+patch 3 1976 6 0
+patch 2 2016 6 0
+patch 3 2040 6 0
+patch 6 2080 -1 118528
+patch 4 2096 -1 118528
+patch 5 2104 -1 118528
+patch 4 2144 -1 118528
+patch 5 2168 -1 118528
+patch 1 2208 8 0
+patch 2 2224 8 0
+patch 3 2232 8 0
+patch 2 2272 8 0
+patch 3 2296 8 0
+patch 1 2336 14 0
+patch 2 2352 14 0
+patch 3 2360 14 0
+patch 2 2400 14 0
+patch 3 2424 14 0
+patch 1 2464 11 0
+patch 2 2480 11 0
+patch 3 2488 11 0
+patch 2 2528 11 0
+patch 3 2552 11 0
+nrelocs 18
+reloc 27584 0
+reloc 30912 0
+reloc 34240 0
+reloc 37568 0
+reloc 59488 0
+reloc 62816 0
+reloc 64276 0
+reloc 64292 1
+reloc 70676 0
+reloc 70692 1
+reloc 82708 0
+reloc 82724 1
+reloc 87572 0
+reloc 87588 1
+reloc 106260 0
+reloc 106276 1
+reloc 111636 0
+reloc 111652 1

@@ -1,0 +1,108 @@
+img_size 122880
+n 8192
+nbuf 15
+buf 0 16384 2
+buf 1 16384 1
+buf 2 16384 2
+buf 3 16384 1
+buf 4 16384 2
+buf 5 16384 2
+buf 6 24576 2
+buf 7 16384 2
+buf 8 16384 2
+buf 9 16384 1
+buf 10 4096 1
+buf 11 16384 2
+buf 12 163840 1
+buf 13 196608 1
+buf 14 16384 1
+imgaddr 288 4096
+imgdev 304 4096
+imghost 312 4096
+imgdev 352 4096
+imghost 376 4096
+addr 416 10
+dev 432 10
+host 440 10
+dev 480 10
+host 504 10
+addr 544 12
+dev 560 12
+host 568 12
+dev 608 12
+host 632 12
+addr 672 0
+dev 688 0
+host 696 0
+dev 736 0
+host 760 0
+imgaddr 800 117504
+imgdev 816 117504
+imghost 824 117504
+imgdev 864 117504
+imghost 888 117504
+addr 928 1
+dev 944 1
+host 952 1
+dev 992 1
+host 1016 1
+addr 1056 2
+dev 1072 2
+host 1080 2
+dev 1120 2
+host 1144 2
+addr 1184 3
+dev 1200 3
+host 1208 3
+dev 1248 3
+host 1272 3
+addr 1312 4
+dev 1328 4
+host 1336 4
+dev 1376 4
+host 1400 4
+addr 1440 9
+dev 1456 9
+host 1464 9
+dev 1504 9
+host 1528 9
+addr 1568 7
+dev 1584 7
+host 1592 7
+dev 1632 7
+host 1656 7
+addr 1696 5
+dev 1712 5
+host 1720 5
+dev 1760 5
+host 1784 5
+addr 1824 13
+dev 1840 13
+host 1848 13
+dev 1888 13
+host 1912 13
+addr 1952 6
+dev 1968 6
+host 1976 6
+dev 2016 6
+host 2040 6
+imgaddr 2080 118528
+imgdev 2096 118528
+imghost 2104 118528
+imgdev 2144 118528
+imghost 2168 118528
+addr 2208 8
+dev 2224 8
+host 2232 8
+dev 2272 8
+host 2296 8
+addr 2336 14
+dev 2352 14
+host 2360 14
+dev 2400 14
+host 2424 14
+addr 2464 11
+dev 2480 11
+host 2488 11
+dev 2528 11
+host 2552 11

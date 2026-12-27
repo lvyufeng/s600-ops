@@ -1,0 +1,115 @@
+name a3_a1q4b
+M 0
+K 0
+N 0
+family super
+dtype int8
+image_len 159744
+blob_len 3080
+ro_off 122624
+acu_off 4096
+text_bytes 38848
+nbufs 10
+buf 0 2048 1
+buf 1 2048 1
+buf 2 2048 1
+buf 3 4096 2
+buf 4 4096 2
+buf 5 8192 2
+buf 6 8192 2
+buf 7 8192 2
+buf 8 4096 2
+buf 9 4096 2
+npatches 70
+patch 6 272 -1 4096
+patch 4 288 -1 4096
+patch 5 296 -1 4096
+patch 4 336 -1 4096
+patch 5 360 -1 4096
+patch 1 400 0 0
+patch 2 416 0 0
+patch 3 424 0 0
+patch 2 464 0 0
+patch 3 488 0 0
+patch 1 528 2 0
+patch 2 544 2 0
+patch 3 552 2 0
+patch 2 592 2 0
+patch 3 616 2 0
+patch 1 656 3 0
+patch 2 672 3 0
+patch 3 680 3 0
+patch 2 720 3 0
+patch 3 744 3 0
+patch 6 784 -1 122624
+patch 4 800 -1 122624
+patch 5 808 -1 122624
+patch 4 848 -1 122624
+patch 5 872 -1 122624
+patch 1 912 1 0
+patch 2 928 1 0
+patch 3 936 1 0
+patch 2 976 1 0
+patch 3 1000 1 0
+patch 1 1040 4 0
+patch 2 1056 4 0
+patch 3 1064 4 0
+patch 2 1104 4 0
+patch 3 1128 4 0
+patch 1 1168 5 0
+patch 2 1184 5 0
+patch 3 1192 5 0
+patch 2 1232 5 0
+patch 3 1256 5 0
+patch 6 1296 -1 136960
+patch 4 1312 -1 136960
+patch 5 1320 -1 136960
+patch 4 1360 -1 136960
+patch 5 1384 -1 136960
+patch 1 1424 7 0
+patch 2 1440 7 0
+patch 3 1448 7 0
+patch 2 1488 7 0
+patch 3 1512 7 0
+patch 1 1552 6 0
+patch 2 1568 6 0
+patch 3 1576 6 0
+patch 2 1616 6 0
+patch 3 1640 6 0
+patch 6 1680 -1 149248
+patch 4 1696 -1 149248
+patch 5 1704 -1 149248
+patch 4 1744 -1 149248
+patch 5 1768 -1 149248
+patch 1 1808 8 0
+patch 2 1824 8 0
+patch 3 1832 8 0
+patch 2 1872 8 0
+patch 3 1896 8 0
+patch 1 1936 9 0
+patch 2 1952 9 0
+patch 3 1960 9 0
+patch 2 2000 9 0
+patch 3 2024 9 0
+nrelocs 21
+reloc 7952 0
+reloc 13488 0
+reloc 19024 0
+reloc 24560 0
+reloc 30192 0
+reloc 35728 0
+reloc 41264 0
+reloc 43028 0
+reloc 43044 1
+reloc 60180 0
+reloc 60196 1
+reloc 77332 0
+reloc 77348 1
+reloc 81684 0
+reloc 81700 1
+reloc 94740 0
+reloc 94756 1
+reloc 102676 0
+reloc 102692 1
+reloc 113940 0
+reloc 113956 1

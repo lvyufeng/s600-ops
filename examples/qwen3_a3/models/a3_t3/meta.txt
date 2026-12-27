@@ -1,0 +1,222 @@
+name a3_t3
+M 0
+K 0
+N 0
+family super
+dtype int8
+image_len 315392
+blob_len 4800
+ro_off 305152
+acu_off 4096
+text_bytes 150656
+nbufs 23
+buf 0 2097152 1
+buf 1 2097152 1
+buf 2 2097152 1
+buf 3 32768 1
+buf 4 8192 2
+buf 5 49152 2
+buf 6 131072 2
+buf 7 16384 1
+buf 8 16384 2
+buf 9 8192 2
+buf 10 8192 2
+buf 11 8192 2
+buf 12 8192 2
+buf 13 8192 2
+buf 14 8192 2
+buf 15 8192 2
+buf 16 8192 1
+buf 17 2048 2
+buf 18 2048 1
+buf 19 2048 2
+buf 20 8192 1
+buf 21 8192 1
+buf 22 8192 1
+npatches 125
+patch 6 320 -1 4096
+patch 4 336 -1 4096
+patch 5 344 -1 4096
+patch 4 384 -1 4096
+patch 5 408 -1 4096
+patch 1 448 6 0
+patch 2 464 6 0
+patch 3 472 6 0
+patch 2 512 6 0
+patch 3 536 6 0
+patch 1 576 20 0
+patch 2 592 20 0
+patch 3 600 20 0
+patch 2 640 20 0
+patch 3 664 20 0
+patch 1 704 4 0
+patch 2 720 4 0
+patch 3 728 4 0
+patch 2 768 4 0
+patch 3 792 4 0
+patch 6 832 -1 305152
+patch 4 848 -1 305152
+patch 5 856 -1 305152
+patch 4 896 -1 305152
+patch 5 920 -1 305152
+patch 1 960 5 0
+patch 2 976 5 0
+patch 3 984 5 0
+patch 2 1024 5 0
+patch 3 1048 5 0
+patch 1 1088 0 0
+patch 2 1104 0 0
+patch 3 1112 0 0
+patch 2 1152 0 0
+patch 3 1176 0 0
+patch 1 1216 3 0
+patch 2 1232 3 0
+patch 3 1240 3 0
+patch 2 1280 3 0
+patch 3 1304 3 0
+patch 1 1344 8 0
+patch 2 1360 8 0
+patch 3 1368 8 0
+patch 2 1408 8 0
+patch 3 1432 8 0
+patch 1 1472 7 0
+patch 2 1488 7 0
+patch 3 1496 7 0
+patch 2 1536 7 0
+patch 3 1560 7 0
+patch 1 1600 9 0
+patch 2 1616 9 0
+patch 3 1624 9 0
+patch 2 1664 9 0
+patch 3 1688 9 0
+patch 1 1728 10 0
+patch 2 1744 10 0
+patch 3 1752 10 0
+patch 2 1792 10 0
+patch 3 1816 10 0
+patch 1 1856 21 0
+patch 2 1872 21 0
+patch 3 1880 21 0
+patch 2 1920 21 0
+patch 3 1944 21 0
+patch 1 1984 1 0
+patch 2 2000 1 0
+patch 3 2008 1 0
+patch 2 2048 1 0
+patch 3 2072 1 0
+patch 1 2112 11 0
+patch 2 2128 11 0
+patch 3 2136 11 0
+patch 2 2176 11 0
+patch 3 2200 11 0
+patch 1 2240 22 0
+patch 2 2256 22 0
+patch 3 2264 22 0
+patch 2 2304 22 0
+patch 3 2328 22 0
+patch 1 2368 2 0
+patch 2 2384 2 0
+patch 3 2392 2 0
+patch 2 2432 2 0
+patch 3 2456 2 0
+patch 1 2496 12 0
+patch 2 2512 12 0
+patch 3 2520 12 0
+patch 2 2560 12 0
+patch 3 2584 12 0
+patch 1 2624 13 0
+patch 2 2640 13 0
+patch 3 2648 13 0
+patch 2 2688 13 0
+patch 3 2712 13 0
+patch 1 2752 14 0
+patch 2 2768 14 0
+patch 3 2776 14 0
+patch 2 2816 14 0
+patch 3 2840 14 0
+patch 1 2880 15 0
+patch 2 2896 15 0
+patch 3 2904 15 0
+patch 2 2944 15 0
+patch 3 2968 15 0
+patch 1 3008 16 0
+patch 2 3024 16 0
+patch 3 3032 16 0
+patch 2 3072 16 0
+patch 3 3096 16 0
+patch 1 3136 17 0
+patch 2 3152 17 0
+patch 3 3160 17 0
+patch 2 3200 17 0
+patch 3 3224 17 0
+patch 1 3264 18 0
+patch 2 3280 18 0
+patch 3 3288 18 0
+patch 2 3328 18 0
+patch 3 3352 18 0
+patch 1 3392 19 0
+patch 2 3408 19 0
+patch 3 3416 19 0
+patch 2 3456 19 0
+patch 3 3480 19 0
+nrelocs 60
+reloc 7952 0
+reloc 13584 0
+reloc 32336 0
+reloc 37584 0
+reloc 43216 0
+reloc 48848 0
+reloc 54480 0
+reloc 73232 0
+reloc 78480 0
+reloc 84112 0
+reloc 89744 0
+reloc 95376 0
+reloc 114128 0
+reloc 119376 0
+reloc 125008 0
+reloc 130640 0
+reloc 136272 0
+reloc 141904 0
+reloc 147536 0
+reloc 153072 0
+reloc 154900 0
+reloc 154916 1
+reloc 165140 0
+reloc 165156 1
+reloc 182804 0
+reloc 182820 1
+reloc 188692 0
+reloc 188708 1
+reloc 192788 0
+reloc 192804 1
+reloc 196116 0
+reloc 196132 1
+reloc 206356 0
+reloc 206372 1
+reloc 224020 0
+reloc 224036 1
+reloc 229908 0
+reloc 229924 1
+reloc 234004 0
+reloc 234020 1
+reloc 237332 0
+reloc 237348 1
+reloc 247572 0
+reloc 247588 1
+reloc 265236 0
+reloc 265252 1
+reloc 271124 0
+reloc 271140 1
+reloc 275220 0
+reloc 275236 1
+reloc 278548 0
+reloc 278564 1
+reloc 280596 0
+reloc 280612 1
+reloc 282644 0
+reloc 282660 1
+reloc 284436 0
+reloc 284452 1
+reloc 286484 0
+reloc 286500 1
