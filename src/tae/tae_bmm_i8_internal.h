@@ -56,6 +56,8 @@ extern const int16_t s600__tae_bmm_i8_qk2_cmap[16][3];
 extern const int16_t s600__tae_bmm_i8_pv2_cmap[16][3];
 extern const int16_t s600__tae_bmm_i8_qk1_cmap[16][3];
 extern const int16_t s600__tae_bmm_i8_pv1_cmap[16][3];
+extern const int16_t s600__tae_bmm_i8_qk2c_cmap[16][3];
+extern const int16_t s600__tae_bmm_i8_pv2c_cmap[16][3];
 extern const uint8_t s600__tae_bmm_i8_qk_perm[16];
 extern const uint8_t s600__tae_bmm_i8_pv_perm[16];
 

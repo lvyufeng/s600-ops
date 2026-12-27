@@ -72,7 +72,11 @@ IR_DIR = os.path.join(ROOT, 'kernels', 'tae', 'ir_bmm')
 SHAPES = {
     'qk': dict(ir='bmm48_m16_k128_n64', M=16, K=128, N=64),
     'pv': dict(ir='bmm48_m16_k64_n128', M=16, K=64, N=128),
+    # compact variants: reuse the captured M=1 IR (C/A have no 16-row padding)
+    'qk_compact': dict(ir='bmm48_m1_k128_n64', M=1, K=128, N=64),
+    'pv_compact': dict(ir='bmm48_m1_k64_n128', M=1, K=64, N=128),
 }
+COMPACT_KINDS = {'qk_compact': 'qk', 'pv_compact': 'pv'}
 LOW_LEN = 0x0A0000
 CMD_STRIDE_BYTES = 0x20  # setup CMD immediates are DDR byte offsets / 32
 
@@ -106,8 +110,11 @@ def _setup_ops(dec):
 
 
 class BmmModel:
-    def __init__(self, kind):
-        self.kind = kind
+    def __init__(self, kind, compact=False):
+        if compact:
+            kind = kind + '_compact'
+        self.compact = bool(compact)
+        self.kind = COMPACT_KINDS.get(kind, kind)
         spec = SHAPES[kind]
         self.name48 = spec['ir']
         self.ir_path = os.path.join(IR_DIR, self.name48 + '.ir')
@@ -235,33 +242,40 @@ class BmmModel:
 
         terms=2: 3-product hi/lo (o0=Qh*Kh, o1=Qh*Kl, o2=Ql*Kh)
         terms=1: single int8 product
+
+        Compact variants (self.compact) use the captured M=1 IR, so the
+        physical A/C slots are M=1 (K int8 / N f32 per slot) and C/A have no
+        16-row padding.  All chunk CMDs are derived from the slot sizes, so
+        the same logical mapping applies to M=16 and compact M=1.
         """
         assert terms in (1, 2)
+        assert not (self.compact and terms != 2), \
+            'compact kernels are 2-term only'
+        if self.compact and terms == 1:
+            raise ValueError('compact kernels are 2-term only')
         d = dict(kind=self.kind, terms=terms, M=self.M, K=self.K, N=self.N,
-                 A_chunks=[], B_chunks=[], C_chunks=[])
+                 compact=self.compact, A_chunks=[], B_chunks=[], C_chunks=[])
+        # all CMD immediates are DDR byte offsets / 32
+        a_chunk = self.A_chunk // CMD_STRIDE_BYTES       # QK: 2 slots
+        b_chunk = self.B_chunk // CMD_STRIDE_BYTES       # QK/PV: 2/1 slots
+        b_slot = self.B_slot // CMD_STRIDE_BYTES
+        a_slot = self.A_slot // CMD_STRIDE_BYTES
+        c_slot = self.C_slot // CMD_STRIDE_BYTES
+        c_chunk = self.fin_cmd_step                      # FIN chunk bytes/32
         if self.kind == 'qk':
-            # A chunks 24 (2 slots each); B chunks 24 (2 slots each);
-            # FIN chunks 24 (2 slots each)
-            for c in range(24):
-                i, r = divmod(c, 3)
-                j = i // 2
-                if terms == 2:
-                    a = 0x80 * i if r < 2 else 0x400 + 0x80 * i
-                    b = 0x800 + 0x200 * j if r == 1 else 0x200 * j
-                    if r == 0:
-                        cc = 0x100 * i
-                    elif r == 1:
-                        cc = 0x800 + 0x100 * i
-                    else:
-                        cc = 0x1000 + 0x100 * i
-                else:
-                    a = 0x80 * i
-                    b = 0x200 * j
-                    cc = 0x100 * i
-                d['A_chunks'].append(a)
-                d['B_chunks'].append(b)
-                d['C_chunks'].append(cc)
             if terms == 2:
+                a_term = 16 * a_slot                     # 16 heads = 16 slots
+                b_term = 8 * b_slot                      # 8 KV heads
+                c_term = 16 * c_slot
+                for c in range(24):
+                    i, r = divmod(c, 3)
+                    j = i // 2
+                    a = a_chunk * i if r < 2 else a_term + a_chunk * i
+                    b = b_term + b_chunk * j if r == 1 else b_chunk * j
+                    cc = c_term * r + c_chunk * i
+                    d['A_chunks'].append(a)
+                    d['B_chunks'].append(b)
+                    d['C_chunks'].append(cc)
                 d.update(A_slots=32, B_slots=16, C_slots=48,
                          A_bytes=32 * self.A_slot,
                          B_bytes=16 * self.B_slot,
@@ -269,6 +283,12 @@ class BmmModel:
                 d['c_map'] = [[t * 16 + self.QK_PERM.index(h)
                                for t in range(3)] for h in range(16)]
             else:
+                for c in range(24):
+                    i, r = divmod(c, 3)
+                    j = i // 2
+                    d['A_chunks'].append(a_chunk * i)
+                    d['B_chunks'].append(b_chunk * j)
+                    d['C_chunks'].append(c_chunk * i)
                 d.update(A_slots=16, B_slots=8, C_slots=16,
                          A_bytes=16 * self.A_slot,
                          B_bytes=8 * self.B_slot,
@@ -276,21 +296,64 @@ class BmmModel:
                 d['c_map'] = [[self.QK_PERM.index(h)] for h in range(16)]
             d['perm'] = list(self.QK_PERM)
             d['ac_map'] = None
+        elif self.compact:
+            # PV compact (M=1 IR, 2-term only):
+            #   A chunks: 4 x 12 slots; B chunks: 24 x 2 slots;
+            #   FIN chunks: 24 x 2 slots (C compact [48][N] f32).
+            # Since a B chunk loads TWO consecutive physical B slots, the
+            # 16-slot (Vh,Vl) x 8 GQA layout of the M=16 kernel cannot be
+            # addressed in pairs.  We therefore use a 24-slot physical B
+            # layout, 3 slots per KV head: [Vh, Vh, Vl], and pair the 48
+            # logical products (h,t) into 24 C/A slot pairs per KV head:
+            #   p=0: (2g,t2),(2g+1,t2)  -> B pair (Vh,Vh)  [slot 3g]
+            #   p=1: (2g,t0),(2g,t1)    -> B pair (Vh,Vl)  [slot 3g+1]
+            #   p=2: (2g+1,t0),(2g+1,t1)-> B pair (Vh,Vl)  [slot 3g+1]
+            # A and C host buffers are packed in this physical slot order.
+            if terms != 2:
+                raise ValueError('compact PV is 2-term only')
+            perm = []           # physical slot -> (h,t)
+            c_map = [[-1] * 3 for _ in range(16)]
+            for g in range(8):
+                h0, h1 = 2 * g, 2 * g + 1
+                pairs = [((h0, 2), (h1, 2)),
+                         ((h0, 0), (h0, 1)),
+                         ((h1, 0), (h1, 1))]
+                for p, (lt0, lt1) in enumerate(pairs):
+                    for lt in (lt0, lt1):
+                        phys_slot = len(perm)
+                        perm.append(lt)
+                        c_map[lt[0]][lt[1]] = phys_slot
+            assert len(perm) == 48 and all(-1 not in r for r in c_map)
+            for c in range(len(self.A_setup)):
+                d['A_chunks'].append(a_chunk * c)
+            for c in range(24):
+                g, p = divmod(c, 3)
+                start_slot = 3 * g + (0 if p == 0 else 1)
+                d['B_chunks'].append(b_slot * start_slot)
+                d['C_chunks'].append(c_chunk * c)
+            d.update(A_slots=48, B_slots=24, C_slots=48,
+                     A_bytes=48 * self.A_slot,
+                     B_bytes=24 * self.B_slot,
+                     C_bytes=48 * self.C_slot,
+                     pv_compact_perm=perm)
+            d['c_map'] = c_map
+            d['perm'] = list(range(16))
+            d['ac_map'] = None
         else:
-            # PV: A chunks 8 x 6 slots, B chunks 48 x 1 slot,
-            # FIN chunks 48 x 1 slot.
-            for c in range(8):
-                d['A_chunks'].append(0xc0 * c)
+            # PV: M=16 has A chunks 8x6 slots; B chunks 48x1 slot;
+            # FIN chunks 48x1 slot.
+            for c in range(len(self.A_setup)):
+                d['A_chunks'].append(a_chunk * c)
             for s in range(48):
                 h, t = divmod(s, 3)
                 g = h // 2
                 if terms == 2:
                     phys = (8 + g) if t == 1 else g
-                    d['B_chunks'].append(0x100 * phys)
-                    d['C_chunks'].append(0x100 * s)
+                    d['B_chunks'].append(b_slot * phys)
+                    d['C_chunks'].append(c_slot * s)
                 else:
-                    d['B_chunks'].append(0x100 * g)
-                    d['C_chunks'].append(0x100 * (s // 3))
+                    d['B_chunks'].append(b_slot * g)
+                    d['C_chunks'].append(c_slot * (s // 3))
             if terms == 2:
                 d.update(A_slots=48, B_slots=16, C_slots=48,
                          A_bytes=48 * self.A_slot,
@@ -325,13 +388,17 @@ class BmmModel:
         return d
 
     def i8_kernel_name(self, terms):
+        if self.compact:
+            return ('tae_bmm_i8_%dterm_%s_compact_m1_k%d_n%d'
+                    % (terms, self.kind, self.K, self.N))
         return ('tae_bmm_i8_%dterm_%s_m16_k%d_n%d'
                 % (terms, self.kind, self.K, self.N))
 
     # ---- patch / emit ----
     def build(self, mode='gqa24'):
         """Return (ir_dict, patches, ops) for mode 'base'/'gqa24'."""
-        if mode not in ('base', 'gqa24', 'i8_1term', 'i8_2term'):
+        if mode not in ('base', 'gqa24', 'i8_1term', 'i8_2term',
+                        'i8_2term_compact'):
             raise ValueError(mode)
         ir = self.ir
         ins = [[gen_tae.resolve(imm, ir) & 0xffffffff, op & 0xffffffff]
@@ -339,7 +406,7 @@ class BmmModel:
         blob = bytearray(ir['blob'])
         if mode == 'base':
             return ir, ins, blob
-        if mode in ('i8_1term', 'i8_2term'):
+        if mode in ('i8_1term', 'i8_2term', 'i8_2term_compact'):
             terms = 1 if mode == 'i8_1term' else 2
             lay = self.i8_layout(terms)
             for o, cmd in zip(self.A_setup, lay['A_chunks']):
@@ -394,7 +461,7 @@ class BmmModel:
             f.write(img)
         with open(os.path.join(out, 'blob.bin'), 'wb') as f:
             f.write(bytes(blob))
-        if mode in ('i8_1term', 'i8_2term'):
+        if mode in ('i8_1term', 'i8_2term', 'i8_2term_compact'):
             name = self.i8_kernel_name(
                 1 if mode == 'i8_1term' else 2)
         else:
@@ -427,7 +494,7 @@ class BmmModel:
         return name, len(img), len(blob)
 
     def buf_sizes(self, mode):
-        if mode in ('i8_1term', 'i8_2term'):
+        if mode in ('i8_1term', 'i8_2term', 'i8_2term_compact'):
             terms = 1 if mode == 'i8_1term' else 2
             lay = self.i8_layout(terms)
             return {0: lay['B_bytes'], 1: lay['A_bytes'],
@@ -855,6 +922,8 @@ extern const int16_t s600__tae_bmm_i8_qk2_cmap[16][3];
 extern const int16_t s600__tae_bmm_i8_pv2_cmap[16][3];
 extern const int16_t s600__tae_bmm_i8_qk1_cmap[16][3];
 extern const int16_t s600__tae_bmm_i8_pv1_cmap[16][3];
+extern const int16_t s600__tae_bmm_i8_qk2c_cmap[16][3];
+extern const int16_t s600__tae_bmm_i8_pv2c_cmap[16][3];
 extern const uint8_t s600__tae_bmm_i8_qk_perm[16];
 extern const uint8_t s600__tae_bmm_i8_pv_perm[16];
 
@@ -871,24 +940,30 @@ def i8_model_json():
            'kernels': []}
     for terms in (2, 1):
         for kind in ('qk', 'pv'):
-            m = BmmModel(kind)
-            name = m.i8_kernel_name(terms)
-            lay = m.i8_layout(terms)
-            cmap = []
-            for h in range(16):
-                row = list(lay['c_map'][h])
-                row += [-1] * (3 - len(row))
-                cmap.append(row)
-            out['kernels'].append(dict(
-                name=name, terms=terms, kind=kind, M=m.M, K=m.K, N=m.N,
-                A_slots=lay['A_slots'], B_slots=lay['B_slots'],
-                C_slots=lay['C_slots'], A_bytes=lay['A_bytes'],
-                B_bytes=lay['B_bytes'], C_bytes=lay['C_bytes'],
-                A_block_stride=0 if kind == 'qk' else lay['A_bytes'],
-                B_block_stride=lay['B_bytes'],
-                C_block_stride=lay['C_bytes'],
-                c_slots=cmap, perm=list(m.QK_PERM if kind == 'qk'
-                                        else range(16))))
+            for compact in ((False, True) if terms == 2 else (False,)):
+                m = BmmModel(kind, compact=compact)
+                name = m.i8_kernel_name(terms)
+                lay = m.i8_layout(terms)
+                cmap = []
+                for h in range(16):
+                    row = list(lay['c_map'][h])
+                    row += [-1] * (3 - len(row))
+                    cmap.append(row)
+                ent = dict(
+                    name=name, terms=terms, kind=kind, M=m.M, K=m.K, N=m.N,
+                    compact=compact,
+                    A_slots=lay['A_slots'], B_slots=lay['B_slots'],
+                    C_slots=lay['C_slots'], A_bytes=lay['A_bytes'],
+                    B_bytes=lay['B_bytes'], C_bytes=lay['C_bytes'],
+                    A_block_stride=0 if kind == 'qk' else lay['A_bytes'],
+                    B_block_stride=lay['B_bytes'],
+                    C_block_stride=lay['C_bytes'],
+                    c_slots=cmap, perm=list(m.QK_PERM if kind == 'qk'
+                                            else range(16)))
+                if lay.get('pv_compact_perm'):
+                    ent['pv_compact_perm'] = [list(x) for x in
+                                              lay['pv_compact_perm']]
+                out['kernels'].append(ent)
     return out
 
 
@@ -898,10 +973,12 @@ def emit_c_i8(check=False):
     out = []
     w = out.append
     kernels = []
-    for terms in (2, 1):
-        for kind in ('qk', 'pv'):
-            m = BmmModel(kind)
-            mode = 'i8_2term' if terms == 2 else 'i8_1term'
+    combos = [(t, k, False) for t in (2, 1) for k in ('qk', 'pv')]
+    combos += [(2, k, True) for k in ('qk', 'pv')]
+    for terms, kind, compact in combos:
+            m = BmmModel(kind, compact=compact)
+            mode = ('i8_2term_compact' if compact else
+                    ('i8_2term' if terms == 2 else 'i8_1term'))
             ir, ins, blob = m.build(mode)
             lay = m.i8_layout(terms)
             img = bytearray(m.build_image(ins, blob))
@@ -925,6 +1002,7 @@ def emit_c_i8(check=False):
             perm = list(BmmModel.QK_PERM if kind == 'qk' else range(16))
             kernels.append(dict(
                 name=m.i8_kernel_name(terms), terms=terms, kind=kind,
+                compact=compact,
                 M=m.M, K=m.K, N=m.N, blob=bytes(blob), high_lz=high_lz,
                 image_len=len(img), bufs=[
                     (0, lay['B_bytes'], 1), (1, lay['A_bytes'], 1),
@@ -987,10 +1065,12 @@ def emit_c_i8(check=False):
         w('    .reloc = reloc_%s, .nreloc = 0,' % b)
         w('};')
         w('')
-    for key, sel in (('qk2', (2, 'qk')), ('pv2', (2, 'pv')),
-                     ('qk1', (1, 'qk')), ('pv1', (1, 'pv'))):
+    for key, sel in (('qk2', (2, 'qk', False)), ('pv2', (2, 'pv', False)),
+                     ('qk1', (1, 'qk', False)), ('pv1', (1, 'pv', False)),
+                     ('qk2c', (2, 'qk', True)), ('pv2c', (2, 'pv', True))):
         k = next(x for x in kernels
-                 if x['terms'] == sel[0] and x['kind'] == sel[1])
+                 if x['terms'] == sel[0] and x['kind'] == sel[1]
+                 and x.get('compact', False) == sel[2])
         w('const int16_t s600__tae_bmm_i8_%s_cmap[16][3] = {' % key)
         for i in range(0, 16, 4):
             w('    ' + ', '.join('{ %d, %d, %d }' % tuple(k['cmap'][j])
@@ -1005,7 +1085,8 @@ def emit_c_i8(check=False):
     for k in kernels:
         b = k['name']
         cmapname = 's600__tae_bmm_i8_%s%s_cmap' % (
-            k['kind'], '2' if k['terms'] == 2 else '1')
+            k['kind'], ('2c' if k.get('compact') else
+                        ('2' if k['terms'] == 2 else '1')))
         permname = ('s600__tae_bmm_i8_qk_perm' if k['kind'] == 'qk'
                     else 's600__tae_bmm_i8_pv_perm')
         w('    { %d, %d, %d, %d, %d, &kern_%s, %d, %d, %d, %u, %u, %u, %u, %u, %u, %s, %s },'
