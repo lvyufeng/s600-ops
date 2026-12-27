@@ -201,9 +201,14 @@ static void fill_buffer(const char *nm, uint8_t *p, size_t size)
     } else if (!strncmp(nm, "ro_", 3)) {
         float *f = (float *)p;
         size_t n = size / 16;
+        float sc = 0.015625f;
+        /* Task-P 2-term ro: combine constants 65536/256 need C ~ 2^-16 * y */
+        if (!strcmp(nm, "ro_q2_0") || !strcmp(nm, "ro_q2_1") ||
+            !strcmp(nm, "ro_k2") || !strcmp(nm, "ro_v2"))
+            sc = 0.015625f;              /* sB = 2^-6 (static ro) */
         for (size_t i = 0; i < n; ++i) {
             f[4 * i + 0] = 0.0f;
-            f[4 * i + 1] = 0.015625f;    /* per-channel weight scale */
+            f[4 * i + 1] = sc;            /* per-channel scale */
             f[4 * i + 2] = 1.0f;
             f[4 * i + 3] = 0.0f;
         }
@@ -237,6 +242,90 @@ static void fill_buffer(const char *nm, uint8_t *p, size_t size)
         if (size >= 1028) {
             float sc = 0.0078125f;                   /* 1/128 */
             memcpy(b + 1024, &sc, 4);
+        }
+    } else if (!strcmp(nm, "Aq2")) {
+        /* 2-term rowstack A: row0 = a_hi (int8 init at p[0]);
+           row1 = a_lo at p[1024]; rows 2..15 zero. */
+        int8_t *q = (int8_t *)p;
+        for (size_t i = 0; i < 1024 && i < size; ++i)
+            q[i] = (int8_t)((int)(lcg_next() >> 16) % 255 - 127);
+        for (size_t i = 1024; i < 2048 && i < size; ++i)
+            q[i] = (int8_t)((int)(lcg_next() >> 16) % 61 - 30);
+        for (size_t i = 2048; i < size; ++i)
+            q[i] = 0;
+    } else if (!strcmp(nm, "Wq2") || !strcmp(nm, "Wk2") ||
+               !strcmp(nm, "Wv2") || !strcmp(nm, "Wq2_0") ||
+               !strcmp(nm, "Wq2_1")) {
+        int8_t *q = (int8_t *)p;
+        for (size_t i = 0; i < size; ++i)
+            q[i] = (int8_t)((int)(lcg_next() >> 16) % 15 - 7);
+    } else if (!strcmp(nm, "ro_q2") || !strcmp(nm, "ro_k2") ||
+               !strcmp(nm, "ro_v2")) {
+        float *f = (float *)p;
+        size_t n = size / 16;
+        for (size_t i = 0; i < n; ++i) {
+            f[4 * i + 0] = 0.0f;
+            f[4 * i + 1] = 1.0f;                     /* scale = 1 */
+            f[4 * i + 2] = 1.0f;
+            f[4 * i + 3] = 0.0f;
+        }
+    } else if (!strcmp(nm, "qtab") || !strcmp(nm, "ktab")) {
+        /* per 1024 B block (4 rows): [w(128 f16) | cos(128) | sin(128) | pad] */
+        uint16_t *h = (uint16_t *)p;
+        size_t nblocks = size / 1024;
+        for (size_t b = 0; b < nblocks; ++b) {
+            uint16_t *blk = h + b * 512;
+            for (size_t i = 0; i < 128; ++i)
+                blk[i] = f32_to_f16(urand(0.5f, 1.5f));      /* w */
+            for (size_t i = 128; i < 256; ++i)
+                blk[i] = f32_to_f16(urand(-1.0f, 1.0f));     /* cos */
+            for (size_t i = 256; i < 384; ++i)
+                blk[i] = f32_to_f16(urand(-1.0f, 1.0f));     /* sin */
+            for (size_t i = 384; i < 512; ++i)
+                blk[i] = 0;
+        }
+    } else if (!strcmp(nm, "qn") || !strcmp(nm, "kn") ||
+               !strcmp(nm, "Cq") || !strcmp(nm, "Ck") ||
+               !strcmp(nm, "Cv") || !strcmp(nm, "qkC") ||
+               !strcmp(nm, "qkC2") || !strcmp(nm, "pvC") ||
+               !strcmp(nm, "Cq0") || !strcmp(nm, "Cq1")) {
+        memset(p, 0, size);
+    } else if (!strcmp(nm, "const")) {
+        /* combine constants: per 1KB block: words 0..63 = 65536.0f,
+           words 64..127 = 256.0f */
+        float *f = (float *)p;
+        size_t nb = size / 1024;
+        for (size_t b = 0; b < nb; ++b) {
+            float *w = f + b * 256;
+            for (size_t i = 0; i < 64; ++i) {
+                w[i] = 65536.0f;
+                w[64 + i] = 256.0f;
+            }
+            for (size_t i = 128; i < 192; ++i)
+                w[i] = 6.103515625e-05f;      /* sA = 2^-14 */
+            for (size_t i = 192; i < 256; ++i)
+                w[i] = 0.0f;
+        }
+    } else if (!strcmp(nm, "qkA") || !strcmp(nm, "qkB") ||
+               !strcmp(nm, "B2") || !strcmp(nm, "Y")) {
+        /* bmm-i8 test inputs: int8 in [-127,127] (random-ish) */
+        int8_t *q = (int8_t *)p;
+        for (size_t i = 0; i < size; ++i)
+            q[i] = (int8_t)((int)(lcg_next() >> 16) % 255 - 127);
+    } else if (!strcmp(nm, "tab")) {
+        /* 1024 B / 4-row blocks: [w(128 f16)|cos(128)|sin(128)|pad] */
+        uint16_t *h = (uint16_t *)p;
+        size_t nblocks = size / 1024;
+        for (size_t b = 0; b < nblocks; ++b) {
+            uint16_t *blk = h + b * 512;
+            for (size_t i = 0; i < 128; ++i)
+                blk[i] = f32_to_f16(urand(0.5f, 1.5f));
+            for (size_t i = 128; i < 256; ++i)
+                blk[i] = f32_to_f16(urand(-1.0f, 1.0f));
+            for (size_t i = 256; i < 384; ++i)
+                blk[i] = f32_to_f16(urand(-1.0f, 1.0f));
+            for (size_t i = 384; i < 512; ++i)
+                blk[i] = 0;
         }
     } else {
         memset(p, 0, size);
@@ -288,6 +377,9 @@ int main(int argc, char **argv)
             return 2;
         }
         memset(devs[m.bufs[i].idx], 0, m.bufs[i].size);
+        if (getenv("S600_DBG_ALLOC"))
+            fprintf(stderr, "alloc idx=%d size=%zu ptr=%p\n", m.bufs[i].idx,
+                    m.bufs[i].size, devs[m.bufs[i].idx]);
     }
     for (int i = 0; i < nroles; ++i) {
         if (roles[i].usage != 1)
@@ -326,6 +418,9 @@ int main(int argc, char **argv)
             }
             size_t cp = flen < roles[i].size ? flen : roles[i].size;
             memcpy(devs[roles[i].idx], fb, cp);
+            if (getenv("S600_DBG_ALLOC"))
+                fprintf(stderr, "overlay %s <- %s (%zu of %zu)\n", nm, eq + 1,
+                        cp, roles[i].size);
             free(fb);
             found = 1;
         }
@@ -353,6 +448,10 @@ int main(int argc, char **argv)
     for (int i = 0; i < nroles; ++i)
         if (roles[i].usage == 2)
             inval |= 1ull << roles[i].idx;
+    size_t nbufs_run = 0;
+    for (size_t i = 0; i < m.nbufs; ++i)
+        if (m.bufs[i].idx + 1 > nbufs_run)
+            nbufs_run = m.bufs[i].idx + 1;
     s600_ctx *ctx = s600_open();
     if (!ctx) {
         fprintf(stderr, "s600_open failed\n");
@@ -363,7 +462,7 @@ int main(int argc, char **argv)
     int rc = 0;
     for (int it = 0; it < warm + iters; ++it) {
         double t_us = 0.0;
-        rc = s600_run_ext_ex(ctx, &kern, devs, m.nbufs, clean, inval,
+        rc = s600_run_ext_ex(ctx, &kern, devs, nbufs_run, clean, inval,
                              &t_us);
         if (rc != 0) {
             fprintf(stderr, "run failed rc=%d at iter %d\n", rc, it);
@@ -379,7 +478,7 @@ int main(int argc, char **argv)
     }
     printf("model %-10s nbufs=%zu iters=%d rc=%d avg=%.4fms min=%.4fms "
            "max=%.4fms\n",
-           m.name, m.nbufs, iters, rc, t_sum / (1000.0 * iters),
+           m.name, nbufs_run, iters, rc, t_sum / (1000.0 * iters),
            t_min / 1000.0, t_max / 1000.0);
     if (rc == 0) {
         snprintf(cmd, sizeof(cmd), "mkdir -p %s", odir);

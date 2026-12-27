@@ -31,7 +31,7 @@ SCRW = 0x3C00
 BATCH = [(4, "bin256"), (8, "bin512"), (16, "bin1024")]
 
 
-def gen_body_qknorm():
+def gen_body_qknorm(out_off_words=0):
     e = B()
     f32_consts(e, 128)                        # v26 = 1/128, v27 = eps
     # sign mask 0x80008000 in low 32 words (f16 sign bits both lanes)
@@ -103,7 +103,7 @@ def gen_body_qknorm():
         e.em(A.binop('mul', 18, 16, 20, slot=0, f16=True), 6)   # y1*cos
         e.em(A.binop('mul', 19, 17, 21, slot=0, f16=True), 6)   # rot*sin
         e.em(A.binop('add', 18, 18, 19, slot=0, f16=True), 6)
-        e.em(ST(0, 1, 18, off), 8)
+        e.em(ST(0, 1, 18, off + out_off_words), 8)
     return e.b
 
 

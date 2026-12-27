@@ -1,0 +1,71 @@
+# Board validation log — s600-ops v0.3.0 release tree (a3-qk4-release)
+# Board: <board> (S600, 4 cores), ~/bpu_lock.sh serialized
+# Tree:  /tmp/s600ops_release_bt (clean copy of the release working tree, no .git)
+# Date:  release packaging round
+#
+# 1) make -j4 (libs600ops.a/.so) + drivers        [only warnings]
+#    make bin/tests/test_fusion_task bin/tests/test_fusion_task_alias \
+#         bin/tests/test_bmm_seg bin/tests/test_tae_bmm_i8
+#
+# 2) Rebuild + verify on board (models from the release tree, no weights needed)
+$ python3 kernels/tae/emit/super_sim/build_qwen3_a3.py --out /tmp/bt_rebuild --verify
+VERIFY a3qkv8s_k: 8 files byte-identical
+VERIFY a1q4b: 6 files byte-identical
+VERIFY a2qk4a: 7 files byte-identical
+VERIFY a3_t1: 8 files byte-identical
+VERIFY a3_t2: 8 files byte-identical
+VERIFY a3_t3: 8 files byte-identical
+#
+# 3) Generic runner on all six models (test_fusion_task_alias, 200 iters,
+#    sync s600_run_ext_ex: includes the ~70-80 us host wait per call)
+$ bin/tests/test_fusion_task_alias examples/qwen3_a3/models/<m> 200 /tmp/out
+model a3_qkv8s_k nbufs=19 iters=200 rc=0 avg=0.3600ms min=0.3364ms max=0.5804ms
+model a3_a1q4b   nbufs=10 iters=200 rc=0 avg=0.2974ms min=0.2315ms max=0.5768ms
+model a2_taskA_qk4a nbufs=15 iters=200 rc=0 avg=0.2739ms min=0.2360ms max=0.5376ms
+model a3_t1      nbufs=14 iters=200 rc=0 avg=0.3264ms min=0.2951ms max=0.5447ms
+model a3_t2      nbufs=26 iters=200 rc=0 avg=0.4327ms min=0.4218ms max=0.6639ms
+model a3_t3      nbufs=23 iters=200 rc=0 avg=0.4371ms min=0.4081ms max=0.6621ms
+#
+# 4) bmm descriptor regeneration + segment tests
+$ python3 kernels/tae/emit/super_sim/bmm_seg_extract.py --out /tmp/bt_bmm
+bmm_seg_desc.json regen identical to vendored file
+$ bin/tests/test_bmm_seg /tmp/bt_bmm/qk qk:0,1,2 20
+QK seg=0 C buf=2 (196608 B): 0/49152 f32 differ, maxabs=0, relL2=0.000e+00  -> BIT-EXACT
+timing: super task=167.84 us  (segments: 1)
+$ bin/tests/test_bmm_seg /tmp/bt_bmm/pv pv:0,1,2 20
+PV seg=0 C buf=2 (393216 B): 0/98304 f32 differ, maxabs=0, relL2=0.000e+00  -> BIT-EXACT
+timing: super task=164.45 us  (segments: 1)
+$ bin/tests/test_bmm_seg /tmp/bt_bmm/qk_pv "qk:0,1,2;pv:3,4,5" 20
+QK seg=0 C buf=2 (196608 B): 0/49152 f32 differ, maxabs=0, relL2=0.000e+00  -> BIT-EXACT
+PV seg=1 C buf=5 (393216 B): 0/98304 f32 differ, maxabs=0, relL2=0.000e+00  -> BIT-EXACT
+timing: super task=179.45 us  (segments: 2)
+#
+# 5) test_tae_bmm_i8 (fixtures rebuilt with bmm_tiling.py --mode i8_2term)
+$ python3 kernels/tae/emit/bmm_tiling.py --shape qk --mode i8_2term --out-dir /tmp/bt_bmmt/qk
+$ python3 kernels/tae/emit/bmm_tiling.py --shape pv --mode i8_2term --out-dir /tmp/bt_bmmt/pv
+$ bin/tests/test_tae_bmm_i8 /tmp/bt_bmmt/qk /tmp/bt_bmmt/pv 20
+== 2-term device bmm: tae_bmm_i8_2term_qk_m16_k128_n64 | tae_bmm_i8_2term_pv_m16_k64_n128
+  raw QK  int8 vs exact int: exact_neq=1893/49152 maxabs=2  |diff|>2: 0
+  raw PV  int8 vs exact int: exact_neq=651/98304 maxabs=1  |diff|>2: 0
+  f32 2-term QK scores vs CPU-double: relL2=2.767e-05
+  f32 2-term attention (QK->softmax->PV) vs CPU-double: relL2=2.675e-05
+  device time (20-iter avg): QK=0.159ms PV=0.175ms
+RESULT: PASS
+#
+# 6) End-to-end decode with the existing torch_fl FD build, models taken from
+#    the release tree (FLAGOS_S600_A3_MODELS=.../examples/qwen3_a3/models,
+#    _P_DIR/_A1_DIR/_A2_DIR/_T1_DIR/_T2_DIR/_T3_DIR + _QKTAB/_SK/_SV -> package)
+$ ~/bpu_lock.sh /tmp/run_dec_release.sh        # dec_tok_a3.py, DEC24
+FD_A3: loaded nlay=28 P'=ok(layout=1 ro=static 28/28 qkv w) A'=ok(A1=ok A2=ok wired=1) T1=ok T2=ok T3=ok load=real w=t1=28/28 t2=28/28 t3=28/28 weights=(~/.cache/torch_fl/s600ops/weights/qwen3-0.6b-a3-0.3.0/qkv) shared=112.0KB arenas=867.7MB cacheable=0.28MB a12=ok qktab=loaded
+FD_A3: async=1 pathA(ev-p) (kn from P')
+FD_A3: released f16 q/k/v/o/gate/up/down tensors (FREE_F16=1)
+DEC24 tok 389 ok True ms 51.16 toks [38297, 525, 3897, 553, 279, 1196, 11, 773, 807, 525, 537, 311, 387, 21774, 13, 576, 1196, 374, 311, 4226, 279, 3405, 3118, 389]
+#   -> 24/24 tokens identical to the pre-release run; 51.16 ms (pre-release
+#      50.91-50.98 ms on an idle board; +-0.3 ms board-load noise)
+#
+# 7) 28-layer chain drift (S6 smoke) with the release models
+$ ~/bpu_lock.sh /tmp/run_s6_release.sh
+FD_A3_SMOKE: S6 nlay=28 pos=23 per-layer us: P'=496.3 A1=0.0 host=132.0 A2=82.9 T1=1053.7 T2=0.0 T3=0.0 quant=3.7 | sum=1.769 ms/layer (1768.5 us) -> 49.52 ms/step
+FD_A3_SMOKE: S6 chain drift vs HF: X2 max=5.158e-03 last=3.272e-03 | HN max=4.725e-03 last=4.725e-03
+#   -> drift bit-identical to the pre-release paths (X2 max 5.158e-3, last
+#      3.272e-3, HN 4.725e-3)

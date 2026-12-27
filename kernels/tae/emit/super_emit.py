@@ -411,11 +411,12 @@ def build_blob(memspaces, gprs, core=0, detail=None):
             patch(PATCH_IMGHOST, rec["sub1"], -1, d)
         else:
             bi = ms["buf"]
-            patch(PATCH_ADDR, rec["addr"], bi, 0)
-            patch(PATCH_DEV, t + 24, bi, 0)
-            patch(PATCH_HOST, t + 32, bi, 0)
-            patch(PATCH_DEV, rec["sub0"], bi, 0)
-            patch(PATCH_HOST, rec["sub1"], bi, 0)
+            dd = ms.get("delta", 0)
+            patch(PATCH_ADDR, rec["addr"], bi, dd)
+            patch(PATCH_DEV, t + 24, bi, dd)
+            patch(PATCH_HOST, t + 32, bi, dd)
+            patch(PATCH_DEV, rec["sub0"], bi, dd)
+            patch(PATCH_HOST, rec["sub1"], bi, dd)
 
     aux_pos = fb.vec_off([
         lambda: fb.table(TINY_A, {1: ("u64", 0)}),
@@ -670,8 +671,13 @@ class SuperEmitter:
         old_tpl = (_st.unpack_from("<I", sl, cs + 0x14)[0] & 0x0FFFFFFF) << 4
         fill = 0x3F800000
         words = _st.unpack_from("<%dI" % ((old_tpl - 0x1000) // 4), sl, 0x1000)
-        ff = next(i for i, w in enumerate(words) if w == fill)
-        text_end = 0x1000 + ff * 4
+        ff = next((i for i, w in enumerate(words) if w == fill), None)
+        if ff is None:
+            # 16 KB+ buckets carry no 0x3f800000 fill: the ACU text runs to
+            # the (replaced) template and there is no rodata.
+            text_end = old_tpl
+        else:
+            text_end = 0x1000 + ff * 4
         text = sl[0x1000:text_end]
         if len(text) % 16:
             raise SystemExit("packed text not 16B aligned: %d" % len(text))
@@ -997,16 +1003,18 @@ class SuperEmitter:
         gprs = []
         order = []
 
-        def add_binding(reg, kind, obj, size):
-            key = (kind, obj)
+        def add_binding(reg, kind, obj, size, off=0):
+            key = (kind, obj, off)
             if reg in reg_bind:
-                if reg_bind[reg][:2] != key:
+                old = reg_bind[reg]
+                if (old[0], old[1], old[3]) != key:
                     raise SystemExit(
                         "GPR %d bound to %r and %r" % (reg, reg_bind[reg], key))
                 return
-            reg_bind[reg] = (key[0], key[1], size)
+            reg_bind[reg] = (key[0], key[1], size, key[2])
             if kind == "buf":
-                ms = {"kind": "buf", "size": size, "buf": obj}
+                ms = {"kind": "buf", "size": max(size - off, 0), "buf": obj,
+                      "delta": off}
             else:
                 rb = ro_regions[obj]
                 ms = {"kind": "rodata", "size": rb["size"],
@@ -1021,7 +1029,8 @@ class SuperEmitter:
             buf = sp.get("buf", {})
             for role, reg in gpr.items():
                 if role == "ro" and sp.get("ro_buf") is not None:
-                    add_binding(reg, "buf", sp["ro_buf"], ld["ro_size"])
+                    add_binding(reg, "buf", sp["ro_buf"], ld["ro_size"],
+                                sp.get("buf_off", {}).get(role, 0))
                 elif role == "ro":
                     rkey = ld.get("ro_key")
                     ridx = ro_map.get(rkey)
@@ -1032,8 +1041,10 @@ class SuperEmitter:
                     add_binding(reg, "ro", ridx, rb["size"])
                 else:
                     bi = buf[role]
-                    size = ld["buf_sizes"][role]
-                    add_binding(reg, "buf", bi, size)
+                    bso = sp.get("buf_size_override", {})
+                    size = bso.get(role, ld["buf_sizes"].get(role, 0))
+                    add_binding(reg, "buf", bi, size,
+                                sp.get("buf_off", {}).get(role, 0))
         gprs.append((3, 2, 0xFFFF))
 
         # ---- buffer table (merge: max size, usage 2 if any producer) ------
@@ -1044,7 +1055,9 @@ class SuperEmitter:
             if sp.get("ro_buf") is not None:
                 entries.append(("ro_buf", sp["ro_buf"]))
             for role, bi in entries:
-                size = ld["ro_size"] if role == "ro_buf" else ld["buf_sizes"][role]
+                bso = sp.get("buf_size_override", {})
+                size = (ld["ro_size"] if role == "ro_buf" else
+                        bso.get(role, ld["buf_sizes"].get(role, 0)))
                 usage = 2 if role in ("C", "b2") else 1
                 if bi in bufs:
                     bi0, sz0, us0 = bufs[bi]
