@@ -807,6 +807,33 @@ void s600_tae_mm_f16_free(s600_tae_mm_f16_weight_t *w)
     free_weight(w);
 }
 
+/* Export the exact 2-term Bcat + per-column scales produced by
+ * weight_prepare()/transpose_store() for the isa2 2-term supertask format:
+ *   bcat_out:   K x 2N int8, row k = [Bhi[k,0..N-1] | Blo[k,0..N-1]]
+ *   scale_out:  N floats, sB[n] = max_k |W[k,n]| / 32512 (or 1 if all zero)
+ * The bcat buffer is the same one used by the f16 rowstack path (b_cat_dev),
+ * so this is byte-identical to what the M=16 bcat kernels consume.
+ * Returns 0 on success, -2 if this (K,N) has no M=16 2N kernel / bcat. */
+int s600_tae_mm_f16_export_bcat(int K, int N, const uint16_t *b_f16, int b_nk,
+                                int8_t *bcat_out, float *scale_out)
+{
+    if (!bcat_out || !scale_out || K <= 0 || N <= 0)
+        return -1;
+    s600_tae_mm_f16_weight_t *w = NULL;
+    int rc = s600_tae_mm_f16_weight_prepare(K, N, b_f16, b_nk, &w);
+    if (rc != 0 || !w)
+        return -1;
+    if (!w->b_cat_dev) {
+        s600_tae_mm_f16_weight_free(w);
+        return -2;
+    }
+    memcpy(bcat_out, (const void *)(uintptr_t)w->b_cat_dev,
+           (size_t)2 * (size_t)K * (size_t)N);
+    memcpy(scale_out, w->scale, (size_t)N * sizeof(float));
+    s600_tae_mm_f16_weight_free(w);
+    return 0;
+}
+
 int s600_tae_mm_f16_weight_prepare(int K, int N, const uint16_t *b_f16,
                                    int b_nk,
                                    s600_tae_mm_f16_weight_t **out)

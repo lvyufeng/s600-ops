@@ -135,6 +135,14 @@ int s600_tae_mm_f16_supported(int M, int K, int N);
 int s600_tae_mm_f16_weight_prepare(int K, int N, const uint16_t *b_f16,
                                    int b_nk,
                                    s600_tae_mm_f16_weight_t **out);
+/* Export the exact Bcat (K x 2N int8, [Bhi|Blo] per row) and per-column
+ * scales (N floats) built by weight_prepare() for the isa2 2-term supertask
+ * format (Bcat/ro layout).  b_f16 has the same layout as weight_prepare()
+ * (b_nk==0: K x N; b_nk!=0: N x K); the source is copied/quantized exactly
+ * like a normal f16 mm weight handle and the temporary handle is freed.
+ * Returns 0 on success, -2 if no M=16 2N (bcat) kernel exists for (K,N). */
+int s600_tae_mm_f16_export_bcat(int K, int N, const uint16_t *b_f16, int b_nk,
+                                int8_t *bcat_out, float *scale_out);
 void s600_tae_mm_f16_weight_free(s600_tae_mm_f16_weight_t *w);
 /* Alias for s600_tae_mm_f16_weight_free(); frees BPU device memory too. */
 void s600_tae_mm_f16_free(s600_tae_mm_f16_weight_t *w);
