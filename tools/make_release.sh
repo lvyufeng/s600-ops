@@ -21,7 +21,7 @@ VER=$(sed -n 's/^#define S600_OPS_VERSION "\(.*\)"/\1/p' include/s600ops.h)
 [ -n "$VER" ] || { echo "cannot read S600_OPS_VERSION" >&2; exit 1; }
 ABI=$(grep -E '^#define S600_OPS_ABI_VERSION' include/s600ops.h |
       grep -oE '0x[0-9a-fA-F]+' | head -1)
-[ -n "$ABI" ] || ABI=0x000200
+[ -n "$ABI" ] || ABI=0x000300
 
 NORMAL_TAR=""
 OBF_TAR=""
@@ -163,6 +163,9 @@ cat >> "$REL/README.md" <<EOF
 - 普通版：推荐默认使用，体积小、加载快。
 - 混淆版（可选）：对 \`.rodata\` 中内嵌 kernel image/blob 做发布期 XOR 并在加载时
   由构造器还原，仅提高静态提取门槛，不是安全边界；tarball 因高熵数据明显变大。
+- 模型包（独立 asset）：\`s600ops-models-qwen3-0.6b-a3-0.3.0.tar.gz\`（Qwen3-0.6B
+  A3+QK4 的 6 个 supertask 模型 + qktab + sK/sV；sha256 见同名 \`.sha256\`）。
+  权重不随包发布，按 \`examples/qwen3_a3/README.md\` 用 \`tools/qwen3/export_a3_weights.py\` 导出。
 - **只上传本目录的 tarball、\`.sha256\`、本 README（以及 RELEASE_NOTES.md）；
   不要上传源码目录或内部仓库历史。**
 
@@ -211,6 +214,15 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
 普通版库 \`libs600ops.so\` 大小：$NORMAL_LIB_SIZE 字节；混淆版：${OBF_LIB_SIZE:-—} 字节。
 两种 tarball 的 \`ABI.txt\` 与 \`nm -D\` 导出数均为 $NORMAL_ABI_COUNT。
 
+## 模型包（独立 asset）
+
+- \`s600ops-models-qwen3-0.6b-a3-0.3.0.tar.gz\`（sha256 见同目录 \`.sha256\`）：
+  Qwen3-0.6B A3+QK4 的 6 个 supertask 模型（\`a3qkv8s_k/a1q4b/a2qk4a/a3_t1..3\`）
+  + \`qktab.bin\` + \`a3_sK.bin\`/\`a3_sV.bin\`，约 0.5MB；不随 SDK tarball。
+- 权重（W2 881MB + f16 embedding/lm_head）不随包发布；用
+  \`tools/qwen3/export_a3_weights.py --hf-model <Qwen3-0.6B> --out <dir>\` 从 HF
+  权重导出（已验证 1012 个文件与板端导出逐字节一致）。
+
 ## 支持的算子
 
 - **runtime**：\`s600_open/close/run/bench/run_ext/run_ext_ex/reset\`；异步流
@@ -231,7 +243,9 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
   （\`s600_tae_mm_w8_*\`，含 f16 权重准备/绑定、device A 量化与 scale）；
   fp16 matmul（Qwen3 形状，M∈{1,16}，K/N 覆盖 1024/2048/3072/151936 等）；
   bmm f32 / fp16 QK / fp16 PV，token-major（\`*_tm\`）/GQA（\`*_gqa*\`）/
-  多核 bmm（\`s600_tae_bmm_f32_multi\`）与动态 shape 注册（\`s600_tae_i8_register_shape\`）。
+  多核 bmm（\`s600_tae_bmm_f32_multi\`）与动态 shape 注册（\`s600_tae_i8_register_shape\`）；
+  紧凑 M=1 QK/PV i8 2-term/1-term device 变体（\`s600_tae_bmm_{qk,pv}_i8_*_dev\`），
+  以及 f16→W2 bcat 权重导出（\`s600_tae_mm_f16_export_bcat\`）。
 - **own（融合 VPU 程序）**：silu_mul、rmsnorm f16（d/rows 组合）、rope f16/f32、
   qknorm(+rope) f16、qknorm_big（rows 32/64/128/256，D=128）、
   qknorm_compact（D=128，紧凑 token 表）、多行 f16 residual add
@@ -241,7 +255,10 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
   （\`s600_own_softmax_heads_*\`）；f16 device argmax（\`s600_own_argmax_*\`）；
   f16→int8 device quant（\`s600_own_quant_*\`）；embedding lookup（\`s600_own_embed_*\`）；
   KV write（\`s600_own_kv_write_*\`）；causal mask（\`s600_own_causal_mask_*\` /
-  \`s600_own_mask_tri_*\`）。
+  \`s600_own_mask_tri_*\`）；i8 KV 打包（\`s600_own_pack_v_i8_blocks*\`、
+  \`s600_own_pack_probs_i8_pv*\`、\`s600_own_quant_pack_v_pv*\`）；
+  multi-row quant 扩展（\`s600_own_quant_mr2_*\`、\`s600_own_quant_*_hm*\`）；
+  head-batched i8 softmax（\`s600_own_softmax_heads_i8_run\`）。
 - **静态内核表**：58 个 \`const s600_kernel_t\`（55 VPU + 3 TAE）以 \`s600_kernel_*\` 导出。
 
 ## 公开头清单（ABI 来源，私有仓；不随 SDK 发布）
@@ -249,7 +266,9 @@ cat > "$REL/RELEASE_NOTES.md" <<EOF
 \`s600ops.h\`、\`s600vpu.h\`、\`s600tae.h\`、\`s600own.h\`、\`s600own_multiadd.h\`、
 \`s600own_qknorm_big.h\`、\`s600own_embed.h\`、\`s600own_mask.h\`、
 \`s600own_kvwrite.h\`、\`s600own_qknorm_compact.h\`、\`s600own_add_rmsnorm.h\`、
-\`s600own_softmax.h\`、\`s600own_argmax.h\`、\`s600own_quant.h\`。
+\`s600own_softmax.h\`、\`s600own_argmax.h\`、\`s600own_quant.h\`、
+\`s600own_quant_mr.h\`、\`s600own_quant_mr2.h\`、\`s600own_pack_v_pv.h\`、
+\`s600own_pack_probs_pv.h\`。
 SDK 只发布 stripped \`libs600ops.so\`、\`ABI.txt\`、\`VERSION\`、\`README.txt\`。
 
 ## 模型/数值验证摘要
@@ -262,17 +281,18 @@ SDK 只发布 stripped \`libs600ops.so\`、\`ABI.txt\`、\`VERSION\`、\`README.
   - ABI smoke：$NORMAL_ABI_COUNT/$NORMAL_ABI_COUNT 符号 \`dlsym\` 成功，
     \`s600_abi_version()==$ABI\`，\`s600_version()=="$VER"\`，
     \`s600_open()\`/\`s600_close()\` 通过（普通版与混淆版均通过）；
-  - 以下测试分别链接普通版与混淆版 SDK \`.so\` 运行，均通过：
-    \`tests/test_own_softmax\`（ALL OK，relL2 ~1e-7）、
-    \`tests/test_own_quant\`（ALL OK，\`max_scale_err=0\`）、
-    \`tests/test_own_argmax\`（ALL OK，vocab 17/1000/151936）、
-    \`tests/test_tae_w8_proj_quant\`（TAE w8 + own_quant 端到端 PASS，
-    relL2=5.431e-3）、\`tests/test_tae_mm_f16_reuse\`（PASS，reuse/mixed/
-    batch/4 线程均 OK）；另 \`tests/test_own_softmax_heads\`（普通版）ALL OK，
-    relL2 ~7e-8。
-- Torch-FL \`sdk_loader.py\` 已在板上用 \`S600OPS_SDK_URL=file://…\` +
-  \`S600OPS_SDK_SHA256=<普通版 sha>\` 验证：下载→sha256 校验→解压到缓存→
-  ABI/版本校验通过（缓存含 \`libs600ops.so\`、\`ABI.txt\`、\`VERSION\`、\`README.txt\`）。
+  - \`tests/test_fusion_task_alias\`：6 个 A3 模型通用 runner 全部 rc=0
+    （200 iters，sync：P' 0.3600 / A1 0.2974 / A2 0.2739 / T1 0.3264 /
+    T2 0.4327 / T3 0.4371 ms）；
+  - \`tests/test_bmm_seg\`：QK / PV / QK+PV 全部 BIT-EXACT
+    （167.84 / 164.45 / 179.45 us）；
+  - \`tests/test_tae_bmm_i8\`：PASS（QK exact_neq 1893/49152 maxabs=2；
+    PV 651/98304 maxabs=1；2-term attention relL2 2.675e-5）；
+  - \`tests/test_own_softmax\` / \`test_own_quant\` / \`test_own_argmax\` 通过
+    （沿用 0.2.0 输入；0.3.0 未改这些核）。
+- Qwen3-0.6B A3+QK4 端到端（独立模型包 \`s600ops-models-qwen3-0.6b-a3-0.3.0\` +
+  Torch-FL FD 路径）：24/24 tokens 与 f16 参考一致，50.82–51.03 ms/token；
+  模型清单/限制见 \`examples/qwen3_a3/README.md\`。
 - 其余 \`tests/\` 可按 \`README\` 在板上 \`make bin/tests/<name>\` 后经
   \`~/bpu_lock.sh\` 运行；本次发布未重新执行全部测试。
 
@@ -281,7 +301,7 @@ SDK 只发布 stripped \`libs600ops.so\`、\`ABI.txt\`、\`VERSION\`、\`README.
 - 启用方式：\`S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh\`。
 - 做法：构建期在 \`.rodata\` 定位内嵌 kernel 数据段并原地 XOR，同时在库内链接一个
   高优先级构造函数，在加载时用 64 KiB 页对齐 mprotect + xorshift64* 还原。
-- 覆盖（本次）：3124 段 / 7,886,237 字节（含新增 own 核）；普通版 tarball 约
+- 覆盖（本次）：3186 段 / 8,169,017 字节（含新增 own 核）；普通版 tarball 约
   ${NORMAL_SIZE} B，混淆版约 ${OBF_SIZE:-—} B（高熵数据使压缩率下降）。
 - 局限：种子与算法在二进制内，root/调试器可直接 dump 解密后的内存；只能提高
   静态提取门槛，不能替代私有仓隔离与访问控制。

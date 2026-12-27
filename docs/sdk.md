@@ -30,24 +30,38 @@
 tarball 内目录：
 
 ```
-s600ops-sdk-0.2.0-aarch64/
+s600ops-sdk-0.3.0-aarch64/
   libs600ops.so    stripped shared library（依赖 /usr/hobot/lib/libbpu.so）
-  ABI.txt          342 个导出符号（284 个函数 + 58 个 const 内核数据表）
-  VERSION          0.2.0
+  ABI.txt          368 个导出符号（310 个函数 + 58 个 const 内核数据表）
+  VERSION          0.3.0
   README.txt       简短使用说明
 ```
 
-当前 SDK 版本 **0.2.0**，ABI **0x000200**，最终 HEAD `d0f9215`。相对上一版
-（`dffb72d` 的 339 符号）新增 **3 个函数符号、无移除**，共 **342 符号**
-（284 函数 + 58 `const s600_kernel_*` 数据表）：
+当前 SDK 版本 **0.3.0**，ABI **0x000300**，基于 main `d60decc`（+ A3/QK4 提交）。
+相对 0.2.0（342 符号）新增 **26 个函数符号、无移除**，共 **368 符号**
+（310 函数 + 58 `const s600_kernel_*` 数据表）：
 
-- `s600_own_quant_f16_mr`、`s600_own_quant_mr_in_bytes`、
-  `s600_own_quant_mr_supported`（multi-row disjoint fixed-scale quant，M%16==0）。
+- TAE compact M=1 attention：`s600_tae_bmm_qk_i8_2term_dev`、`s600_tae_bmm_pv_i8_2term_dev`、
+  `s600_tae_bmm_qk_i8_2term_bmm24_dev`、`s600_tae_bmm_pv_i8_2term_bmm24_dev`、
+  `s600_tae_bmm_qk_i8_1term_dev`、`s600_tae_bmm_pv_i8_1term_dev`；
+- TAE 权重导出：`s600_tae_mm_f16_export_bcat`（f16 → W2 bcat）；
+- own KV/quant 打包：`s600_own_pack_v_i8_blocks{,_bytes}`、
+  `s600_own_pack_probs_i8_pv{,_l,_bytes,_l_bytes}`、`s600_own_quant_pack_v_pv{,_bytes}`、
+  `s600_own_softmax_heads_i8_run`；
+- own multi-row quant 扩展：`s600_own_quant_f16_mr2`、`s600_own_quant_f16_mr2_hm{,_p}`、
+  `s600_own_quant_f16_mr_hm`、`s600_own_quant_mr2_{hm_,}in_bytes`、
+  `s600_own_quant_mr2_{hm_,}supported`、`s600_own_quant_mr_hm_{in_bytes,supported}`。
 
 自 203 版以来的累计新增：runtime（graph/event/arena/mem/copy/gather/
-`s600_purge_bindings`）、TAE（token-major bmm、GQA、w8、decode device）、own
-（causal/head-batched softmax、f16 argmax、f16→int8 quant、embedding lookup、
-KV write、causal mask、qknorm_compact、separate add_rmsnorm 等）。
+`s600_purge_bindings`）、TAE（token-major bmm、GQA、w8、decode device、compact M=1、
+bcat 导出）、own（causal/head-batched softmax、f16 argmax、f16→int8 quant、embedding lookup、
+KV write、causal mask、qknorm_compact、separate add_rmsnorm、i8 KV 打包等）。
+
+**模型包（独立发布）**：Qwen3-0.6B A3+QK4 的 6 个 supertask 模型目录
+（`a3qkv8s_k/a1q4b/a2qk4a/a3_t1..3`）与 `qktab.bin/a3_sK.bin/a3_sV.bin` 不进入
+`libs600ops.so`，作为独立 release asset `s600ops-models-qwen3-0.6b-a3-0.3.0.tar.gz`
+发布；源码/预构建模型在 `examples/qwen3_a3/`。权重（W2 881MB + f16 embedding/lm_head）
+不随包发布，使用 `tools/qwen3/export_a3_weights.py` 从 HF Qwen3-0.6B 导出。
 
 公开头清单（ABI 声明来源，位于私有仓 `include/`，**不随 SDK 发布**）：
 
@@ -144,22 +158,15 @@ S600_SDK_OBFUSCATE=1 bash tools/make_dist.sh    # 混淆版 -> 覆盖 dist/
 `s600own_multiadd.h`、`s600own_qknorm_big.h`、`s600own_embed.h`、
 `s600own_mask.h`、`s600own_kvwrite.h`、`s600own_qknorm_compact.h`、
 `s600own_add_rmsnorm.h`、`s600own_softmax.h`、`s600own_argmax.h`、
-`s600own_quant.h`、`s600own_quant_mr.h`（`s600vpu.h` 递归包含
+`s600own_quant.h`、`s600own_quant_mr.h`、`s600own_quant_mr2.h`、
+`s600own_pack_v_pv.h`、`s600own_pack_probs_pv.h`（`s600vpu.h` 递归包含
 `s600vpu_kernels.inc`）。
 
-当前为 **342 个符号**（284 个函数 + 58 个 `const s600_kernel_*` 数据表）。
-相对上一版（`dffb72d` 的 339）新增 3 个函数、无移除：
-
-- `s600_own_quant_f16_mr`、`s600_own_quant_mr_in_bytes`、
-  `s600_own_quant_mr_supported`。
-
-自 203 版以来的新增分组（累计 +139 函数）：runtime（43，graph/event/arena/mem/
-copy/gather/`s600_purge_bindings` 等）、TAE（35，token-major/GQA/w8/decode device/
-`register_shape`）、own（61，softmax/heads/argmax/quant/quant_mr/embed/kvwrite/
-mask/qknorm_compact/add_rmsnorm_sep/qknorm_cs）。数据表数量保持 58（55 VPU + 3 TAE）。
+当前为 **368 个符号**（310 个函数 + 58 个 `const s600_kernel_*` 数据表）。
+相对 0.2.0（342）新增 26 个函数、无移除（清单见上文 0.3.0 段）。
 
 历史：192 →（202：+12/-2）→（203：+1）→（335：+132）→（339：+4）→（342：+3，
-最终 `d0f9215`）。
+最终 `d0f9215`）→（0.3.0：+26，368 符号，基于 `d60decc` + A3/QK4）。
 
 旧的仅按正则提取函数名的原型会漏掉宏生成的 `s600_vpu_<op>_make*`、内核数据表，
 并会把 `static inline` 辅助函数算进来；`static inline` 函数体会先被剥除（含各
@@ -294,15 +301,15 @@ bash tools/make_release.sh \
 `include/s600ops.h` 版本区（唯一事实来源）：
 
 ```c
-#define S600_OPS_VERSION     "0.2.0"
-#define S600_OPS_ABI_VERSION 0x000200u
+#define S600_OPS_VERSION     "0.3.0"
+#define S600_OPS_ABI_VERSION 0x000300u
 uint32_t    s600_abi_version(void);   /* 返回 S600_OPS_ABI_VERSION */
 const char *s600_version(void);       /* 返回 S600_OPS_VERSION */
 ```
 
 约定：
 
-- **ABI 版本** `MAJOR*0x10000 + MINOR*0x100`：`0x000200` 表示当前 2.0 代 C ABI。
+- **ABI 版本** `MAJOR*0x10000 + MINOR*0x100`：`0x000300` 表示当前 3.0 代 C ABI。
   任何破坏兼容的改动（删/改导出符号、改公开结构体布局、改调用约定）必须递增
   `MAJOR`；只新增向后兼容符号递增 `MINOR`。`S600_OPS_VERSION` 是展示/发布版本，
   可与 ABI 版本独立递增。
@@ -310,7 +317,7 @@ const char *s600_version(void);       /* 返回 S600_OPS_VERSION */
   发布包内的实际清单。**不在 `ABI.txt` 里的符号都是本地的**（`local: *;`），
   随时可变，不承诺兼容。
 - 消费者加载后应先检查 `s600_abi_version()`；Torch-FL 侧应要求
-  `abi == 0x000200`（或按兼容规则 >= 期望且同 MAJOR），再使用符号。
+  `abi == 0x000300`（或按兼容规则 >= 期望且同 MAJOR），再使用符号。
 - 版本函数本身自 0.2.0 起导出；旧库没有这两个符号，因此消费端用
   `dlsym` 检查到缺失即可判定为不兼容的旧 SDK。
 - 链接依赖：`libbpu.so` 通过 `DT_NEEDED` + `rpath=/usr/hobot/lib` 引入；
@@ -377,29 +384,31 @@ Torch-FL 的加载器 `torch_fl/accelerator/bpu/sdk_loader.py`（不在本仓范
   `network download disabled`；
 - `S600OPS_SDK_CACHE` 覆盖缓存根（默认 `~/.cache/torch_fl/s600ops`）；
 - `S600OPS_SDK_VERBOSE=1` 输出下载/校验日志；
-- `DEFAULT_SDK_ABI = 0x000200`、`DEFAULT_SDK_VERSION = "0.2.0"`、`DEFAULT_SDK_URL`、
+- `DEFAULT_SDK_ABI = 0x000300`、`DEFAULT_SDK_VERSION = "0.3.0"`、`DEFAULT_SDK_URL`、
   `DEFAULT_SDK_SHA256` 为 `sdk_loader.py` 顶部常量。
 
 校验与解包：
 
 - 加载后若库导出 `s600_abi_version` / `s600_version`，要求
-  `s600_abi_version() == 0x000200` 且 `s600_version() == 期望版本`（默认 `"0.2.0"`）；
-  旧私有库没有这两个符号时跳过检查。当前 342 符号 SDK 两者都存在，会严格校验。
+  `s600_abi_version() == 0x000300` 且 `s600_version() == 期望版本`（默认 `"0.3.0"`）；
+  旧私有库没有这两个符号时跳过检查。当前 368 符号 SDK 两者都存在，会严格校验。
 - 解包只接受常规文件/目录，拒绝绝对路径、`..`、symlink；在 tarball 内查找
   `libs600ops.so`，把其同目录的常规文件（`ABI.txt`、`VERSION`、`README.txt`）一起
   拷入 `<cache>/<ver>/`。本 SDK tarball 的目录结构满足要求。
 - 解析结果写回 `S600OPS_LIB`，随后由 C++ runtime 懒加载。
 
-**发布前需要更新 Torch-FL 内嵌常量**：当前 `sdk_loader.py` 中
-`DEFAULT_SDK_URL = ""`、`DEFAULT_SDK_SHA256 = "6375bdda…"` 仍是旧值。
-发布时把 `DEFAULT_SDK_URL` 指向 `dist/release/s600ops-sdk-0.2.0-aarch64.tar.gz`
+**发布前需要更新 Torch-FL 内嵌常量**：0.3.0 发布时 `sdk_loader.py` 应更新为
+`DEFAULT_SDK_VERSION = "0.3.0"`、`DEFAULT_SDK_ABI = 0x000300`、
+`DEFAULT_SDK_URL = "https://github.com/lvyufeng/s600-ops/releases/download/v0.3.0/s600ops-sdk-0.3.0-aarch64.tar.gz"`、
+`DEFAULT_SDK_SHA256 = "01f55363b311d2d9f26e68965f6edc9ef0a0aed6a8f9436416fa03f594fcd992"`。
+发布时把 `DEFAULT_SDK_URL` 指向 `dist/release/s600ops-sdk-0.3.0-aarch64.tar.gz`
 的发布地址，把 `DEFAULT_SDK_SHA256` 换成 `dist/release/` 中普通版 `.sha256`
 （混淆版 `-obf` 不作为默认下载；需要时用户可用 `S600OPS_LIB`/`S600OPS_ROOT`
 或 `S600OPS_SDK_URL` 指定）。在 Torch-FL 仓根执行的一条命令：
 
 ```bash
-URL='https://<release-host>/s600ops-sdk-0.2.0-aarch64.tar.gz' \
-SHA='f7b1e3b3d2509080648b7fb945688f410cb2ee0f67e38969166891cbcd2c384f' \
+URL='https://github.com/lvyufeng/s600-ops/releases/download/v0.3.0/s600ops-sdk-0.3.0-aarch64.tar.gz' \
+SHA='01f55363b311d2d9f26e68965f6edc9ef0a0aed6a8f9436416fa03f594fcd992' \
 python3 - <<'PY'
 import os, re, pathlib
 p = pathlib.Path("torch_fl/accelerator/bpu/sdk_loader.py")
@@ -414,7 +423,7 @@ PY
 
 环境变量 `S600OPS_SDK_URL` / `S600OPS_SDK_SHA256` 可在不改代码时覆盖内嵌值，
 但 sha256 必须始终与发布 `.sha256` 一致。板上已验证 loader 用
-`S600OPS_SDK_URL=file:///…/s600ops-sdk-0.2.0-aarch64.tar.gz` +
+`S600OPS_SDK_URL=file:///…/s600ops-sdk-0.3.0-aarch64.tar.gz` +
 `S600OPS_SDK_SHA256=<普通版 sha>` 可完成下载→校验→解压到缓存→加载并通过
 ABI/版本检查。
 

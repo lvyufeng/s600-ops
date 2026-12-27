@@ -73,7 +73,7 @@ int main(int argc, char **argv)
     const char *ver = version();
     printf("s600_abi_version() = 0x%06x\n", abi);
     printf("s600_version()     = \"%s\"\n", ver);
-    CHECK(abi == 0x000200u, "ABI version 0x%06x != 0x000200", abi);
+    CHECK(abi == 0x000300u, "ABI version 0x%06x != 0x000300", abi);
     CHECK(ver && ver[0] != '\0', "empty version string");
 
     if (argc >= 3) {

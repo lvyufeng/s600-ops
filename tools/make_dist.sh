@@ -12,6 +12,9 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 VER=$(sed -n 's/^#define S600_OPS_VERSION "\(.*\)"/\1/p' include/s600ops.h)
 [ -n "$VER" ] || { echo "cannot read S600_OPS_VERSION" >&2; exit 1; }
+ABI=$(grep -E '^#define S600_OPS_ABI_VERSION' include/s600ops.h |
+      grep -oE '0x[0-9a-fA-F]+' | head -1)
+[ -n "$ABI" ] || { echo "cannot read S600_OPS_ABI_VERSION" >&2; exit 1; }
 
 CC=${CC:-gcc}
 # Release build: no -g, no unwind tables, reproducible path strings, no
@@ -121,7 +124,7 @@ Contents:
   VERSION         SDK version
 
 Compatibility:
-  s600_abi_version() == 0x000200
+  s600_abi_version() == $ABI
   s600_version()     == "$VER"
   Only the symbols in ABI.txt are exported; everything else is local and
   may change without notice.

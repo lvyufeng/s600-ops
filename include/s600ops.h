@@ -509,8 +509,8 @@ void      s600_close(s600_ctx *ctx);
  * S600_OPS_VERSION is the SDK version string; s600_abi_version() returns
  * (major << 16) | minor and only changes when the exported C ABI breaks
  * compatibility. */
-#define S600_OPS_VERSION "0.2.0"
-#define S600_OPS_ABI_VERSION 0x000200u
+#define S600_OPS_VERSION "0.3.0"
+#define S600_OPS_ABI_VERSION 0x000300u
 uint32_t s600_abi_version(void);
 const char *s600_version(void);
 
